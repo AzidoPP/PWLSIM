@@ -34,16 +34,16 @@ CAMPAIGNS = {'transient': (1000, 1000), 'ideal': (3000, 500), 'steady': (5000, 2
 
 def transient_case(seed):
     spec = RC.generate(seed)
-    _, ra, xa, pk = TP.run(spec, 'cpp')
+    _, ra, xa, pk = TP.run(spec)
     b = ra.balance()
     assert b['rel'] <= 1e-9, ('balance', b['rel'])
     k = 7.3
-    _, _, xz, _ = TP.run(RC.scale_impedance(spec, k), 'cpp')
+    _, _, xz, _ = TP.run(RC.scale_impedance(spec, k))
     TP.compare('impedance', {n: v * (k if n.endswith('.i') else 1.0) for n, v in xz.items()}, xa, pk, spec, TOOL_RESOLUTION)
-    _, _, xs, _ = TP.run(RC.scale_time(spec, 1e3), 'cpp')
+    _, _, xs, _ = TP.run(RC.scale_time(spec, 1e3))
     TP.compare('time', xs, xa, pk, spec, TOOL_RESOLUTION)
     spec2, _ = RC.relabel(spec, seed + 7)
-    _, _, xr, _ = TP.run(spec2, 'cpp')
+    _, _, xr, _ = TP.run(spec2)
     TP.compare('relabel', xr, xa, pk, spec, TOOL_RESOLUTION)
     return 'ok'
 
@@ -67,7 +67,7 @@ def _paths(edges, a, b):
                 todo.append((other, path + [(e, sign)], seen | {other}))
 
 
-def verify_refusal(spec, be, exc):
+def verify_refusal(spec, exc):
     """A scheduled short either closes a loop of shorts or violates KVL with continuous capacitor voltages."""
     msg = str(exc)
     switches = [e for e in spec['elements'] if e['kind'] == 'SW']
@@ -92,10 +92,10 @@ def verify_refusal(spec, be, exc):
         # voltages just before this gate closes, with its edge excluded.
         initial = {}
         if start:
-            prev = H.quiet(RC.simulator(spec, be).transient, start, nsamp=2)
+            prev = H.quiet(RC.simulator(spec).transient, start, nsamp=2)
             initial = dict(x0=prev.x1, key0=prev.final_key)
         before = dict(spec, gates={**gates, gate: []})
-        sim = RC.simulator(before, be)
+        sim = RC.simulator(before)
         left = H.quiet(sim.transient, start + t, t0=start, nsamp=2, **initial)
         # The sum of upper bounds around a loop cannot be negative. A diode
         # has v <= vf in either mode, independent of the chosen conducting set.
@@ -106,7 +106,7 @@ def verify_refusal(spec, be, exc):
                           else e.get('vf', 0.) for e, sign in path]
                 if math.fsum(bounds) < -1e-9 * sum(map(abs, bounds)):
                     return 'jump'
-    raise AssertionError(f'{be}: no circuit evidence for {exc}')
+    raise AssertionError(f'no circuit evidence for {exc}')
 
 
 def ideal_case(seed):
@@ -114,9 +114,9 @@ def ideal_case(seed):
     out = []
     for circuit in (spec, RC.relabel(spec, seed + 7)[0]):
         try:
-            out.append(('ok',) + TP.run(circuit, 'cpp')[1:])
+            out.append(('ok',) + TP.run(circuit)[1:])
         except P.SingularConfigError as err:
-            out.append(('%s (%s)' % (type(err).__name__, verify_refusal(circuit, 'cpp', err)),))
+            out.append(('%s (%s)' % (type(err).__name__, verify_refusal(circuit, err)),))
     a, b = out
     assert a[0] == b[0], ('outcome differs', a[0], b[0])
     if a[0] == 'ok':

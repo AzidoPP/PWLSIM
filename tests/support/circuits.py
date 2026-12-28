@@ -257,7 +257,7 @@ def greinacher_spice(q, stages, x0, T, nper, name, tstep_div=4000, reltol=1e-6, 
 
 
 # ---------------------------------------------------------------------------------------------
-# small circuits for the comparisons of the two backends
+# small circuits with trigger-driven switches and coupled charge
 # ---------------------------------------------------------------------------------------------
 def coupled_charge(switched=False):
     """coupled inductors, an ideal transformer, a diode with stored charge and a PWL capacitor; switched: S1 (gate g1)
@@ -278,7 +278,7 @@ def coupled_charge(switched=False):
     return ckt
 
 
-def hysteretic_buck(backend, ron=10e-3, i0=0.0, v0=10.0):
+def hysteretic_buck(ron=10e-3, i0=0.0, v0=10.0):
     """simulator of a buck whose switch two output comparators drive: trigger 'ov' turns it off at once above 12.2 V,
     'uv' turns it on 200 ns after the output falls below 11.8 V"""
     ckt = P.Circuit('HystBuck')

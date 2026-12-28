@@ -21,7 +21,6 @@ import pwlsim as P
 import pwlx.netlist as N
 from pwlx.devices.library import add_device
 
-BACKENDS = ("cpp",)
 F, VM = 50.0, 100.0
 W = 2 * math.pi * F
 T = 1 / F
@@ -47,18 +46,17 @@ def _schedule(name, spans):
 def _runs(build, gates, deck, period, analysis):
     """[(route, bit prefix, result)] for the two routes; analysis(sim) runs the solve"""
     out = []
-    for be in BACKENDS:
-        for route in ("python", "netlist"):
-            if route == "python":
-                c = P.Circuit()
-                build(c)
-                sim = P.Simulator(c, period, gates, steps=400)
-                prefix = "{}."
-            else:
-                sim = N.simulator(N.elaborate(N.parse(deck)), steps=400)
-                prefix = "{}:a."
-            res = analysis(sim)
-            out.append((route, prefix, res))
+    for route in ("python", "netlist"):
+        if route == "python":
+            c = P.Circuit()
+            build(c)
+            sim = P.Simulator(c, period, gates, steps=400)
+            prefix = "{}."
+        else:
+            sim = N.simulator(N.elaborate(N.parse(deck)), steps=400)
+            prefix = "{}:a."
+        res = analysis(sim)
+        out.append((route, prefix, res))
     return out
 
 

@@ -1,4 +1,4 @@
-"""Clocks, sampled blocks and the logic network pushed to their limits, on both backends.
+"""Clocks, sampled blocks and the logic network pushed to their limits.
 
 Every expected sequence is computed here from the stated difference equation, truth table or event rule in plain
 Python (no engine code): sampled linear blocks of any order, FIR chains, quantiser / ADC codes at the range ends,
@@ -24,7 +24,6 @@ import numpy as np
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ("cpp",)
 TS = 1e-3
 
 
@@ -46,7 +45,7 @@ def expected_failure(row):
     return wrap
 
 
-def sim_of(circuit, be, period=TS, gates=None):
+def sim_of(circuit, period=TS, gates=None):
     sim = P.Simulator(circuit, period, gates or {})
     return sim
 
@@ -101,14 +100,13 @@ def close(got, ref, scale=None, tol=1e-12, what=""):
 
 
 def run_both(build, check, ts=TS, nsamp=4, period=None):
-    """build(c) -> (K or t_end info); check(be, r, c); the circuit is built once per backend"""
+    """build(c) -> (K or t_end info); check(r, c); the circuit is built once"""
     worst = 0.
-    for be in BACKENDS:
-        c = P.Circuit()
-        info = build(c)
-        sim = sim_of(c, be, period or ts)
-        r = sim.transient(info["stop"], nsamp=nsamp)
-        worst = finite_max(worst, check(be, r, c) or 0.)
+    c = P.Circuit()
+    info = build(c)
+    sim = sim_of(c, period or ts)
+    r = sim.transient(info["stop"], nsamp=nsamp)
+    worst = finite_max(worst, check(r, c) or 0.)
     return worst
 
 
@@ -146,7 +144,7 @@ def check_transfer_functions():
         c.DiscreteTF("zinv", "v(r)", [1., .5], [2., -1.], "clk", variable="z^-1")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
         for name, (num, den) in cases.items():
             scale = max(1., float(np.max(np.abs(dtf_ref(num, den, u)))))
@@ -177,7 +175,7 @@ def check_discrete_lti_two_inputs_two_outputs():
         c.DiscreteLTI("F", ["v(r)", "v(s)"], A, B, C, D, clock="clk", x0=x0, y0=y0)
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         x, ref = x0.copy(), []
         for k in range(K):
             u = np.array([u1[k], u2[k]])
@@ -209,7 +207,7 @@ def check_fir_and_moving_average():
         c.FIR("fd", "v(r)", "clk", delay_line)
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
 
         def conv(t):
@@ -253,7 +251,7 @@ def check_quantizer_and_adc_ends():
         c.ADC("a12", "v(b)", "clk", 12, -1., 1.)
         return dict(stop=len(u) * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         K = len(u)
         e = 0.
         lev = lambda x, s, off=0.: math.floor((x - off) / s + .5)
@@ -314,7 +312,7 @@ def check_pid_forms():
             c.DiscretePID(name, "v(r)", "clk", **kw)
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
         for name, kw in variants:
             ref = pid_ref(e_seq, kw["ts"], kw["kp"], kw["ki"], kw.get("kd", 0.), kw.get("lower", -math.inf),
@@ -356,7 +354,7 @@ def check_counters():
         bits = [bit_seq(r, f"{name}.b{k}", TS, K, .125) for k in range(n)]
         return [sum(bits[k][j] << k for k in range(n)) for j in range(K)]
 
-    def check(be, r, c):
+    def check(r, c):
         # rising edges at j Ts (the one at the start counts): the count after tick j is j + 1; sampled at (j + 1/8) Ts
         assert value(r, "up", 3) == [(j + 1) % 8 for j in range(K)], ("up", value(r, "up", 3))
         for m in (3, 5, 6):
@@ -411,7 +409,7 @@ def check_flip_flops():
         probe(c, "fd", "fd1", "ft", "fj", "fs", "ff")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         seq = lambda name: bit_seq(r, name, TS, K, .25)
         refs = {"fd": [], "fd1": [], "ft": [], "fj": [], "fs": []}
         qt = qj = qs = 0
@@ -453,7 +451,7 @@ def check_async_set_reset():
         probe(c, "q")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         lvl = lambda spec, t: level(spec["period"], spec["offset"], spec["duty"], t)
         events = [(k * TS, "clk") for k in range(K)]
         for spec, tag in ((S, "s"), (R, "r")):
@@ -505,7 +503,7 @@ def check_latch_simultaneous():
         probe(c, "ld", "lr", "li", "lsame_s", "lsame_r")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         lvl = lambda spec, t: level(spec["period"], spec["offset"], spec["duty"], t + 2e-9 * TS)
         bounds = [n * .5 * TS for n in range(2 * K + 1)]
 
@@ -545,7 +543,7 @@ def check_one_shot():
         probe(c, *(f"o{i}" for i in range(len(cases))))
         return dict(stop=stop)
 
-    def check(be, r, c):
+    def check(r, c):
         for i, (per, w, rt) in enumerate(cases):
             trig = [n * per for n in range(int(stop / per) + 2)]
             ivs, end = [], -1.
@@ -577,7 +575,7 @@ def check_dead_time():
         probe(c, "dt.hi", "dt.lo", "ds.hi", "ds.lo")
         return dict(stop=8 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         d, per = .2 * TS, TS
         bounds = [k * per + x * per for k in range(10) for x in (0., .2, .7, .9)] + [k * per + x for k in range(10) for x in (.3 * per, .5 * per, .8 * per)]
 
@@ -623,7 +621,7 @@ def check_gates_truth_tables():
         probe(c, *(["g_" + o for o in ops3] + ["d_" + o for o in ops3] + ["mux", "lut3", "lut6", "inv", "buf"]))
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         def x(j, k):
             return 1 - ((j >> k) & 1)
         fns = {"and": lambda v: int(all(v)), "or": lambda v: int(any(v)), "nand": lambda v: 1 - int(all(v)),
@@ -663,7 +661,7 @@ def check_shift_register_chain():
         probe(c, "f0", f"f{N - 1}", "n499", "n500")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         f0 = [level(dat["period"], dat["offset"], dat["duty"], k * TS) for k in range(K)]
         assert bit_seq(r, "f0", TS, K, .25) == f0
         assert bit_seq(r, f"f{N - 1}", TS, K, .25) == [0] * (N - 1) + f0[:K - N + 1]
@@ -695,24 +693,23 @@ def check_logic_loops():
         "delayed loop": lambda c: (c.Logic("a", "not", ["b"], delay=1e-4), c.Logic("b", "buf", ["a"])),
         "inertial loop": lambda c: (c.Logic("a", "not", ["b"], delay=1e-4, inertial=True), c.Logic("b", "buf", ["a"])),
     }
-    for be in BACKENDS:
-        for name, build in refused.items():
-            c = P.Circuit()
-            dc(c)
-            c.Clock("clk", TS)
-            build(c)
-            try:
-                sim_of(c, be).transient(2 * TS, nsamp=4)
-            except P.LogicLoopError as exc:
-                assert exc.nodes and all(n in str(exc) for n in set(exc.nodes)), (name, exc)
-                continue
-            raise AssertionError(f"{be}: loop '{name}' was not refused")
-        for name, build in accepted.items():
-            c = P.Circuit()
-            dc(c)
-            c.Clock("clk", TS)
-            build(c)
-            sim_of(c, be).transient(2 * TS, nsamp=4)
+    for name, build in refused.items():
+        c = P.Circuit()
+        dc(c)
+        c.Clock("clk", TS)
+        build(c)
+        try:
+            sim_of(c).transient(2 * TS, nsamp=4)
+        except P.LogicLoopError as exc:
+            assert exc.nodes and all(n in str(exc) for n in set(exc.nodes)), (name, exc)
+            continue
+        raise AssertionError(f"loop '{name}' was not refused")
+    for name, build in accepted.items():
+        c = P.Circuit()
+        dc(c)
+        c.Clock("clk", TS)
+        build(c)
+        sim_of(c).transient(2 * TS, nsamp=4)
     return 0.
 
 
@@ -728,7 +725,7 @@ def check_ring_oscillator_two_nodes():
         probe(c, "a")
         return dict(stop=5 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         ts = [e["t"] for e in r.events for ch in e["changes"] if ch[0] == "gate:a"]
         assert len(ts) >= 15 and np.allclose(ts[:15], [(k + 1) * d for k in range(15)], rtol=0, atol=1e-9 * TS), ts[:6]
         return 0.
@@ -749,7 +746,7 @@ def check_delayed_self_inverter():
         c.Logic("n", "not", ["n"], delay=d)
         return dict(stop=5 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         ts = [e["t"] for e in r.events for ch in e["changes"] if ch[0] == "gate:n"]
         assert len(ts) >= 15 and np.allclose(ts[:15], [(k + 1) * d for k in range(15)], rtol=0, atol=1e-9 * TS), ts
         return 0.
@@ -771,7 +768,7 @@ def check_delay_beyond_period():
             c.ZOH("z", "v(r)", "clk", delay=d * TS, y0=-5.)
             return dict(stop=10 * TS)
 
-        def check(be, r, c):
+        def check(r, c):
             ref = [-5. if j + .75 - d < 0 else float(math.floor(j + .75 - d)) for j in range(10)]
             return close(mid(r, "z.y0", TS, 10, .75), ref, 5., 1e-12, "delay %g periods" % d)
         worst = finite_max(worst, run_both(build, check))
@@ -792,7 +789,7 @@ def check_delays_up_to_one_period():
             c.DiscretePID("p" + tag, "v(r)", "clk", TS, kp=2., delay=d * TS)
         return dict(stop=12 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
         for tag, d in (("d0", 0.), ("d3", .3), ("d75", .75), ("d1", 1.)):
             sh = lambda j: j + .5 - d       # time since tick 0 at the sample (j + 1/2) Ts
@@ -831,7 +828,7 @@ def check_coincident_clock_edges():
         c.ZOH("cap", "v(w)", "c1")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
         e = finite_max(e, close(mid(r, "a.y0", TS, K), u[:K], K, 1e-12, "a"))
         e = finite_max(e, close(mid(r, "b.y0", TS, K), [0.] + u[:K - 1], K, 1e-12, "b: one-sample delay"))
@@ -849,12 +846,11 @@ def check_coincident_clock_edges():
         return e
 
     worst = 0.
-    for be in BACKENDS:
-        c = P.Circuit()
-        build(c)
-        sim = sim_of(c, be, 2 * TS, {"g": [(0., TS)]})
-        r = sim.transient(K * TS, nsamp=4)
-        worst = finite_max(worst, check(be, r, c))
+    c = P.Circuit()
+    build(c)
+    sim = sim_of(c, 2 * TS, {"g": [(0., TS)]})
+    r = sim.transient(K * TS, nsamp=4)
+    worst = finite_max(worst, check(r, c))
     return worst
 
 
@@ -876,7 +872,7 @@ def check_rate_transitions_and_orbit():
         c.ZOH("zq", "zo.y0", "odd")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         e = 0.
         zs = [3 * (j // 3) for j in range(K)]
         e = finite_max(e, close(mid(r, "zs.y0", TS, K), zs, K, 1e-12, "slow"))
@@ -894,30 +890,29 @@ def check_rate_transitions_and_orbit():
         return e
     worst = run_both(build, check, nsamp=4)
 
-    for be in BACKENDS:
-        c = P.Circuit()
-        dc(c)
-        c.Clock("c3", 1.5 * TS)
-        c.ZOH("z", "v(u)", "c3")
-        c.E("E1", "x", "0", "z.y0")
-        c.R("Rx", "x", "o", 1.)
-        c.C("Cx", "o", "0", 1e-4)
-        sim = sim_of(c, be, TS)
-        op = sim.steady_state(tol=1e-12)
-        assert op.info["nper"] == 3 and abs(op.info["orbit_period"] - 3 * TS) <= 1e-15, op.info
-        c = P.Circuit()
-        dc(c)
-        c.Clock("c3", TS / math.pi * 2.)
-        c.ZOH("z", "v(u)", "c3")
-        c.E("E1", "x", "0", "z.y0")
-        c.R("Rx", "x", "o", 1.)
-        c.C("Cx", "o", "0", 1e-4)
-        try:
-            sim_of(c, be, TS).steady_state()
-        except P.QuasiPeriodicError as exc:
-            assert "c3" in str(exc), str(exc)
-        else:
-            raise AssertionError("incommensurate clock accepted")
+    c = P.Circuit()
+    dc(c)
+    c.Clock("c3", 1.5 * TS)
+    c.ZOH("z", "v(u)", "c3")
+    c.E("E1", "x", "0", "z.y0")
+    c.R("Rx", "x", "o", 1.)
+    c.C("Cx", "o", "0", 1e-4)
+    sim = sim_of(c, TS)
+    op = sim.steady_state(tol=1e-12)
+    assert op.info["nper"] == 3 and abs(op.info["orbit_period"] - 3 * TS) <= 1e-15, op.info
+    c = P.Circuit()
+    dc(c)
+    c.Clock("c3", TS / math.pi * 2.)
+    c.ZOH("z", "v(u)", "c3")
+    c.E("E1", "x", "0", "z.y0")
+    c.R("Rx", "x", "o", 1.)
+    c.C("Cx", "o", "0", 1e-4)
+    try:
+        sim_of(c, TS).steady_state()
+    except P.QuasiPeriodicError as exc:
+        assert "c3" in str(exc), str(exc)
+    else:
+        raise AssertionError("incommensurate clock accepted")
     return worst
 
 
@@ -934,7 +929,7 @@ def check_integrator_reset():
         c.Reset("rJ", "J", "cf", value=5., edge="fall")
         return dict(stop=10 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         t, i = r.samples("I.y0")
         _, j = r.samples("J.y0")
         refI, refJ = [], []
@@ -970,7 +965,7 @@ def check_comparator_hysteresis_and_delay():
         c.Comparator("i1", "v(m)", 2.0, hysteresis=1.0, init=1)
         return dict(stop=17 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         # slope 1 V per Ts rising over [0, 4 Ts], falling over [4, 8]: rises through 2.5 at 2.5 Ts and falls through 1.5
         # at 6.5 Ts; the bit follows 0.25 Ts later
         ev = [(round(e["t"] / TS, 9), ch[2]) for e in r.events for ch in e["changes"] if ch[0] == "gate:k"]
@@ -994,7 +989,7 @@ def check_regular_sampled_pwm():
         c.Comparator("q", "z.y0", "car")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         falls = [e["t"] / TS for e in r.events for ch in e["changes"] if ch[0] == "gate:q" and ch[2] == 0]
         ref = [k + d for k, d in enumerate(duty)]
         assert len(falls) == len(ref) and np.allclose(falls, ref, rtol=0, atol=1e-8), (falls, ref)
@@ -1028,7 +1023,7 @@ def check_regular_sampled_pwm_at_duty_zero_and_one():
         probe(c, *[f"nr.b{k}" for k in range(4)], *[f"nf.b{k}" for k in range(4)])
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         val = lambda name: [sum(bit_seq(r, f"{name}.b{k}", TS, K, .875)[j] << k for k in range(4)) for j in range(K)]
         # pulses of q: high on [k, k + d_k) of every period, merged with the next when d_k = 1
         starts, ends = [], []
@@ -1066,33 +1061,32 @@ def check_discrete_in_steady_state():
             "oneshot": orbit([(rh, Vin, W), (rd, -vf, T - W)], L, C, R),
             "counter": orbit([(rh, Vin, T / 2), (rd, -vf, T / 2)], L, C, R)}
     worst = 0.
-    for be in BACKENDS:
-        for name, ref in refs.items():
-            c = P.Circuit()
-            c.V("Vin", "in", "0", Vin)
-            if name == "deadtime":
-                c.Clock("clk", T, duty=D)
-                c.DeadTime("dt", "clk", d)
-                c.SW("H", "in", "sw", rh, 1e9, gate="dt.hi")
-                c.SW("Lw", "sw", "0", rl, 1e9, gate="dt.lo")
-            elif name == "oneshot":
-                c.Clock("clk", T, duty=.5)
-                c.OneShot("os", "clk", W)
-                c.SW("H", "in", "sw", rh, 1e9, gate="os")
-            else:
-                c.Clock("clk", T / 2, duty=.2)
-                c.Counter("n", "clk", 1)
-                c.SW("H", "in", "sw", rh, 1e9, gate="n.b0")
-            c.D("Dfw", "0", "sw", vf, rd, 1e9)
-            c.L("L1", "sw", "out", L)
-            c.C("C1", "out", "0", C)
-            c.R("RL", "out", "0", R)
-            sim = P.Simulator(c, T, {})
-            op = sim.steady_state(tol=1e-12)
-            x = np.array([op.value("L1.i", "start"), op.value("v(out)", "start")])
-            err = float(np.max(np.abs(x - ref)) / np.max(np.abs(ref)))
-            assert err < 1e-8, (be, name, x, ref)
-            worst = finite_max(worst, err)
+    for name, ref in refs.items():
+        c = P.Circuit()
+        c.V("Vin", "in", "0", Vin)
+        if name == "deadtime":
+            c.Clock("clk", T, duty=D)
+            c.DeadTime("dt", "clk", d)
+            c.SW("H", "in", "sw", rh, 1e9, gate="dt.hi")
+            c.SW("Lw", "sw", "0", rl, 1e9, gate="dt.lo")
+        elif name == "oneshot":
+            c.Clock("clk", T, duty=.5)
+            c.OneShot("os", "clk", W)
+            c.SW("H", "in", "sw", rh, 1e9, gate="os")
+        else:
+            c.Clock("clk", T / 2, duty=.2)
+            c.Counter("n", "clk", 1)
+            c.SW("H", "in", "sw", rh, 1e9, gate="n.b0")
+        c.D("Dfw", "0", "sw", vf, rd, 1e9)
+        c.L("L1", "sw", "out", L)
+        c.C("C1", "out", "0", C)
+        c.R("RL", "out", "0", R)
+        sim = P.Simulator(c, T, {})
+        op = sim.steady_state(tol=1e-12)
+        x = np.array([op.value("L1.i", "start"), op.value("v(out)", "start")])
+        err = float(np.max(np.abs(x - ref)) / np.max(np.abs(ref)))
+        assert err < 1e-8, (name, x, ref)
+        worst = finite_max(worst, err)
     return worst
 
 
@@ -1108,7 +1102,7 @@ def check_first_edge_buffered_clock():
         probe(c, "direct", "buffered")
         return dict(stop=4 * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         a, b = bit_seq(r, "direct", TS, 4, .25), bit_seq(r, "buffered", TS, 4, .25)
         assert a == b, (a, b)
     return run_both(build, check, nsamp=8)
@@ -1221,33 +1215,32 @@ def check_random_logic_networks():
     for seed in range(14):
         spec = _random_network(seed)
         ref = _ref_network(spec, K)
-        for be in BACKENDS:
-            c = P.Circuit()
-            dc(c)
-            for n, (per, off, duty) in spec["clocks"].items():
-                c.Clock(n, per * TS, offset=off * TS, duty=duty)
-            for node, ins, op, delay in spec["l1"] + spec["l2"][:0]:
-                c.Logic(node, op, ins, delay=delay * TS)
-            for node, clk, d in spec["ffs"]:
-                c.FlipFlop(node, "d", clk, d=d)
-            for node, clk in spec["cnts"]:
-                c.Counter(node, clk, 2)
-            for node, ins, op, delay in spec["l2"]:
-                c.Logic(node, op, ins, delay=delay * TS)
-            probe(c, *ref)
-            sim = sim_of(c, be)
-            r = sim.transient(K * TS, nsamp=32)
-            for name, hist in ref.items():
-                def at(t):
-                    v = hist[0][1]
-                    for tt, vv in hist:
-                        if tt <= t + 1e-12:
-                            v = vv
-                    return v
-                t, y = r.samples(f"v(p.{name})")
-                bad = [(round(ti / TS, 4), int(round(yi)), at(ti / TS)) for ti, yi in zip(t, y)
-                       if abs((ti / TS * 16) % 1 - .5) < 1e-6 and int(round(yi)) != at(ti / TS)]
-                assert not bad, (seed, be, name, bad[:4], spec)
+        c = P.Circuit()
+        dc(c)
+        for n, (per, off, duty) in spec["clocks"].items():
+            c.Clock(n, per * TS, offset=off * TS, duty=duty)
+        for node, ins, op, delay in spec["l1"] + spec["l2"][:0]:
+            c.Logic(node, op, ins, delay=delay * TS)
+        for node, clk, d in spec["ffs"]:
+            c.FlipFlop(node, "d", clk, d=d)
+        for node, clk in spec["cnts"]:
+            c.Counter(node, clk, 2)
+        for node, ins, op, delay in spec["l2"]:
+            c.Logic(node, op, ins, delay=delay * TS)
+        probe(c, *ref)
+        sim = sim_of(c)
+        r = sim.transient(K * TS, nsamp=32)
+        for name, hist in ref.items():
+            def at(t):
+                v = hist[0][1]
+                for tt, vv in hist:
+                    if tt <= t + 1e-12:
+                        v = vv
+                return v
+            t, y = r.samples(f"v(p.{name})")
+            bad = [(round(ti / TS, 4), int(round(yi)), at(ti / TS)) for ti, yi in zip(t, y)
+                   if abs((ti / TS * 16) % 1 - .5) < 1e-6 and int(round(yi)) != at(ti / TS)]
+            assert not bad, (seed, name, bad[:4], spec)
     return 0.
 
 
@@ -1275,7 +1268,7 @@ def check_delayed_edge_with_coincident_data_change():
         probe(c, "qa", "qn")
         return dict(stop=K * TS)
 
-    def check(be, r, c):
+    def check(r, c):
         qa, qn = bit_seq(r, "qa", TS, K, .25), bit_seq(r, "qn", TS, K, .25)
         assert qa[1:] == [1] * (K - 1), qa
         assert qn[1:] == [0] * (K - 1), qn
@@ -1292,7 +1285,7 @@ def main():
             continue
         chk()
         name = chk.__name__[len("check_"):]
-        print(f"PASS adversarial discrete {name}: both backends ({time.time() - t:.1f} s)")
+        print(f"PASS adversarial discrete {name} ({time.time() - t:.1f} s)")
 
 
 if __name__ == "__main__":

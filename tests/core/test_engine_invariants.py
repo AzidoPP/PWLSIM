@@ -98,20 +98,19 @@ class FactoredMomentTests(unittest.TestCase):
             lambda r: self.assertAlmostEqual(r.integral('R.i') / charge, 1.0, places=12),
             lambda r: self.assertAlmostEqual(r.integral('1 - v(x)') / charge, 1.0, places=12)]
         totals = []
-        for backend in ('cpp',):
-            for order in (checks, checks[::-1]):        # the totals do not depend on which query comes first
-                circuit = P.Circuit()
-                circuit.V('E', 's', 0, 1.0)
-                circuit.R('R', 's', 'x', 1.0)
-                circuit.C('C', 'x', 0, 0.5, v0=1.0 - drop)
-                result = P.Simulator(circuit, 1.0, steps=17).transient(1.0, nsamp=19)
-                for check in order:
-                    check(result)
-                t, q = result.integral_wave('1 - v(x)')
-                np.testing.assert_allclose(q / charge, np.expm1(-2.0 * t) / math.expm1(-2.0), atol=1e-12)
-                totals.append([[r.integral(k), r.integral_sq(k), r.energy('R')]
-                               for r in (result, pickle.loads(pickle.dumps(result))) for k in ('R.i', 'v(x)')])
-            np.testing.assert_allclose(totals[-1], totals[-2], rtol=1e-14)
+        for order in (checks, checks[::-1]):        # the totals do not depend on which query comes first
+            circuit = P.Circuit()
+            circuit.V('E', 's', 0, 1.0)
+            circuit.R('R', 's', 'x', 1.0)
+            circuit.C('C', 'x', 0, 0.5, v0=1.0 - drop)
+            result = P.Simulator(circuit, 1.0, steps=17).transient(1.0, nsamp=19)
+            for check in order:
+                check(result)
+            t, q = result.integral_wave('1 - v(x)')
+            np.testing.assert_allclose(q / charge, np.expm1(-2.0 * t) / math.expm1(-2.0), atol=1e-12)
+            totals.append([[r.integral(k), r.integral_sq(k), r.energy('R')]
+                           for r in (result, pickle.loads(pickle.dumps(result))) for k in ('R.i', 'v(x)')])
+        np.testing.assert_allclose(totals[-1], totals[-2], rtol=1e-14)
 
     def test_stiff_leakage_rms_matches_closed_form(self):
         for resistance in (1e4, 1e6, 1e7):

@@ -17,7 +17,7 @@ import pwlsim as P
 from tests.support import internals
 
 
-def llc(be):
+def llc():
     T = 1.0 / 95e3
     c = P.Circuit("llc")
     c.V("Vin", "p", "0", 400.0)
@@ -65,16 +65,16 @@ def check(k, sim, r):
                                                        search["classify_runs"], mu, *worst.values()))
 
 
-def solves(be):
+def solves():
     """(simulator, its results): a cold steady state, then a warm one at another load"""
-    c, sim = llc(be)
+    c, sim = llc()
     first = sim.steady_state()
     c.set("Rload", 2.0)
     return sim, [first, sim.steady_state(x0=first.x0, key0=first.key_start)]
 
 
 def test_screen():
-    sim, results = solves("cpp")
+    sim, results = solves()
     for load, (k, r) in zip((1.2, 2.0), enumerate(results)):
         sim.ckt.set("Rload", load)
         check(k, sim, r)

@@ -5,14 +5,14 @@ row of the source when the network is compiled (mna._Net.control_rows).  The sam
 post-allocation hook (Simulator(..., stamp_hook=...), HookSimulator below) must give the same results within
 bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py) and the same event count.
 
-Checks, each on both backends (closed forms to 1e-12 relative):
+Checks, each (closed forms to 1e-12 relative):
   - the four rows of tests/elements/THREEWAY.csv (VCVS 6 V, VCCS -2 V, CCVS -3 V, CCCS 3000 V) through the core API;
   - the controlled_feedback network of pwlx/netlist/tests/test_sources.py (G, E, F, H together);
   - multi-input control E = 2 v(a) - 3 R1.i + 0.5 with the constant as the source offset; set() of the offset
     without a rebuild; H / F with sensors that have no branch current (a resistor, an inductor);
   - core API vs stamp hook: a switched converter with E, G, F, H, transient and periodic steady state;
   - errors: unknown output in a control (InputError-class PWLError at compile), a source controlled by its own
-    voltage (SingularConfigError), both backends.
+    voltage (SingularConfigError).
 
 usage: python -B -m tests.core.test_controlled_core"""
 from __future__ import annotations
@@ -26,14 +26,13 @@ import numpy as np
 import pwlsim as P  # noqa: E402
 from tests.support import bars  # noqa: E402
 
-BACKENDS = ('cpp',)
 
 
 def close(a, b, rtol=1e-12):
     return abs(a - b) <= rtol * max(abs(b), 1e-300)
 
 
-def threeway_rows(be):
+def threeway_rows():
     cases = {'vcvs_dc': 6.0, 'vccs_dc': -2.0, 'ccvs_dc': -3.0, 'cccs_dc': 3000.0}
     for name, ref in cases.items():
         c = P.Circuit('g1-' + name)
@@ -53,11 +52,11 @@ def threeway_rows(be):
             c.F('F', 'out', '0', 'Vsense', 3.0)
         sim = P.Simulator(c, 1e-3, {}, steps=32)
         v = float(sim.transient(1e-3, nsamp=8).value('v(out)', 'end'))
-        assert close(v, ref), (be, name, v, ref)
-    print('[PASS] %s: the four THREEWAY rows through Circuit.E / G / H / F' % be)
+        assert close(v, ref), (name, v, ref)
+    print('[PASS] the four THREEWAY rows through Circuit.E / G / H / F')
 
 
-def controlled_feedback(be):
+def controlled_feedback():
     c = P.Circuit('cfb')
     c.V('V1', 'in', '0', 4.0)
     c.R('R1', 'in', 'out', 2.0)
@@ -74,11 +73,11 @@ def controlled_feedback(be):
     v = 4.0 / 3.0
     vals = {'v(out)': v, 'v(cp)': -2 * v, 'E1.i': v / 2, 'v(fp)': -1.5 * v, 'v(hp)': -(4 - v)}
     for s, ref in vals.items():
-        assert close(float(r.value(s, 'end')), ref), (be, s, r.value(s, 'end'), ref)
-    print('[PASS] %s: controlled_feedback (G, E, F, H) closed forms' % be)
+        assert close(float(r.value(s, 'end')), ref), (s, r.value(s, 'end'), ref)
+    print('[PASS] controlled_feedback (G, E, F, H) closed forms')
 
 
-def multi_input(be):
+def multi_input():
     c = P.Circuit('multi')
     c.V('Va', 'a', '0', 1.5)
     c.R('R1', 'a', 'b', 1.0)
@@ -95,22 +94,22 @@ def multi_input(be):
     sim = P.Simulator(c, 1e-6, {})
     r = sim.transient(1e-9, nsamp=2)
     i1 = 1.5 / 3.0
-    assert close(float(r.value('v(out)', 'end')), 2 * 1.5 - 3 * i1 + 0.5), (be, r.value('v(out)', 'end'))
-    assert close(float(r.value('v(h)', 'end')), 4.0 * i1), (be, r.value('v(h)', 'end'))
+    assert close(float(r.value('v(out)', 'end')), 2 * 1.5 - 3 * i1 + 0.5), (r.value('v(out)', 'end'))
+    assert close(float(r.value('v(h)', 'end')), 4.0 * i1), (r.value('v(h)', 'end'))
     iL = float(r.value('L1.i', 'end'))                       # 0.25 A minus 1.5 V * 1 ns / 1 mH
-    assert close(float(r.value('v(f)', 'end')), -2.0 * iL * 3.0), (be, r.value('v(f)', 'end'), iL)
+    assert close(float(r.value('v(f)', 'end')), -2.0 * iL * 3.0), (r.value('v(f)', 'end'), iL)
     # the offset is a source value: set() changes it without a rebuild
     v0 = c.version
     c.set('E1', 1.5)
     assert c.version == v0
     r = sim.transient(1e-9, nsamp=2)
-    assert close(float(r.value('v(out)', 'end')), 2 * 1.5 - 3 * i1 + 1.5), (be, r.value('v(out)', 'end'))
+    assert close(float(r.value('v(out)', 'end')), 2 * 1.5 - 3 * i1 + 1.5), (r.value('v(out)', 'end'))
     # a new control is a structural change
     c.set('E1', control='v(b)')
     assert c.version == v0 + 1
     r = sim.transient(1e-9, nsamp=2)
-    assert close(float(r.value('v(out)', 'end')), 2 * i1), (be, r.value('v(out)', 'end'))
-    print('[PASS] %s: E = 2 v(a) - 3 R1.i + 0.5, offset by set(), H / F on resistor / inductor currents' % be)
+    assert close(float(r.value('v(out)', 'end')), 2 * i1), (r.value('v(out)', 'end'))
+    print('[PASS] E = 2 v(a) - 3 R1.i + 0.5, offset by set(), H / F on resistor / inductor currents')
 
 
 def _converter(core):
@@ -195,7 +194,7 @@ class _HookBuilder:
         return P.Simulator(self.circuit, period, gates, stamp_hook=self.stamp, **options)
 
 
-def hook_equivalence(be):
+def hook_equivalence():
     out = {}
     for core in (True, False):
         sim = _converter(core)
@@ -205,17 +204,17 @@ def hook_equivalence(be):
                      ss.avg('E1.i'), bars.scale_of(ss.wave('E1.i')[1]), len(tr.events))
     # two code paths (core API, stamp hook): bars.TOOL_RESOLUTION of the signal's scale (tests/support/bars.py);
     # the event count is discrete and exact
-    assert out[True][-1] == out[False][-1], (be, out[True][-1], out[False][-1])
+    assert out[True][-1] == out[False][-1], (out[True][-1], out[False][-1])
     labels = ('x1', 'v(g2)', 'F1.i', 'x0', 'v(h)')
     for what, a, b_ in zip(labels, out[True][:5], out[False][:5]):
-        bars.assert_agree(a, b_, '%s %s' % (be, what))
+        bars.assert_agree(a, b_, '%s' % what)
     # avg(E1.i) against the steady-state waveform's peak, not against itself
-    bars.assert_agree(out[True][5], out[False][5], '%s avg E1.i' % be, scale=out[True][6])
-    print('[PASS] %s: switched converter with E, G, H, F: core API agrees with the stamp hook '
-          '(transient, steady state)' % be)
+    bars.assert_agree(out[True][5], out[False][5], 'avg E1.i', scale=out[True][6])
+    print('[PASS] switched converter with E, G, H, F: core API agrees with the stamp hook '
+          '(transient, steady state)')
 
 
-def errors(be):
+def errors():
     c = P.Circuit('bad')
     c.V('V1', 'a', '0', 1.0)
     c.R('R1', 'a', '0', 1.0)
@@ -238,16 +237,15 @@ def errors(be):
         msg = str(e)
     else:
         raise AssertionError('self-controlled source accepted')
-    print('[PASS] %s: unknown control output and a self-controlled source are refused (%s)' % (be, msg[:70]))
+    print('[PASS] unknown control output and a self-controlled source are refused (%s)' % (msg[:70]))
 
 
 def main():
-    for be in BACKENDS:
-        threeway_rows(be)
-        controlled_feedback(be)
-        multi_input(be)
-        hook_equivalence(be)
-        errors(be)
+    threeway_rows()
+    controlled_feedback()
+    multi_input()
+    hook_equivalence()
+    errors()
     print('ALL CONTROLLED CORE TESTS PASSED.')
 
 

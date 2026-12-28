@@ -27,7 +27,6 @@ from pwlx.smallsignal._engine_access import initial_vector
 
 T, VG, VREF, L, C, R = 1e-5, 12.0, 5.0, 20e-6, 20e-6, 2.0
 KP, KI, KD = 0.01, 300.0, 0.0
-BACKENDS = ("cpp",)
 A = np.array([[0., -1/L], [1/C, -1/(R*C)]])
 B = np.array([1/L, 0.])
 c = np.array([0., 1.])
@@ -52,7 +51,7 @@ def circuit(every=1):
     return ck
 
 
-def orbit(be, every=1):
+def orbit(every=1):
     sim = P.Simulator(circuit(every), T, {})
     sim.bisect_rtol = 1e-14
     return sim.steady_state(tol=1e-12)
@@ -187,21 +186,20 @@ def double_update(da, db, f):
 def test_double_update():
     worst = 0.
     f = np.array([60., 2500., 17000.])
-    for be in BACKENDS:
-        sim = P.Simulator(circuit_double(), T, {})
-        sim.bisect_rtol = 1e-14
-        op = sim.steady_state(tol=1e-12)
-        names = sim.net.x_names
-        # the duty registers of the two half periods: written at 0 (right limit x0) and at T/2 (left limit x1)
-        da, db = op.x0[names.index("d.y0")], op.x1[names.index("d.y0")]
-        ref = double_update(da, db, f)
-        assert abs(ref["integral"]) < 1e-10, ref["integral"]
-        worst = finite_max(worst, relative(op.x1[[names.index("L1.i"), names.index("C1.v")]], ref["x0"]))
-        got = _nonzero(floquet(op).multipliers)
-        worst = finite_max(worst, relative(got, _nonzero(ref["multipliers"])))
-        lin = linearize(op, {"digital": Register("d.y0")}, {"out": "v(out)"})
-        assert lin.registers["d.y0"] == 2, lin.registers
-        worst = finite_max(worst, relative(lin.digital_loop_gain("digital", f), ref["L"]))
+    sim = P.Simulator(circuit_double(), T, {})
+    sim.bisect_rtol = 1e-14
+    op = sim.steady_state(tol=1e-12)
+    names = sim.net.x_names
+    # the duty registers of the two half periods: written at 0 (right limit x0) and at T/2 (left limit x1)
+    da, db = op.x0[names.index("d.y0")], op.x1[names.index("d.y0")]
+    ref = double_update(da, db, f)
+    assert abs(ref["integral"]) < 1e-10, ref["integral"]
+    worst = finite_max(worst, relative(op.x1[[names.index("L1.i"), names.index("C1.v")]], ref["x0"]))
+    got = _nonzero(floquet(op).multipliers)
+    worst = finite_max(worst, relative(got, _nonzero(ref["multipliers"])))
+    lin = linearize(op, {"digital": Register("d.y0")}, {"out": "v(out)"})
+    assert lin.registers["d.y0"] == 2, lin.registers
+    worst = finite_max(worst, relative(lin.digital_loop_gain("digital", f), ref["L"]))
     return worst, 1e-9
 
 
@@ -212,44 +210,41 @@ def _nonzero(values):
 
 def test_operating_point():
     worst = 0.
-    for be in BACKENDS:
-        for every in (1, 2):
-            op = orbit(be, every)
-            names = op.sim.net.x_names
-            worst = finite_max(worst, abs(op.x0[names.index("d.y0")] - duty(every)))
+    for every in (1, 2):
+        op = orbit(every)
+        names = op.sim.net.x_names
+        worst = finite_max(worst, abs(op.x0[names.index("d.y0")] - duty(every)))
     return worst, 1e-10
 
 
 def test_multipliers():
     worst = 0.
-    for be in BACKENDS:
-        for every in (1, 2):
-            op = orbit(be, every)
-            ref = _nonzero(model(1., every)["multipliers"])
-            got = _nonzero(floquet(op).multipliers)
-            assert len(got) == len(ref), (be, every, got, ref)
-            worst = finite_max(worst, relative(got, ref))
-            lin = linearize(op, {"ref": Source("Vin")}, {"out": "v(out)"})
-            worst = finite_max(worst, relative(_nonzero(lin.sampled().poles), ref))
+    for every in (1, 2):
+        op = orbit(every)
+        ref = _nonzero(model(1., every)["multipliers"])
+        got = _nonzero(floquet(op).multipliers)
+        assert len(got) == len(ref), (every, got, ref)
+        worst = finite_max(worst, relative(got, ref))
+        lin = linearize(op, {"ref": Source("Vin")}, {"out": "v(out)"})
+        worst = finite_max(worst, relative(_nonzero(lin.sampled().poles), ref))
     return worst, 1e-9
 
 
 def test_loop_gains_and_closed_loop():
     f = np.array([50., 900., 4000., 11000., 31000.])
     worst = 0.
-    for be in BACKENDS:
-        for every in (1, 2):
-            op = orbit(be, every)
-            lin = linearize(op, {"digital": Register("d.y0"), "analog": Source("Vi"), "load": Source("Iload"),
-                                 "line": Source("Vin")}, {"out": "v(out)", "sense": "v(sense)"})
-            ref = model(f/every if every > 1 else f, every)
-            fx = f/every if every > 1 else f
-            worst = finite_max(worst, relative(lin.digital_loop_gain("digital", fx), ref["L"]))
-            if every == 1:
-                probe = Injection("analog", returned="out", driven="sense")
-                worst = finite_max(worst, relative(lin.loop_gain(probe, f), ref["measured"]))
-                worst = finite_max(worst, relative(lin.transfer("load", "out", f), ref["load"]))
-                worst = finite_max(worst, relative(lin.transfer("line", "out", f), ref["line"]))
+    for every in (1, 2):
+        op = orbit(every)
+        lin = linearize(op, {"digital": Register("d.y0"), "analog": Source("Vi"), "load": Source("Iload"),
+                             "line": Source("Vin")}, {"out": "v(out)", "sense": "v(sense)"})
+        ref = model(f/every if every > 1 else f, every)
+        fx = f/every if every > 1 else f
+        worst = finite_max(worst, relative(lin.digital_loop_gain("digital", fx), ref["L"]))
+        if every == 1:
+            probe = Injection("analog", returned="out", driven="sense")
+            worst = finite_max(worst, relative(lin.loop_gain(probe, f), ref["measured"]))
+            worst = finite_max(worst, relative(lin.transfer("load", "out", f), ref["load"]))
+            worst = finite_max(worst, relative(lin.transfer("line", "out", f), ref["line"]))
     return worst, 1e-8
 
 
@@ -258,29 +253,28 @@ def test_period_map_differences():
     engine's period map.  The model's map runs from the right limit at t0 (after the writes of t0, jump J0) to the
     next one, M = J0 Phi; the engine's runs between left limits, Phi J0: M J0 = J0 (Phi J0)."""
     worst = 0.
-    for be in BACKENDS:
-        op = orbit(be)
-        sim = op.sim
-        n = len(op.x0)
-        lin = linearize(op, {"line": Source("Vin")}, {"out": "v(out)"})
-        M = lin.sampled().A[:n, :n]
-        J0 = lin.intervals[-1].J[:n, :n]
-        x0 = initial_vector(op)[:n]
-        gv = [op.info["gv0"][g] for g in sim.net.gate_names]
-        kinds = sim.net.x_kind
-        cols = [i for i in range(n) if kinds[i] != "G"]
+    op = orbit()
+    sim = op.sim
+    n = len(op.x0)
+    lin = linearize(op, {"line": Source("Vin")}, {"out": "v(out)"})
+    M = lin.sampled().A[:n, :n]
+    J0 = lin.intervals[-1].J[:n, :n]
+    x0 = initial_vector(op)[:n]
+    gv = [op.info["gv0"][g] for g in sim.net.gate_names]
+    kinds = sim.net.x_kind
+    cols = [i for i in range(n) if kinds[i] != "G"]
 
-        def end(x):
-            r = sim.replay(x, 0.0, op.span, op.key_start, gv0=gv, pending0=sim.pending_actions(op.info["pending"]),
-                           suppress0=sim.suppressed_guards(op.info["suppress"]))
-            return r["x"]
-        fd = np.zeros((n, n))
-        for i in cols:
-            h = 1e-6*finite_max(1., abs(x0[i]))
-            e = np.zeros(n)
-            e[i] = h
-            fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
-        worst = finite_max(worst, relative((M @ J0)[np.ix_(cols, cols)], (J0 @ fd)[np.ix_(cols, cols)]))
+    def end(x):
+        r = sim.replay(x, 0.0, op.span, op.key_start, gv0=gv, pending0=sim.pending_actions(op.info["pending"]),
+                       suppress0=sim.suppressed_guards(op.info["suppress"]))
+        return r["x"]
+    fd = np.zeros((n, n))
+    for i in cols:
+        h = 1e-6*finite_max(1., abs(x0[i]))
+        e = np.zeros(n)
+        e[i] = h
+        fd[:, i] = (end(x0 + e) - end(x0 - e))/(2*h)
+    worst = finite_max(worst, relative((M @ J0)[np.ix_(cols, cols)], (J0 @ fd)[np.ix_(cols, cols)]))
     return worst, 1e-6
 
 

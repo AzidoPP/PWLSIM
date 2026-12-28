@@ -5,7 +5,7 @@ import numpy as np
 import pwlsim as P
 
 
-def test_delayed_pulse(be):
+def test_delayed_pulse():
     # Exact RC response to a segment u(t) = u0 + slope*t.
     tau = 1e-4
     rise = 1e-6
@@ -28,7 +28,7 @@ def test_delayed_pulse(be):
     np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
 
 
-def test_terminal_knot(be):
+def test_terminal_knot():
     end = 1e-6 + 1e-15
     c = P.Circuit()
     c.V("v", "a", 0, P.PWL([0, 1e-6, end, 2e-6], [0, 1, 0, 0]))
@@ -41,7 +41,7 @@ def test_terminal_knot(be):
     np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
 
 
-def test_terminal_trigger(be):
+def test_terminal_trigger():
     c = P.Circuit()
     c.V("v", "x", 0, 1.)
     c.SW("s", "x", 0, 0., math.inf, "g")
@@ -57,7 +57,7 @@ def test_terminal_trigger(be):
             s.transient(end)
 
 
-def test_comparator_at_knot(be):
+def test_comparator_at_knot():
     c = P.Circuit()
     c.V("v", "p", 0, P.Steps([.5], [4.8], initial=1.))
     c.SW("s", "p", "x", 0., math.inf, "q")
@@ -72,7 +72,7 @@ def test_comparator_at_knot(be):
             s.transient(.7, **kw)
 
 
-def test_comparator_cycle(be):
+def test_comparator_cycle():
     c = P.Circuit()
     c.V("v", "p", 0, 5.)
     for leg, other in ("12", "21"):
@@ -86,7 +86,7 @@ def test_comparator_cycle(be):
         sim.transient(.2)
 
 
-def test_armed_across_an_event(be):
+def test_armed_across_an_event():
     # A trigger that is armed before an instant and lands within rounding below its threshold stays armed: v(m) steps from 0
     # to 1 V - 2^-53 V and rises towards 1 V + 5e-8 V with .1 s, less than an unarmed trigger has to rise.  It crosses 1 V
     # .1 s ln(1 + 2^-53 / 5e-8) = 2e-10 s after the instant: a state event (v(x) = 2 - 1.8 e^(-2 t) reaches 1 V) or an edge.
@@ -112,7 +112,7 @@ def test_armed_across_an_event(be):
         np.testing.assert_allclose(times, event, rtol=0, atol=1e-9)
 
 
-def test_armed_across_a_comparator_read_again(be):
+def test_armed_across_a_comparator_read_again():
     # The same landing at an instant at which a comparator is read again from its input: it limits the current of the switch
     # it opens (10 V on 1 H from 0 s: 2.5 A at .25 s), which is 0 after that.  The switches onto m close with the opening.
     c = P.Circuit()
@@ -141,7 +141,7 @@ def test_armed_across_a_comparator_read_again(be):
     np.testing.assert_allclose(times, .25, rtol=0, atol=1e-9)
 
 
-def test_crossing_by_a_comparator_read_again(be):
+def test_crossing_by_a_comparator_read_again():
     # The limit pk of the current of the switch it opens is high for no time: s2 closes with "neither the switch nor the
     # limit", after pk is read again, and steps v(m) from 0 to 2 V over the threshold of the trigger.  It fires at that
     # instant, as it does 1 ns later where pk has a delay of 1 ns.
@@ -169,7 +169,7 @@ def test_crossing_by_a_comparator_read_again(be):
         assert dict(zip(s.net.gate_names, r.final_gv)) == {"ck": 0, "q": 0, "pk": 0, "off": 1, "h": 1}
 
 
-def test_write_against_the_input(be):
+def test_write_against_the_input():
     # a comparator with a delay of .2 s whose input is low throughout; the run is given its bit 0 and a write of 1 at .1 s.
     # The write acts, the input contradicts it, and the bit is back at the level of the input one delay later: C charges from
     # .1 s to .3 s through R2 and discharges through R + R2 before and after.
@@ -188,7 +188,7 @@ def test_write_against_the_input(be):
     np.testing.assert_allclose(r.value("c.v", "end"), y, rtol=1e-12)
 
 
-def test_reset_released_by_the_clock_edge(be):
+def test_reset_released_by_the_clock_edge():
     # g closes s1, which pulls the input of the comparator cp from 5 V to 0, and clocks a flip-flop that cp holds in reset.  The
     # network has no delay: cp is low at the instant of the edge and the flip-flop, whose smallest delay is long against
     # that, takes its data.  With a capacitor at the input cp falls after the edge, and the edge is lost.  Neither depends on the
@@ -217,7 +217,7 @@ def test_reset_released_by_the_clock_edge(be):
                 assert (bits["q"], bits["cp"]) == (q, 0), (kind, step, delay, cap, bits)
 
 
-def test_change_over(be):
+def test_change_over():
     # The load goes from 4 V to 10 V, or back, by two switches at one instant, the second driven by the inverse of the first
     # gate or by a node with a state.  Between them there is no network: both closed is a loop of the sources, both open
     # interrupts the inductor.  A register clocked there, or an unrelated source that steps, changes nothing.
@@ -258,7 +258,7 @@ def test_change_over(be):
             np.testing.assert_allclose(ends[1:], [ends[0]]*2, rtol=1e-12)
 
 
-def test_two_stationary_points(be):
+def test_two_stationary_points():
     # y'(t) = (t - .1)(t - .9), positive at both ends.
     c = P.Circuit()
     c.V("v", "x", 0, P.PiecewisePoly([0.], [[0., .09, -1., 2.]]))
@@ -269,7 +269,7 @@ def test_two_stationary_points(be):
         np.testing.assert_allclose(pk[label], .09*t - t*t/2 + t**3/3, rtol=1e-12)
 
 
-def test_hidden_pair_of_a_rotation(be):
+def test_hidden_pair_of_a_rotation():
     # y = a t + sin(theta), theta = w t + theta0 over one eighth of a turn (one extrema-mesh cell): y' = a + w cos(theta)
     # is positive at both ends of the cell and negative between cos(theta) = -a / w on either side of pi.
     w = 2.0 * math.pi
@@ -287,11 +287,10 @@ def test_hidden_pair_of_a_rotation(be):
 
 
 if __name__ == "__main__":
-    for backend in ("cpp",):
-        for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
-                     test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
-                     test_armed_across_a_comparator_read_again, test_crossing_by_a_comparator_read_again,
-                     test_write_against_the_input, test_reset_released_by_the_clock_edge, test_change_over,
-                     test_two_stationary_points, test_hidden_pair_of_a_rotation):
-            test(backend)
-            print("PASS", backend, test.__name__)
+    for test in (test_delayed_pulse, test_terminal_knot, test_terminal_trigger,
+                 test_comparator_at_knot, test_comparator_cycle, test_armed_across_an_event,
+                 test_armed_across_a_comparator_read_again, test_crossing_by_a_comparator_read_again,
+                 test_write_against_the_input, test_reset_released_by_the_clock_edge, test_change_over,
+                 test_two_stationary_points, test_hidden_pair_of_a_rotation):
+        test()
+        print("PASS", test.__name__)

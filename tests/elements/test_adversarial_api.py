@@ -25,7 +25,6 @@ import psutil
 import pwlsim as P  # noqa: E402
 from pwlx.devices import add_device  # noqa: E402
 
-BACKENDS = ("cpp",)
 NAN, INF = float("nan"), math.inf
 
 
@@ -52,7 +51,7 @@ def base():
     return c
 
 
-def run_sim(c, be, period=1e-3, gates=None, tmax=1e-3, nsamp=4, x0=None, **kw):
+def run_sim(c, period=1e-3, gates=None, tmax=1e-3, nsamp=4, x0=None, **kw):
     sim = P.Simulator(c, period, gates or {}, **kw)
     return sim.transient(tmax, nsamp=nsamp) if x0 is None else sim.transient(tmax, nsamp=nsamp, x0=x0)
 
@@ -138,8 +137,7 @@ def check_misuse_names_the_element():
         try:
             c = base()
             fn(c)
-            for be in BACKENDS:
-                run_sim(c, be)
+            run_sim(c)
         except kinds as exc:
             assert word in str(exc), (label, word, str(exc)[:200])
         except Exception as exc:
@@ -147,8 +145,8 @@ def check_misuse_names_the_element():
         else:
             raise AssertionError(f"{label}: accepted")
     for label, word, fn, kinds in (
-            ("x0 of the wrong length", "x0", lambda: run_sim(base(), "cpp", x0=[1., 2., 3.]), (P.InputError,)),
-            ("unknown probe", "zzz", lambda: run_sim(base(), "cpp").avg("zzz"), (P.PWLError,)),
+            ("x0 of the wrong length", "x0", lambda: run_sim(base(), x0=[1., 2., 3.]), (P.InputError,)),
+            ("unknown probe", "zzz", lambda: run_sim(base()).avg("zzz"), (P.PWLError,)),
             ("Pulse wider than its period", "Pulse", lambda: P.Pulse(0, 1, 0, 0, 0, 2e-3, 1e-3), (P.InputError,)),
             ("PWL with decreasing times", "PWL", lambda: P.PWL([1, 0], [0, 1]), (P.InputError,))):
         try:
@@ -162,45 +160,43 @@ def check_misuse_names_the_element():
 
 def check_refused_calls_leave_the_circuit_usable():
     """After each refused call the circuit has the same elements, the same names and still simulates identically."""
-    for be in BACKENDS:
-        c = base()
-        ref = run_sim(c, be).value("v(b)", "end")
-        before = ([e.name for e in c.elements], len(c.discrete), c.version)
-        for attempt in (lambda: c.R("R1", "x", "y", 1.), lambda: c.R("Rn", "x", "y", -1.), lambda: c.C("Cz", "x", "y", 0.),
-                        lambda: c.Clock("k", 0.),
-                        lambda: add_device(c, "diode", "Dz", "a", "b", bogus=1), lambda: c.set("Rzz", 1.)):
-            try:
-                attempt()
-            except Exception:
-                pass
-            else:
-                raise AssertionError("a bad call was accepted")
-        assert before == ([e.name for e in c.elements], len(c.discrete), c.version), be
-        assert run_sim(c, be).value("v(b)", "end") == ref
+    c = base()
+    ref = run_sim(c).value("v(b)", "end")
+    before = ([e.name for e in c.elements], len(c.discrete), c.version)
+    for attempt in (lambda: c.R("R1", "x", "y", 1.), lambda: c.R("Rn", "x", "y", -1.), lambda: c.C("Cz", "x", "y", 0.),
+                    lambda: c.Clock("k", 0.),
+                    lambda: add_device(c, "diode", "Dz", "a", "b", bogus=1), lambda: c.set("Rzz", 1.)):
+        try:
+            attempt()
+        except Exception:
+            pass
+        else:
+            raise AssertionError("a bad call was accepted")
+    assert before == ([e.name for e in c.elements], len(c.discrete), c.version)
+    assert run_sim(c).value("v(b)", "end") == ref
     return 0.
 
 
 def check_rebuilds_and_reuse():
     """Changing a value, adding an element after a Simulator exists, running a transient twice and building two
     Simulators on one circuit give the closed-form result of the circuit as it is then."""
-    for be in BACKENDS:
-        c = base()
-        sim = P.Simulator(c, 1e-3, {}, steps=8)
-        a = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
-        b = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
-        assert a == b, (a, b)
-        tau = 50. * 1e-6
-        assert abs(a - 2.5 * (1 - math.exp(-1e-3 / tau))) < 1e-9, a
-        c.set("R2", 300.)
-        t = (100. * 300. / 400.) * 1e-6
-        got = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
-        assert abs(got - 5. * 300. / 400. * (1 - math.exp(-1e-3 / t))) < 1e-9, got
-        c.R("R3", "b", "0", 300.)          # 300 || 300 = 150 instead of 300
-        t = (100. * 150. / 250.) * 1e-6
-        got = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
-        assert abs(got - 5. * 150. / 250. * (1 - math.exp(-1e-3 / t))) < 1e-9, got
-        other = P.Simulator(c, 1e-3, {}, steps=8)
-        assert abs(other.transient(1e-3, nsamp=4).value("v(b)", "end") - got) < 1e-9
+    c = base()
+    sim = P.Simulator(c, 1e-3, {}, steps=8)
+    a = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
+    b = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
+    assert a == b, (a, b)
+    tau = 50. * 1e-6
+    assert abs(a - 2.5 * (1 - math.exp(-1e-3 / tau))) < 1e-9, a
+    c.set("R2", 300.)
+    t = (100. * 300. / 400.) * 1e-6
+    got = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
+    assert abs(got - 5. * 300. / 400. * (1 - math.exp(-1e-3 / t))) < 1e-9, got
+    c.R("R3", "b", "0", 300.)          # 300 || 300 = 150 instead of 300
+    t = (100. * 150. / 250.) * 1e-6
+    got = sim.transient(1e-3, nsamp=4).value("v(b)", "end")
+    assert abs(got - 5. * 150. / 250. * (1 - math.exp(-1e-3 / t))) < 1e-9, got
+    other = P.Simulator(c, 1e-3, {}, steps=8)
+    assert abs(other.transient(1e-3, nsamp=4).value("v(b)", "end") - got) < 1e-9
     return 0.
 
 
@@ -222,16 +218,15 @@ def check_simulation_of_degenerate_circuits_is_named():
         c.R("R1", "a", "0", 0.)
         c.R("R2", "a", "b", 100.)
         c.R("R3", "b", "0", 100.)
-    for be in BACKENDS:
-        for build, word in ((loop, "voltage"), (floating, "floating"), (shorted, "voltage")):
-            c = P.Circuit()
-            build(c)
-            try:
-                run_sim(c, be)
-            except P.SingularConfigError as exc:
-                assert word in str(exc), (be, word, str(exc)[:200])
-            else:
-                raise AssertionError(f"{be}: {word} circuit simulated")
+    for build, word in ((loop, "voltage"), (floating, "floating"), (shorted, "voltage")):
+        c = P.Circuit()
+        build(c)
+        try:
+            run_sim(c)
+        except P.SingularConfigError as exc:
+            assert word in str(exc), (word, str(exc)[:200])
+        else:
+            raise AssertionError(f"{word} circuit simulated")
     return 0.
 
 
@@ -274,18 +269,17 @@ def check_run_arguments_named():
             raise AssertionError(f"{word}: {type(exc).__name__}: {str(exc)[:160]}")
         else:
             raise AssertionError(f"{word}: accepted")
-    for be in BACKENDS:
-        c = base()
-        for period in (0., NAN, INF, "1m"):
-            named("period", lambda: P.Simulator(c, period, {}, steps=8).transient(1e-3, nsamp=4))
-        for steps in (0, 2.5):
-            named("steps", lambda: P.Simulator(c, 1e-3, {}, steps=steps).transient(1e-3, nsamp=4))
-        sim = P.Simulator(c, 1e-3, {}, steps=8)
-        for tmax in (0., -1e-3, NAN, INF):
-            named("t_end", lambda: sim.transient(tmax, nsamp=4))
-        for nsamp in (0, -2):
-            named("nsamp", lambda: sim.transient(1e-3, nsamp=nsamp))
-        named("nsamp", lambda: sim.steady_state(nsamp=0))
+    c = base()
+    for period in (0., NAN, INF, "1m"):
+        named("period", lambda: P.Simulator(c, period, {}, steps=8).transient(1e-3, nsamp=4))
+    for steps in (0, 2.5):
+        named("steps", lambda: P.Simulator(c, 1e-3, {}, steps=steps).transient(1e-3, nsamp=4))
+    sim = P.Simulator(c, 1e-3, {}, steps=8)
+    for tmax in (0., -1e-3, NAN, INF):
+        named("t_end", lambda: sim.transient(tmax, nsamp=4))
+    for nsamp in (0, -2):
+        named("nsamp", lambda: sim.transient(1e-3, nsamp=nsamp))
+    named("nsamp", lambda: sim.steady_state(nsamp=0))
 
 
 def check_negative_period_or_steps_refused():
@@ -296,9 +290,8 @@ def check_negative_period_or_steps_refused():
                  "c=P.Circuit(); c.V('V1','a','0',5); c.R('R1','a','b',100); c.R('R2','b','0',100)\n"
                  "try:\n    P.Simulator(c,1e-3,{},steps=-3).transient(1e-3,nsamp=4); print('returned')\n"
                  "except Exception as e:\n    print('refused', e)"):
-        for be in BACKENDS:
-            state, out = probe_child(code, timeout=15.)
-            assert state == "ok" and out.startswith("refused") and ("period" in out or "steps" in out), (be, state, out)
+        state, out = probe_child(code, timeout=15.)
+        assert state == "ok" and out.startswith("refused") and ("period" in out or "steps" in out), (state, out)
 
 
 def check_clock_edge_count_bounded():
@@ -310,9 +303,8 @@ def check_clock_edge_count_bounded():
     code = ("c=P.Circuit(); c.V('V1','u','0',2.0); c.R('R1','u','0',1.0); c.Clock('clk',1e-3); c.Clock('c2',1e-12)\n"
             "c.ZOH('z','v(u)','c2')\ntry:\n    P.Simulator(c,1e-3,{},steps=8).transient(5e-3,nsamp=4); print('returned')\n"
             "except Exception as e:\n    print('refused', type(e).__name__)")
-    for be in BACKENDS:
-        state, out = probe_child(code, timeout=40., mem_gb=1.0)
-        assert state == "ok" and out.startswith("refused"), (be, state, out)
+    state, out = probe_child(code, timeout=40., mem_gb=1.0)
+    assert state == "ok" and out.startswith("refused"), (state, out)
 
 
 def check_names_and_nodes_validated():

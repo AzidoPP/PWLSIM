@@ -6,7 +6,7 @@ import mpmath as mp
 import pwlsim as P
 
 from tests.repro import circuits, mp_reference, runner
-from tests.repro.near_ideal import BACKENDS, pump_reference
+from tests.repro.near_ideal import pump_reference
 
 
 def _close(actual, expected, scale, label):
@@ -22,16 +22,16 @@ def _reference(case, **kwargs):
     return mp_reference.simulate(elements, period, gates, grid_ratio=1.03, n_uniform=80, **kwargs)
 
 
-def _check_events(result, elements, ref, period, backend, kt=1.0):
+def _check_events(result, elements, ref, period, kt=1.0):
     diodes = {e[1] for e in elements if e[0] == 'D'}
     expected = [(name, mode) for _, name, mode, _ in ref['events']]
     events = [e for e in result.events if e['t'] < period]
     assert all(e['changes'] for e in events), events
     actual = [(e['t'], name, new) for e in events for name, _, new in e['changes'] if name in diodes]
     sequence = [(name, new) for _, name, new in actual]
-    assert sequence == expected, (backend, sequence, expected)
+    assert sequence == expected, (sequence, expected)
     for (t, name, mode), (target, *_rest) in zip(actual, ref['events']):
-        _close(t, target * kt, period, (backend, name, mode, 'switching time'))
+        _close(t, target * kt, period, (name, mode, 'switching time'))
 
 
 def _currents(elements, ref, kv):
@@ -50,17 +50,17 @@ def _currents(elements, ref, kv):
     return currents
 
 
-def _check_currents(result, elements, ref, period, backend, kv=1.0, middle=None):
+def _check_currents(result, elements, ref, period, kv=1.0, middle=None):
     # The switch is closed at 3T/4 and at the left limit of T.
     interior = _currents(elements, middle, kv) if middle is not None else {}
     for name, current in _currents(elements, ref, kv).items():
         times, values = result.wave(name)
         assert times[-1] == period
-        _close(result.value(name, 'end'), current, abs(current), (backend, name, 'end'))
-        _close(values[-1], current, abs(current), (backend, name, 'wave end'))
+        _close(result.value(name, 'end'), current, abs(current), (name, 'end'))
+        _close(values[-1], current, abs(current), (name, 'wave end'))
         if name in interior:
             sample, = values[times == 0.75 * period]
-            _close(sample, interior[name], abs(interior[name]), (backend, name, 'wave at 3T/4'))
+            _close(sample, interior[name], abs(interior[name]), (name, 'wave at 3T/4'))
 
 
 def _forward_peak(modal, row, duration):
@@ -102,17 +102,17 @@ def _diode_peaks(case, ref):
     raise AssertionError('No common conducting interval in the reference')
 
 
-def _check_peaks(result, peaks, ref, period, backend):
+def _check_peaks(result, peaks, ref, period):
     for name, peak in peaks.items():
         extrema = result.peak(name + '.i', exact=True)
-        _close(extrema['max'], peak, peak, (backend, name, 'maximum current'))
-        _close(extrema['min'], 0., peak, (backend, name, 'minimum current'))
+        _close(extrema['max'], peak, peak, (name, 'maximum current'))
+        _close(extrema['min'], 0., peak, (name, 'minimum current'))
     # The audit observes conducting starts and uniform samples. Resolve a
     # negative reading on the scale of the transported charge per period.
     audit = result.audit()
-    assert audit['ok'], (backend, audit)
+    assert audit['ok'], audit
     scale = max(ref['charge'][name] for name in peaks) / period
-    _close(audit['i_negative'], 0., scale, (backend, 'audit', audit))
+    _close(audit['i_negative'], 0., scale, ('audit', audit))
 
 
 def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, check_peaks=False, **kwargs):
@@ -121,23 +121,22 @@ def _check(case, ref, kv=1.0, ki=1.0, kt=1.0, middle=None, check_peaks=False, **
     # C1 holds 10 V and Cb is empty until S closes. The uniform sample on
     # the edge is the right limit even if a later diode event rounds to T/2.
     closing_current = 10.0 * kv / next(e[4] for e in elements if e[1] == 'S')
-    for backend in BACKENDS:
-        result = runner.run_engine(P, elements, gates, period, **kwargs)
-        assert 'error' not in result, result.get('tb')
-        _check_events(result['r'], elements, ref, period, backend, kt)
-        _check_currents(result['r'], elements, ref, period, backend, kv, middle)
-        if peaks is not None:
-            _check_peaks(result['r'], peaks, ref, period, backend)
-        times, values = result['r'].samples('S.i')
-        sample, = values[times == period / 2]
-        _close(sample, closing_current, closing_current, (backend, 'S.i', 'switch closing'))
-        for name, value in ref['state'].items():
-            _close(result['state'][name], value * kv, 10.0 * kv, (backend, name))
-        # The initial 10 V on 1 uF sets the charge and energy scales.
-        for name, value in ref['charge'].items():
-            _close(result['charge'][name], value * ki * kt, 1e-5 * ki * kt, (backend, name, 'charge'))
-        for name, value in ref['energy'].items():
-            _close(result['energy'][name], value * kv * ki * kt, 5e-5 * kv * ki * kt, (backend, name, 'energy'))
+    result = runner.run_engine(P, elements, gates, period, **kwargs)
+    assert 'error' not in result, result.get('tb')
+    _check_events(result['r'], elements, ref, period, kt)
+    _check_currents(result['r'], elements, ref, period, kv, middle)
+    if peaks is not None:
+        _check_peaks(result['r'], peaks, ref, period)
+    times, values = result['r'].samples('S.i')
+    sample, = values[times == period / 2]
+    _close(sample, closing_current, closing_current, ('S.i', 'switch closing'))
+    for name, value in ref['state'].items():
+        _close(result['state'][name], value * kv, 10.0 * kv, (name))
+    # The initial 10 V on 1 uF sets the charge and energy scales.
+    for name, value in ref['charge'].items():
+        _close(result['charge'][name], value * ki * kt, 1e-5 * ki * kt, (name, 'charge'))
+    for name, value in ref['energy'].items():
+        _close(result['energy'][name], value * kv * ki * kt, 5e-5 * kv * ki * kt, (name, 'energy'))
 
 
 def test_sweep():
@@ -181,13 +180,12 @@ def test_initial_current():
     elements = [('C', 'Cb', 'b', '0', 1e-6, u), ('R', 'R2', 'b', 'c', r),
                 ('C', 'Cc', 'c', '0', 1e-6, v), ('R', 'Rl', 'c', '0', 1e4)]
     expected = (mp.mpf(u) - mp.mpf(v)) / r
-    for backend in BACKENDS:
-        out = runner.run_engine(P, elements, {}, 1e-3)
-        assert 'error' not in out, out.get('tb')
-        result = out['r']
-        _close(result.value('R2.i', 'start'), expected, expected, (backend, 'R2.i', 'start'))
-        for _, values in (result.wave('R2.i'), result.samples('R2.i')):
-            _close(values[0], expected, expected, (backend, 'R2.i', 'first sample'))
+    out = runner.run_engine(P, elements, {}, 1e-3)
+    assert 'error' not in out, out.get('tb')
+    result = out['r']
+    _close(result.value('R2.i', 'start'), expected, expected, ('R2.i', 'start'))
+    for _, values in (result.wave('R2.i'), result.samples('R2.i')):
+        _close(values[0], expected, expected, ('R2.i', 'first sample'))
 
 
 def test_pump():
@@ -198,20 +196,19 @@ def test_pump():
     modes = {'D1': state['Cb'] - state['Cc1'] > 0.5, 'D2': state['Cb'] - state['Cc2'] > 2.0}
     ref = _reference((seeded, gates, period), dmode0=modes)
     assert ref['dmode'] == modes
-    for backend in BACKENDS:
-        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
-        result = sim.steady_state()
-        assert result.span == period
-        _check_events(result, elements, ref, period, backend)
-        _check_currents(result, elements, ref, period, backend)
-        for name in ('S', 'D1', 'D2'):
-            _close(result.integral(name + '.i'), ref['charge'][name], 1e-5, (backend, name, 'pump charge'))
-            _close(result.energy(name), ref['energy'][name], 5e-5, (backend, name, 'pump energy'))
-        for name, value in state.items():
-            _close(result.value(name + '.v', 'end'), value, 10., (backend, name))
-            # The public periodic solver's default closure tolerance is 1e-9.
-            assert abs(result.value(name + '.v', 'start') - float(value)) <= 1e-9 * 10., (backend, name, value)
-        _close(result.avg('v(c1)'), mean_voltage, 10., (backend, 'mean c1 voltage'))
+    sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates)
+    result = sim.steady_state()
+    assert result.span == period
+    _check_events(result, elements, ref, period)
+    _check_currents(result, elements, ref, period)
+    for name in ('S', 'D1', 'D2'):
+        _close(result.integral(name + '.i'), ref['charge'][name], 1e-5, (name, 'pump charge'))
+        _close(result.energy(name), ref['energy'][name], 5e-5, (name, 'pump energy'))
+    for name, value in state.items():
+        _close(result.value(name + '.v', 'end'), value, 10., (name))
+        # The public periodic solver's default closure tolerance is 1e-9.
+        assert abs(result.value(name + '.v', 'start') - float(value)) <= 1e-9 * 10., (name, value)
+    _close(result.avg('v(c1)'), mean_voltage, 10., ('mean c1 voltage'))
 
 
 def test_gate_edge_conducting_loop():
@@ -224,18 +221,17 @@ def test_gate_edge_conducting_loop():
             cases += [(runner.scale(*base, kt=1e3, kv=1e-3), 1e3, 1e-3, 1.0), (runner.scale(*base, ki=1e3), 1.0, 1.0, 1e3)]
         ref = _reference(base)
         for (elements, gates, period), kt, kv, ki in cases:
-            for backend in BACKENDS:
-                result = runner.run_engine(P, elements, gates, period)
-                assert 'error' not in result, (r, kt, kv, ki, backend, result.get('error'))
-                scale = finite_max(abs(float(v)) for v in ref['state'].values())
-                for name, value in ref['state'].items():
-                    _close(result['state'][name], value * kv, scale * kv, (backend, r, name))
-                q = finite_max(abs(float(v)) for v in ref['charge'].values())
-                for name, value in ref['charge'].items():
-                    _close(result['charge'][name], value * ki * kt, q * ki * kt, (backend, r, name, 'charge'))
-                e = finite_max(abs(float(v)) for v in ref['energy'].values())
-                for name, value in ref['energy'].items():
-                    _close(result['energy'][name], value * kv * ki * kt, e * kv * ki * kt, (backend, r, name, 'energy'))
+            result = runner.run_engine(P, elements, gates, period)
+            assert 'error' not in result, (r, kt, kv, ki, result.get('error'))
+            scale = finite_max(abs(float(v)) for v in ref['state'].values())
+            for name, value in ref['state'].items():
+                _close(result['state'][name], value * kv, scale * kv, (r, name))
+            q = finite_max(abs(float(v)) for v in ref['charge'].values())
+            for name, value in ref['charge'].items():
+                _close(result['charge'][name], value * ki * kt, q * ki * kt, (r, name, 'charge'))
+            e = finite_max(abs(float(v)) for v in ref['energy'].values())
+            for name, value in ref['energy'].items():
+                _close(result['energy'][name], value * kv * ki * kt, e * kv * ki * kt, (r, name, 'energy'))
 
 
 if __name__ == '__main__':

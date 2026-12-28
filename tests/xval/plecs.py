@@ -1,4 +1,4 @@
-"""PLECS Standalone backend: one XML-RPC session helper and the refinement driver.
+"""PLECS Standalone: one XML-RPC session helper and the refinement driver.
 
 The session serialises every model load/simulate/close behind the machine-wide lock of the server URL (toollock)
 and gives each call a socket timeout. An unreachable configured server raises PlecsUnreachable. Models are native PLECS circuits built by

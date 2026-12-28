@@ -1,4 +1,4 @@
-"""Bars for comparing two computations of one engine result: two backends, two code paths of one backend, a circuit
+"""Bars for comparing two computations of one engine result: two precision settings, two code paths of the engine, a circuit
 and its relabelled copy, a run and its pickled or replayed copy, two platforms.
 
 Such a pair differs by rounding, amplified by the problem (cancellation, stiff modes, event times).  Neither side is a

@@ -16,7 +16,7 @@ import numpy as np
 
 from . import _harness as H
 from . import randckt as RC
-from ._harness import BE, P, Skip, check, quiet
+from ._harness import P, Skip, check, quiet
 from tests.support.bars import TOOL_RESOLUTION
 from pwlx import toolpaths as TP
 
@@ -36,8 +36,8 @@ def circuit_scales(spec):
     return v, v / max(min(rs), 1e-3)
 
 
-def run(spec, be, nper=3, nsamp=50):
-    sim = RC.simulator(spec, be)
+def run(spec, nper=3, nsamp=50):
+    sim = RC.simulator(spec)
     r = quiet(sim.transient, nper * spec['T'], nsamp=nsamp)
     names = sim.state_names
     peak = {}
@@ -71,7 +71,7 @@ def energy_balance():
     worst = 0.0
     for seed in SEEDS:
         spec = RC.generate(seed)
-        sim, r, _, _ = run(spec, BE)
+        sim, r, _, _ = run(spec)
         e_src = sum(-r.energy(e['name']) for e in spec['elements'] if e['kind'] in ('V', 'I'))
         e_r = sum(e['R'] * r.integral_sq(e['name'] + '.i') for e in spec['elements'] if e['kind'] == 'R')
         e_sd = sum(r.energy(e['name']) for e in spec['elements'] if e['kind'] in ('SW', 'D'))
@@ -107,16 +107,16 @@ def scalings_and_relabelling():
     worst = {'Z': 0.0, 't': 0.0, 'relabel': 0.0}
     for seed in SEEDS:
         spec = RC.generate(seed)
-        _, _, x, pk = run(spec, BE)
+        _, _, x, pk = run(spec)
         k = 7.3
-        _, _, xz, _ = run(RC.scale_impedance(spec, k), BE)
+        _, _, xz, _ = run(RC.scale_impedance(spec, k))
         worst['Z'] = max(worst['Z'], compare('impedance x %g' % k, {n: v * (k if n.endswith('.i') else 1.0)
                                                                      for n, v in xz.items()}, x, pk, spec, TOOL_RESOLUTION))
         for s in (1e3, 1e-3):
-            _, _, xs, _ = run(RC.scale_time(spec, s), BE)
+            _, _, xs, _ = run(RC.scale_time(spec, s))
             worst['t'] = max(worst['t'], compare('time x %g' % s, xs, x, pk, spec, TOOL_RESOLUTION))
         spec2, _ = RC.relabel(spec, seed + 1000)
-        _, _, xr, _ = run(spec2, BE)
+        _, _, xr, _ = run(spec2)
         worst['relabel'] = max(worst['relabel'], compare('relabel', xr, x, pk, spec, TOOL_RESOLUTION))
     return ', '.join('%s %.1e' % kv for kv in worst.items())
 
@@ -129,9 +129,9 @@ def superposition_linear():
         spec = RC.generate(seed, switches=False, diodes=False)
         assert RC.is_linear(spec)
         a, b = RC.split_sources(spec, seed)
-        _, r, x, pk = run(spec, BE)
-        _, ra, xa, _ = run(a, BE)
-        _, rb, xb, _ = run(b, BE)
+        _, r, x, pk = run(spec)
+        _, ra, xa, _ = run(a)
+        _, rb, xb, _ = run(b)
         worst = max(worst, compare('superposition', {n: xa[n] + xb[n] for n in x}, x, pk, spec, 1e-9))
         for e in spec['elements']:
             if e['kind'] in ('R', 'C', 'L'):
@@ -156,10 +156,10 @@ def steady_case(seed):
     """one circuit of steady_states_and_monodromy: {'closure', 'monodromy'} errors"""
     spec = RC.generate(seed, sine=False)
     vs, is_ = circuit_scales(spec)
-    sim = RC.simulator(spec, BE)
+    sim = RC.simulator(spec)
     r = quiet(sim.steady_state, tol=1e-11)
     x0 = np.asarray(r.x0, float)
-    _, _, _, pk = run(spec, BE, nper=1, nsamp=50)
+    _, _, _, pk = run(spec, nper=1, nsamp=50)
     sc = np.array([max(pk[n], 1e-3 * (vs if n.endswith('.v') else is_)) for n in sim.state_names])
     tr = sim.transient(spec['T'], x0=r.x0, nsamp=2)
     cl = float(np.max(np.abs(np.asarray(tr.x1) - x0) / sc))
@@ -213,7 +213,7 @@ def ngspice_sample():
     for seed in NGSPICE_SEEDS:
         spec = RC.generate(seed, diodes=False, sine=False)
         T = spec['T']
-        sim, r, x, pk = run(spec, BE, nper=2)
+        sim, r, x, pk = run(spec, nper=2)
         names = [n for n in sim.state_names if n.endswith('.v') or n.endswith('.i')]
         runs = [_ngspice(spec, 2 * T, T / m, T * tr, names) for m, tr in ((1000, 1e-6), (4000, 2.5e-7), (16000, 1e-9))]
         fine = runs[-1]

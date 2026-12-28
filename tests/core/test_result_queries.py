@@ -141,7 +141,7 @@ def check_events(r, name):
 
 
 def check(name, build, periods, expressions, pair, switch):
-    sim = build('cpp')
+    sim = build()
     r = sim.transient(periods * sim.T, nsamp=150)
     trajectory = Trajectory(r)
     for expr in expressions:             # single outputs first, before anything asks for all of them
@@ -167,17 +167,17 @@ def check(name, build, periods, expressions, pair, switch):
     print('[PASS] %s: result queries and event data, %d recovery charges' % (name, len(recovered)))
 
 
-def multiplier(be, steps=64):
+def multiplier(steps=64):
     ckt, gates, T, _ = greinacher(stages=2)
     return P.Simulator(ckt, T, gates, steps=steps)
 
 
-def full_bridge(be, steps=80):
+def full_bridge(steps=80):
     ckt, gates, T, _ = lcc_fb()
     return P.Simulator(ckt, T, gates, steps=steps)
 
 
-def coupled(be, steps=50):
+def coupled(steps=50):
     return P.Simulator(coupled_charge(), 1e-5, {}, steps=steps)
 
 
@@ -203,7 +203,7 @@ def test_cancellation():
 def test_losses_beside_a_logic_source():
     """a LogicSource is a source, not a dissipating element: the losses are those of the resistors and the switch, each
     under its own name.  Closed form: 5 V behind 1 ohm on 10 ohm and 10 V over 0.1 + 5 ohm, both for half the period"""
-    def run(backend):
+    def run():
         ckt = P.Circuit('LogicSourceLosses')
         ckt.LogicSource('Drv', 'o', '0', 'g', 0.0, 5.0, rout=1.0)
         ckt.R('Ro', 'o', '0', 10.0)
@@ -213,13 +213,13 @@ def test_losses_beside_a_logic_source():
         return P.Simulator(ckt, 1e-4, {'g': [(0.0, 5e-5)]}).transient(2e-4, nsamp=2)
     want = {'Ro': 0.5 * (5.0 / 11.0) ** 2 * 10.0, 'S1': 0.5 * (10.0 / 5.1) ** 2 * 0.1,
             'Ra': 0.5 * (10.0 / 5.1) ** 2 * 5.0}
-    for backend, result in {'cpp': run('cpp')}.items():
-        losses = result.losses()
-        assert set(losses) == set(want), (backend, losses)
-        for name, value in want.items():
-            near(losses[name], value, 1e-9, '%s loss of %s' % (backend, name))
-            near(result.power(name), value, 1e-9, '%s power of %s' % (backend, name))
-        near(result.balance()['P_diss'], sum(want.values()), 1e-9, backend + ' P_diss')
+    result = run()
+    losses = result.losses()
+    assert set(losses) == set(want), losses
+    for name, value in want.items():
+        near(losses[name], value, 1e-9, 'loss of %s' % name)
+        near(result.power(name), value, 1e-9, 'power of %s' % name)
+    near(result.balance()['P_diss'], sum(want.values()), 1e-9, 'P_diss')
     print('[PASS] losses beside a LogicSource')
 
 
@@ -230,7 +230,7 @@ def test_one_sliding_segment():
     (the mean magnitude of the output) of the output, of the switch current and of an output that changes its sign"""
     Vin, L, C, R, I, T = 12.0, 22e-6, 100e-6, 4.0, 2.8, 1e-5
 
-    def run(backend):
+    def run():
         c = P.Circuit()
         c.V('Vin', 'in', '0', Vin)
         c.SW('S1', 'in', 'sw', 0.0, float('inf'), 'q')
@@ -244,25 +244,25 @@ def test_one_sliding_segment():
         sim = P.Simulator(c, T, {})
         first = sim.transient(0.1 * T, nsamp=2)
         return sim.transient(0.4 * T, start=first.end_state, nsamp=4)
-    for backend, r in {'cpp': run('cpp')}.items():
-        assert [e['kind'] for e in r.events] == ['sliding'] and len(r.pieces) == 1, (backend, r.events)
-        final, start = I * R, r.x0[list(r.sim.state_names).index('C1.v')]
-        nodes, weights = np.polynomial.legendre.leggauss(20)
-        t, w = 0.5 * r.span * (nodes + 1.0), 0.5 * weights
+    r = run()
+    assert [e['kind'] for e in r.events] == ['sliding'] and len(r.pieces) == 1, r.events
+    final, start = I * R, r.x0[list(r.sim.state_names).index('C1.v')]
+    nodes, weights = np.polynomial.legendre.leggauss(20)
+    t, w = 0.5 * r.span * (nodes + 1.0), 0.5 * weights
 
-        def v(s):
-            return final + (start - final) * np.exp(-s / (R * C))
-        middle = v(0.5 * r.span)                    # the output v - middle is zero there: two panels for its magnitude
-        half = np.concatenate([0.5 * t, 0.5 * (t + r.span)])
-        for expr, y in (('v(o)', v), ('S1.i', lambda s: I * v(s) / Vin), ('v(o) - %r' % middle, lambda s: v(s) - middle)):
-            at = '%s one sliding segment, %s: ' % (backend, expr)
-            peak = r.peak(expr)
-            near([peak['min'], peak['max']], [y(0.0), y(r.span)], 1e-12, at + 'extrema')
-            assert (peak['t_min'], peak['t_max']) == (r.t0, r.t1), (at, peak)
-            near([r.value(expr, 'start'), r.value(expr, 'end')], [y(0.0), y(r.span)], 1e-12, at + 'ends')
-            c, info = r.fourier(expr, 3, info=True)
-            near(info['scale'], np.tile(0.5 * w, 2) @ np.abs(y(half)), 1e-12, at + 'scale')
-            near(c, [w @ (y(t) * np.exp(-2j * np.pi * k * t / r.span)) for k in range(4)], 1e-12, at + 'coefficients')
+    def v(s):
+        return final + (start - final) * np.exp(-s / (R * C))
+    middle = v(0.5 * r.span)                    # the output v - middle is zero there: two panels for its magnitude
+    half = np.concatenate([0.5 * t, 0.5 * (t + r.span)])
+    for expr, y in (('v(o)', v), ('S1.i', lambda s: I * v(s) / Vin), ('v(o) - %r' % middle, lambda s: v(s) - middle)):
+        at = 'one sliding segment, %s: ' % expr
+        peak = r.peak(expr)
+        near([peak['min'], peak['max']], [y(0.0), y(r.span)], 1e-12, at + 'extrema')
+        assert (peak['t_min'], peak['t_max']) == (r.t0, r.t1), (at, peak)
+        near([r.value(expr, 'start'), r.value(expr, 'end')], [y(0.0), y(r.span)], 1e-12, at + 'ends')
+        c, info = r.fourier(expr, 3, info=True)
+        near(info['scale'], np.tile(0.5 * w, 2) @ np.abs(y(half)), 1e-12, at + 'scale')
+        near(c, [w @ (y(t) * np.exp(-2j * np.pi * k * t / r.span)) for k in range(4)], 1e-12, at + 'coefficients')
     print('[PASS] one sliding segment: extrema with their times, ends, Fourier coefficients and scale')
 
 
@@ -271,7 +271,7 @@ def test_pulse_within_an_ulp():
     the current is a pulse of the charge Q at one tick of the clock, its Fourier coefficients Q e^(-j k w t) / T"""
     T, C = 1e-3, 1e-6
 
-    def run(backend):
+    def run():
         c = P.Circuit()
         c.V('V1', 'a', '0', 1.0)
         c.SW('S', 'a', 'b', 1e-14, float('inf'), 'q')
@@ -280,12 +280,12 @@ def test_pulse_within_an_ulp():
         c.Comparator('pk', 'C1.v', 0.5)
         c.Latch('q', 'ck', 'pk', dominant='reset')
         return P.Simulator(c, T, {}).transient(T, nsamp=4)
-    for backend, r in {'cpp': run('cpp')}.items():
-        assert any(p.ta == p.tb for p in r.pieces), (backend, [(p.ta, p.tb) for p in r.pieces])
-        charge = C * r.x1[0]
-        near(r.fourier('S.i', 4) * T, charge * np.array([1, -1, 1, -1, 1]), 1e-9, backend + ' coefficients', floor=0.0)
-        peak = r.peak('S.i')
-        near(peak['max'], 1.0 / 1e-14, 1e-9, backend + ' largest current')
+    r = run()
+    assert any(p.ta == p.tb for p in r.pieces), [(p.ta, p.tb) for p in r.pieces]
+    charge = C * r.x1[0]
+    near(r.fourier('S.i', 4) * T, charge * np.array([1, -1, 1, -1, 1]), 1e-9, 'coefficients', floor=0.0)
+    peak = r.peak('S.i')
+    near(peak['max'], 1.0 / 1e-14, 1e-9, 'largest current')
     print('[PASS] pulse shorter than an ulp of the clock: its Fourier coefficients')
 
 

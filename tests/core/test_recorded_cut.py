@@ -15,7 +15,7 @@ R, C = 1e3, 1e-9
 EXCESS = 4 * 2 * P._RTOL_G         # of the charge at the breakpoint; the guard's terms are twice that charge
 
 
-def run(backend, steps_max, record):
+def run(steps_max, record):
     c = P.Circuit('slow breakpoint')
     c.V('V', 'p', 0, 1.0 + EXCESS)
     c.R('R', 'p', 'a', R)
@@ -27,16 +27,15 @@ def run(backend, steps_max, record):
 
 
 def test_arming_over_a_cut():
-    for backend in ('cpp',):
-        assert run(backend, None, False)['n_ev'] == 1, backend + ': the unrecorded run'
-        whole, cut = run(backend, None, True), run(backend, 1, True)
-        for r in (whole, cut):
-            (event,) = r.events
-            # the breakpoint is passed when e^(-t / RC) = excess; the located time has the resolution of the guard there
-            assert abs(event['t'] / (R * C) + math.log(EXCESS)) < 0.3, (backend, event['t'])
-        assert len(cut.pieces) >= 400 > len(whole.pieces), (backend, len(cut.pieces), len(whole.pieces))
-        print('[PASS] %s: one event at %.3f time constants, %d pieces cut, %d whole'
-              % (backend, cut.events[0]['t'] / (R * C), len(cut.pieces), len(whole.pieces)))
+    assert run(None, False)['n_ev'] == 1, 'the unrecorded run'
+    whole, cut = run(None, True), run(1, True)
+    for r in (whole, cut):
+        (event,) = r.events
+        # the breakpoint is passed when e^(-t / RC) = excess; the located time has the resolution of the guard there
+        assert abs(event['t'] / (R * C) + math.log(EXCESS)) < 0.3, (event['t'])
+    assert len(cut.pieces) >= 400 > len(whole.pieces), (len(cut.pieces), len(whole.pieces))
+    print('[PASS] one event at %.3f time constants, %d pieces cut, %d whole'
+          % (cut.events[0]['t'] / (R * C), len(cut.pieces), len(whole.pieces)))
 
 
 def main():

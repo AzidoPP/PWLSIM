@@ -117,7 +117,7 @@ def random_transient(seeds, ideal, P):
     from tests.adversarial import randckt as RC
     for seed in seeds:
         spec = RC.generate(seed, ideal=ideal)
-        sim = RC.simulator(spec, None)
+        sim = RC.simulator(spec)
         refused(P, sim.transient, 3 * spec['T'], nsamp=8)
 
 
@@ -125,7 +125,7 @@ def random_steady(seeds, P):
     from tests.adversarial import randckt as RC
     for seed in seeds:
         spec = RC.generate(seed, sine=False)
-        refused(P, RC.simulator(spec, None).steady_state, tol=1e-10, nsamp=8)
+        refused(P, RC.simulator(spec).steady_state, tol=1e-10, nsamp=8)
 
 
 for _k in range(4):
@@ -136,9 +136,9 @@ for _k in range(4):
 
 # ------------------------------------------------------------------------------------- closed-form cases of the suites
 def suite(module, function, P):
-    """a closed-form case function(backend) of a test module"""
+    """a closed-form case function of a test module"""
     import importlib
-    getattr(importlib.import_module(module), function)('cpp')
+    getattr(importlib.import_module(module), function)()
 
 
 for _module, _group, _functions in (
@@ -170,7 +170,7 @@ def cut_runs(P):
     edge that coincides with the ramp's reset, at the falling clock edge and between events"""
     from tests.core import test_sliding as SL
     T, t_end = SL.T, 6.3 * SL.T
-    sim = SL.buck_comp(None, 0.6, 0.02)
+    sim = SL.buck_comp(0.6, 0.02)
     r = sim.transient(t_end, nsamp=4)
     event = [e['t'] for e in r.events if e['kind'] == 'state' and e['t'] > 2 * T][0]
     for cuts in ([event], [3 * T], [3.5 * T], [2.25 * T], [event, 3 * T, 3.5 * T, 4.25 * T, 5 * T]):
@@ -214,7 +214,7 @@ def given_bits(P):
     """a run started with a comparator bit its input contradicts, and one with bits whose inputs rest on their thresholds or
     lie within the tolerance of them"""
     from tests.core import test_sliding as SL
-    sim = SL.buck_comp(None, 0.75, 0.02)
+    sim = SL.buck_comp(0.75, 0.02)
     sim.transient(SL.T, x0=np.zeros(len(sim.state_names)), gv0={'ck': 1, 'pk': 1, 'q': 0}, nsamp=4)
     c = P.Circuit()
     c.V('Ve', 'e', '0', 2.5)
@@ -765,7 +765,7 @@ def sliding_one(P):
     """a zero-hysteresis comparator on an inductor current: the run, the run cut at the entry, inside, at the exit of
     its segments and at a clock edge, the period-2 orbit, and the period-1 orbit refused"""
     from tests.core import test_sliding as SL
-    sim = SL.buck(None)
+    sim = SL.buck()
     r = sim.transient(7.29e-5, nsamp=4)
     entry = [e['t'] for e in r.events if e['kind'] == 'sliding' and e['t'] > 3e-5][0]
     chained(sim, sorted([entry, 3.5e-5, 4.271e-5, 4.5e-5, 5e-5]), 7.29e-5)
@@ -778,7 +778,7 @@ def sliding_one(P):
 def sliding_two(P):
     """two comparators sliding at once, entered in either order"""
     from tests.core import test_sliding as SL
-    sim = SL.dual(None)
+    sim = SL.dual()
     sim.transient(1e-4, nsamp=4)
     for i1, i2 in ((2.1, 1.4), (2.0, 1.7)):
         initial = {'L1.i': i1, 'L2.i': i2, 'C1.v': 5., 'C2.v': 5.}
@@ -790,7 +790,7 @@ def sliding_two(P):
 def sliding_not_affine(P):
     """a boost whose segments have a state-dependent switching difference (integrated numerically)"""
     from tests.core import test_sliding as SL
-    sim = SL.boost(None)
+    sim = SL.boost()
     r = sim.transient(1.2e-4, nsamp=4)
     sim.period_map(r.x1)
 
@@ -800,7 +800,7 @@ def sliding_exit_at_pole(P):
     """a node held on a triangle by a switch, left shortly before the voltage across the switch vanishes"""
     from tests.core import test_sliding as SL
     for vin in (3.0, 5.0):
-        sim = SL.clamp(None, vin, lambda c: c.Limiter('lim', 'v(out)', 0, 1))
+        sim = SL.clamp(vin, lambda c: c.Limiter('lim', 'v(out)', 0, 1))
         r = sim.transient(1.4e-3, nsamp=4)
         sim.period_map(r.x1)
         sim.steady_state(nsamp=8)
@@ -812,7 +812,7 @@ def sliding_load(P):
     from tests.core import test_sliding as SL
     for load in (P.PWL([0.0, 1.23e-5, 1.27e-5, 2.5e-5, 3.31e-5, 5.52e-5, 1e-4], [0.0, 0.0, 0.6, 0.55, 0.6, -0.4, 0.3]),
                  P.Sine(0.5, 37e3)):
-        SL.buck(None, load).transient(6e-5, nsamp=4)
+        SL.buck(load).transient(6e-5, nsamp=4)
 
 
 @case('sliding/trigger_pair')
@@ -982,7 +982,7 @@ def ringing(P):
     block): the step grows once the ringing is below every guard's tolerance"""
     from tests.core import test_coarse_grid_clusters as CG
     for name in ('single', 'mirrored 1e-4 off', 'cascade', 'peak current mirrored'):
-        sim = CG.CIRCUITS[name](None)
+        sim = CG.CIRCUITS[name]()
         r = sim.steady_state(nsamp=16)
         sim.period_map(r.x0)
         sim.transient(2 * sim.T, x0=r.x0, record=False)
@@ -993,8 +993,8 @@ def shared_cut_set(P):
     """an inductor cut-set that every configuration of a stiff rectifier holds: from rest, and with the precision changed on one simulator"""
     from tests.core import test_constraint_rounding as CR
     for roff in (1e10, 1e7):
-        CR.simulator(roff, None).transient(CR.T, nsamp=4)
-    sim = CR.simulator(1e10, None)
+        CR.simulator(roff).transient(CR.T, nsamp=4)
+    sim = CR.simulator(1e10)
     for precision, end in (('fast', 0.05), ('required', 1.0)):
         sim.precision = precision
         sim.transient(end * CR.T, nsamp=4)
@@ -1167,13 +1167,13 @@ def several_periods(P):
     ckt, T = _light_multiplier(P)
     P.Simulator(ckt, T, P.halfbridge(T, dead=0.2e-6), steps=100).steady_state(nper=3, nsamp=8)
     for kw in (dict(nper=1), dict(nper=1, orbit='any'), dict(nper=4), {}):
-        refused(P, OB.pcm(None, 0.6).steady_state, nsamp=16, **kw)
+        refused(P, OB.pcm(0.6).steady_state, nsamp=16, **kw)
 
 @case('orbit/coexisting')
 def coexisting(P):
     """a hardening resonance with two stable orbits: the one each start leads to, by either route"""
     from tests.adversarial.test_steady import _hardening_tank
-    sim = _hardening_tank('cpp', R=0.02)
+    sim = _hardening_tank(R=0.02)
     for x0 in ({'L1.i': 0.0, 'Cq.q': 0.0}, {'L1.i': 0.0, 'Cq.q': 1.8}):
         for kw in (dict(n_init=0), dict(n_init=3), dict(n_init=0, orbit='any')):
             sim.steady_state(x0=x0, nsamp=16, **kw)
@@ -1229,7 +1229,7 @@ def held_leak(P):
 def screened(P):
     """an LLC converter at two loads: borders near the orbit, most of them screened out before a probe run"""
     from tests.core import test_border_screen as BS
-    BS.solves('cpp')
+    BS.solves()
 
 
 @case('orbit/drift')
@@ -1255,11 +1255,11 @@ def left(P):
     resonance on either side, and to the period-6 attractor of a peak-current converter"""
     from tests.adversarial.test_steady import _hardening_tank
     from tests.core import test_orbit_border as OB
-    sim = _hardening_tank('cpp', R=0.02)
+    sim = _hardening_tank(R=0.02)
     unstable = sim.steady_state(x0={'L1.i': 0.0, 'Cq.q': 1.2}, orbit='any', route='newton', n_init=0, nsamp=16)
     for step in (-0.02, 0.02):
         sim.steady_state(x0=np.asarray(unstable.x0) * (1.0 + step), route='newton', n_init=0, nsamp=16)
-    sim = OB.pcm(None, 0.7)
+    sim = OB.pcm(0.7)
     refused(P, sim.steady_state, route='newton', nper=1, x0={'L1.i': 2.85}, nsamp=8)
     sim.steady_state(route='newton', x0={'L1.i': 2.85}, nsamp=8)
 
@@ -1271,10 +1271,10 @@ def borders(P):
     the shooting origin"""
     from tests.core import test_orbit_border as OB
     for d, delay in ((1e-9, 0.0), (1e-9, 1e-6), (1e-6, 0.0)):
-        sim = OB.jump_circuit(d, None, delay)
+        sim = OB.jump_circuit(d, delay)
         sim.steady_state(orbit='any', route='newton', tol=1e-10, nsamp=8)
         refused(P, sim.steady_state, tol=1e-10, nsamp=8, max_transient=200)
-    OB.rate_circuit(None).steady_state(orbit='any', route='newton', tol=1e-10, nsamp=8)
+    OB.rate_circuit().steady_state(orbit='any', route='newton', tol=1e-10, nsamp=8)
 
 
 @case('orbit/border_kinds')
@@ -1286,8 +1286,8 @@ def border_kinds(P):
     kw = dict(orbit='any', route='newton', nsamp=8)
     for d in (1e-10, -1e-10):
         for kind in ('limiter', 'clamp'):
-            OB.touch_circuit(kind, d, None).steady_state(**kw)
-        OB.edge_circuit(0.1 * d, None).steady_state(tol=1e-10, **kw)
+            OB.touch_circuit(kind, d).steady_state(**kw)
+        OB.edge_circuit(0.1 * d).steady_state(tol=1e-10, **kw)
     T = 1e-5
 
     def buck(longest):

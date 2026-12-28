@@ -130,10 +130,10 @@ def test_factors_kept():
     stats = sim.cache_stats()
     assert stats['lu'] == 3 and stats['configs'] == 0, stats
     for key in keys:
-        status, message, cpp = core_kernels.lookup_configuration(handle, key, sim.net)
+        status, message, found = core_kernels.lookup_configuration(handle, key, sim.net)
         assert status == 0, message
         fresh = P.Simulator(sim.ckt, sim.T, sim.gates, steps=80).configuration(key)
-        near(cpp['M'], fresh.M[:sim.net.n], bars.TOOL_RESOLUTION, 'M after the change')
+        near(found['M'], fresh.M[:sim.net.n], bars.TOOL_RESOLUTION, 'M after the change')
     print('[PASS] factorizations kept across a change of C and L')
 
 

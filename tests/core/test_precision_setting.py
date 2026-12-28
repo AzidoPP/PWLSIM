@@ -27,7 +27,6 @@ from tests.support import internals  # noqa: E402
 from tests.support.bars import assert_agree  # noqa: E402
 from tests.support.outcomes import assert_same_outcome, events_signature  # noqa: E402
 
-BACKENDS = ('cpp',)
 TOL = P._RTOL_G
 
 
@@ -46,7 +45,7 @@ def small_resistor():
     return el, {'g': [(0.5e-3, 1e-3)]}, 1e-3
 
 
-def run(case, backend, precision):
+def run(case, precision):
     elements, gates, period = case
     sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision=precision)
     with warnings.catch_warnings(record=True) as caught:
@@ -90,14 +89,13 @@ def test_setting_values():
 
 def test_fast_reports_binary64():
     case = circuits.share2d(1e-9)
-    for backend in BACKENDS:
-        result, _, messages, sim = run(case, backend, 'fast')
-        stiffness = result.info['stiffness']
-        assert stiffness > TOL, (backend, stiffness)
-        assert any("precision='required'" in m for m in messages), (backend, messages)
-        assert internals.piece_kinds(result) == {'ordinary'}, (backend, internals.piece_kinds(result))
-        _, _, messages, _ = run(case, backend, 'required')
-        assert not any('stiff configurations' in m for m in messages), (backend, messages)
+    result, _, messages, sim = run(case, 'fast')
+    stiffness = result.info['stiffness']
+    assert stiffness > TOL, stiffness
+    assert any("precision='required'" in m for m in messages), messages
+    assert internals.piece_kinds(result) == {'ordinary'}, (internals.piece_kinds(result))
+    _, _, messages, _ = run(case, 'required')
+    assert not any('stiff configurations' in m for m in messages), messages
     print("[PASS] precision='fast': binary64 only, its error %.1e reported above the event tolerance with the remedy"
           % stiffness)
 
@@ -107,21 +105,19 @@ def test_required_against_full():
                        ('two diodes', circuits.share2d(1e-9))):
         period = case[2]
         out = {}
-        for backend in BACKENDS:
-            for precision in ('required', 'full'):
-                result, states, _, sim = run(case, backend, precision)
-                steps = period / sim.h_base
-                out[backend, precision] = states, result.info['stiffness'], steps
-        for backend in BACKENDS:
-            (a, sa, steps), (b, sb, _) = out[backend, 'required'], out[backend, 'full']
-            scale = np.max(np.abs(b))
-            bound = steps * (sa + sb) * scale
-            assert np.max(np.abs(a - b)) <= bound, (name, backend, a - b, bound)
+        for precision in ('required', 'full'):
+            result, states, _, sim = run(case, precision)
+            steps = period / sim.h_base
+            out[precision] = states, result.info['stiffness'], steps
+        (a, sa, steps), (b, sb, _) = out['required'], out['full']
+        scale = np.max(np.abs(b))
+        bound = steps * (sa + sb) * scale
+        assert np.max(np.abs(a - b)) <= bound, (name, a - b, bound)
         print('[PASS] %s: required vs full within T / h x their reported errors (%.1e, %.1e)'
               % (name, sa, sb))
 
 
-def doubler(esr, backend, **settings):
+def doubler(esr, **settings):
     """The P1 doubler of tests/regression/test_solver with a series resistance esr in C1."""
     from tests.support import frozen as FX
     d = FX.with_esr(FX.load('doubler_jump_0p4171'), 'C1', esr)
@@ -143,7 +139,7 @@ def test_steady_state_warnings():
     and a transient from its start give the same text"""
     for esr in (1e-4, 1e-6):
         for precision in ('fast', 'required'):
-            sim, d = doubler(esr, 'cpp', precision=precision)
+            sim, d = doubler(esr, precision=precision)
             result, messages = stiff_warnings(lambda: sim.steady_state(tol=1e-9))
             stiffness = result.info['stiffness']
             _, again = stiff_warnings(lambda: sim.transient(d['T'], x0=result.x0, key0=result.key0, nsamp=2))
@@ -163,20 +159,19 @@ def test_settings_change_on_one_simulator():
     def run(sim, d):
         return sim.transient(2 * d['T'], nsamp=8)
 
-    for backend in BACKENDS:
-        switched, d = doubler(1e-6, backend, precision='fast')
-        h = d['h']
-        stages = (('precision', 'required', {}), ('h_base', h / 2, dict(h=h / 2)),
-                  ('n_osc', 6, dict(h=h / 2, n_osc=6)), ('precision', 'full', dict(h=h / 2, n_osc=6, precision='full')),
-                  ('precision', 'required', dict(h=h / 2, n_osc=6)))
-        warnings.simplefilter('ignore')
-        run(switched, d)
-        for name, value, fresh_settings in stages:
-            setattr(switched, name, value)
-            fresh, _ = doubler(1e-6, backend, **fresh_settings)
-            got, want = run(switched, d), run(fresh, d)
-            assert_same_outcome(got, want, '%s, %s = %r' % (backend, name, value))
-            assert_agree(got.avg('Vo.i'), want.avg('Vo.i'), '%s = %r: avg(Vo.i)' % (name, value))
+    switched, d = doubler(1e-6, precision='fast')
+    h = d['h']
+    stages = (('precision', 'required', {}), ('h_base', h / 2, dict(h=h / 2)),
+              ('n_osc', 6, dict(h=h / 2, n_osc=6)), ('precision', 'full', dict(h=h / 2, n_osc=6, precision='full')),
+              ('precision', 'required', dict(h=h / 2, n_osc=6)))
+    warnings.simplefilter('ignore')
+    run(switched, d)
+    for name, value, fresh_settings in stages:
+        setattr(switched, name, value)
+        fresh, _ = doubler(1e-6, **fresh_settings)
+        got, want = run(switched, d), run(fresh, d)
+        assert_same_outcome(got, want, '%s = %r' % (name, value))
+        assert_agree(got.avg('Vo.i'), want.avg('Vo.i'), '%s = %r: avg(Vo.i)' % (name, value))
     print('[PASS] precision, h and n_osc changed on one Simulator: the events and values of a fresh Simulator')
 
 

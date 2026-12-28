@@ -22,7 +22,6 @@ from pwlx.devices.library import DEVICES, REQUIRED, add_device
 from tests.support import internals
 from .test_library import case, worst
 
-BACKENDS = ("cpp",)
 NAN, INF = float("nan"), math.inf
 
 
@@ -268,23 +267,22 @@ def _bit_changes(res, bit):
 def _runs(build, deck, gates, period, stop):
     """[(route, bit prefix, result)] over both routes of one transient"""
     out = []
-    for be in BACKENDS:
-        for route in ("python", "netlist"):
-            if route == "python":
-                c = P.Circuit()
-                stamps = build(c)
-                g = dict(gates)
-                for s in stamps:
-                    g.update(s.controls.initial)
-                sim = P.Simulator(c, period, g, steps=64)
-                for s in stamps:
-                    s.controls.attach(sim)
-                prefix = "{}."
-            else:
-                sim = N.simulator(N.elaborate(N.parse(deck)), steps=64)
-                prefix = "{}:a."
-            res = sim.transient(stop, nsamp=8)
-            out.append((route, prefix, res))
+    for route in ("python", "netlist"):
+        if route == "python":
+            c = P.Circuit()
+            stamps = build(c)
+            g = dict(gates)
+            for s in stamps:
+                g.update(s.controls.initial)
+            sim = P.Simulator(c, period, g, steps=64)
+            for s in stamps:
+                s.controls.attach(sim)
+            prefix = "{}."
+        else:
+            sim = N.simulator(N.elaborate(N.parse(deck)), steps=64)
+            prefix = "{}:a."
+        res = sim.transient(stop, nsamp=8)
+        out.append((route, prefix, res))
     return out
 
 
@@ -377,11 +375,8 @@ def _buck_orbit(ron_h, ron_l, vin, duty, T, L, C, R, u_low=0.):
 
 
 def _steady(text):
-    """{backend: result} of the deck's steady-state analysis"""
-    out = {}
-    for be in BACKENDS:
-        out[be] = N.simulate(N.elaborate(N.parse(text)), nsamp=16)
-    return out
+    """the result of the deck's steady-state analysis"""
+    return N.simulate(N.elaborate(N.parse(text)), nsamp=16)
 
 
 def test_adv_buck_orbit_mosfet_pair():
@@ -394,10 +389,10 @@ def test_adv_buck_orbit_mosfet_pair():
             f".period {T}\n.pwl_gates gh (0 {duty * T})\n.pwl_gates gl ({duty * T} {T})\n.steady")
     x0, x1 = _buck_orbit(ron, ron, vin, duty, T, L, C, R)
     err = 0.
-    for be, res in _steady(deck).items():
-        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
-        bal = res.balance()
-        err = finite_max(err, bal["rel"] * 1e3)
+    res = _steady(deck)
+    err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+    bal = res.balance()
+    err = finite_max(err, bal["rel"] * 1e3)
     return err, 1e-8
 
 
@@ -411,8 +406,8 @@ def test_adv_buck_orbit_fet_pair_with_pulse_gates():
             f"L1 sw out {L}\nC1 out 0 {C}\nRL out 0 {R}\n.period {T}\n.steady")
     x0, x1 = _buck_orbit(ron, ron, vin, duty, T, L, C, R)
     err = 0.
-    for be, res in _steady(deck).items():
-        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+    res = _steady(deck)
+    err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / abs(x0[0]), abs(res.value("v(out)", "start") - x0[1]) / x0[1])
     return err, 1e-8
 
 
@@ -423,15 +418,14 @@ def _device_energy_gap(text, instance, terminals, stop):
     route.  terminals: [(node, series resistor, sign)] with the resistor current positive
     towards the node when sign = +1."""
     worst_gap = 0.
-    for be in BACKENDS:
-        res = N.simulate(N.elaborate(N.parse(text + f"\n.tran {stop!r}")), nsamp=16)
-        kinds = res.observations.element_kinds
-        inside = sum(res.energy(n) for n in kinds if n.startswith(instance + ":"))
-        through = sum(sign * res.integral_prod(f"v({node})", f"{r}.i") for node, r, sign in terminals)
-        scale = finite_max(abs(inside), abs(through), 1e-30)
-        worst_gap = finite_max(worst_gap, abs(inside - through) / scale)
-        bal = res.balance()
-        worst_gap = finite_max(worst_gap, bal["rel"], abs(bal["tellegen"]) / finite_max(bal["P_in"], 1e-30))
+    res = N.simulate(N.elaborate(N.parse(text + f"\n.tran {stop!r}")), nsamp=16)
+    kinds = res.observations.element_kinds
+    inside = sum(res.energy(n) for n in kinds if n.startswith(instance + ":"))
+    through = sum(sign * res.integral_prod(f"v({node})", f"{r}.i") for node, r, sign in terminals)
+    scale = finite_max(abs(inside), abs(through), 1e-30)
+    worst_gap = finite_max(worst_gap, abs(inside - through) / scale)
+    bal = res.balance()
+    worst_gap = finite_max(worst_gap, bal["rel"], abs(bal["tellegen"]) / finite_max(bal["P_in"], 1e-30))
     return worst_gap
 
 
@@ -607,8 +601,8 @@ def test_adv_buck_orbit_igbt_and_freewheel_diode():
     x0, _ = _buck_orbit(rce, rd, vin - vce0, duty, T, L, C, R, u_low=-vf)
     assert x0[0] > 0
     err = 0.
-    for be, res in _steady(deck).items():
-        err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / x0[0], abs(res.value("v(out)", "start") - x0[1]) / x0[1])
-        # charge balance over the period: the mean capacitor current and the mean inductor voltage vanish
-        err = finite_max(err, abs(res.avg("c1.i")) / x0[0], abs(res.avg("l1.v")) / vin)
+    res = _steady(deck)
+    err = finite_max(err, abs(res.value("l1.i", "start") - x0[0]) / x0[0], abs(res.value("v(out)", "start") - x0[1]) / x0[1])
+    # charge balance over the period: the mean capacitor current and the mean inductor voltage vanish
+    err = finite_max(err, abs(res.avg("c1.i")) / x0[0], abs(res.avg("l1.v")) / vin)
     return err, 1e-8

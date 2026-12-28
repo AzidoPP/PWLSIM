@@ -14,7 +14,7 @@ L i^2 / 2: s_i ~ 10 .. 30 A) -- and integrates a non-affine sliding segment with
 period holds at most four located events (on -> off at i = I, the entry into sliding, the end of an off-interval,
 DCM) and one numerically integrated segment; within a period the flow amplifies a state error by at most
 exp(||A|| T) < 1.3.  Hence LOCAL = 10 x bisect_rtol of (s_i, s_v) bounds the error the engine adds in one period.
-* local (both backends, 500 periods, 5 ms: the transient from rest into the period-2 orbit with a sliding segment in
+* local (500 periods, 5 ms: the transient from rest into the period-2 orbit with a sliding segment in
   every other period): the engine is run period by period; the reference restarts from the engine's state at each
   clock edge k T, and at (k + 1) T the states differ by at most LOCAL; the sliding segments of the period (count,
   entry, exit, lam range) agree: an entry time within LOCAL x s_i / |di/dt| (di/dt of the mode before the entry), the
@@ -137,31 +137,30 @@ def test_reference_self_check():
 
 def test_local_periods():
     bad = []
-    for be in ('cpp',):
-        sim = boost(be)
-        bar = _local_bar(sim)
-        tally = _Tally()
-        r = sim.transient(T, nsamp=2)
-        x_prev = np.array([0.0, 5.0])
-        n_slide = 0
-        for k in range(N_LOCAL):
-            if k:
-                r = sim.transient((k + 1) * T, t0=k * T, x0=r.x1, key0=r.final_key, gv0=r.final_gv,
-                                  pending0=r.final_pending, suppress0=r.final_suppress, nsamp=2)
-            start = dict(t=k * T, x=list(x_prev), mode='on' if x_prev[0] < I else 'off')
-            ref = R.solve((k + 1) * T, start=start)
-            x = _state(sim, r)
-            xr = np.array([float(v) for v in ref['x']])
-            dev = _dev(x, xr)
-            tally.add('state', dev, bar, '%s period %d: engine %r reference %r' % (be, k, x.tolist(), xr.tolist()))
-            ev = _sliding(r)
-            n_slide += len(ev)
-            _segment_checks(tally, '%s period %d' % (be, k), ev, ref['segments'], bar, (k + 1) * T)
-            x_prev = x
-        print('[%s] %s, %d periods restarted from the engine state (bar %.0e of scale), %d sliding segments; worst '
-              'ratio to the bar: %s' % ('FAIL' if tally.first else 'PASS', be, N_LOCAL, bar, n_slide, tally.summary()))
-        if tally.first:
-            bad.append(be + ': ' + tally.failures())
+    sim = boost()
+    bar = _local_bar(sim)
+    tally = _Tally()
+    r = sim.transient(T, nsamp=2)
+    x_prev = np.array([0.0, 5.0])
+    n_slide = 0
+    for k in range(N_LOCAL):
+        if k:
+            r = sim.transient((k + 1) * T, t0=k * T, x0=r.x1, key0=r.final_key, gv0=r.final_gv,
+                              pending0=r.final_pending, suppress0=r.final_suppress, nsamp=2)
+        start = dict(t=k * T, x=list(x_prev), mode='on' if x_prev[0] < I else 'off')
+        ref = R.solve((k + 1) * T, start=start)
+        x = _state(sim, r)
+        xr = np.array([float(v) for v in ref['x']])
+        dev = _dev(x, xr)
+        tally.add('state', dev, bar, 'period %d: engine %r reference %r' % (k, x.tolist(), xr.tolist()))
+        ev = _sliding(r)
+        n_slide += len(ev)
+        _segment_checks(tally, 'period %d' % k, ev, ref['segments'], bar, (k + 1) * T)
+        x_prev = x
+    print('[%s], %d periods restarted from the engine state (bar %.0e of scale), %d sliding segments; worst '
+          'ratio to the bar: %s' % ('FAIL' if tally.first else 'PASS', N_LOCAL, bar, n_slide, tally.summary()))
+    if tally.first:
+        bad.append('' + tally.failures())
     assert not bad, ' | '.join(bad)
 
 
@@ -185,21 +184,20 @@ def test_global_from_rest():
                 g += max(float(abs(b['x'][j] - ref['x'][j]) / d) / sc_end[j] for j in (0, 1))
         gain.append(g)
     bad = []
-    for be in ('cpp',):
-        sim = boost(be)
-        bar = _local_bar(sim) * sum(gain)
-        tally = _Tally()
-        r = sim.transient(T_GLOBAL, nsamp=2)
-        x = _state(sim, r)
-        dev = _dev(x, xr)
-        tally.add('end state', dev, bar, '%s engine %r reference %r' % (be, x.tolist(), xr.tolist()))
-        _segment_checks(tally, be + ' from rest', _sliding(r), ref['segments'], bar, T_GLOBAL)
-        print('[%s] %s from rest to %g s: end state within %.1e (bar %.1e = %g x sum of the sensitivities %.1f), '
-              '%d sliding segments; worst ratio to the bar: %s'
-              % ('FAIL' if tally.first else 'PASS', be, T_GLOBAL, dev, bar, _local_bar(sim), sum(gain),
-                 len(_sliding(r)), tally.summary()))
-        if tally.first:
-            bad.append(be + ': ' + tally.failures())
+    sim = boost()
+    bar = _local_bar(sim) * sum(gain)
+    tally = _Tally()
+    r = sim.transient(T_GLOBAL, nsamp=2)
+    x = _state(sim, r)
+    dev = _dev(x, xr)
+    tally.add('end state', dev, bar, 'engine %r reference %r' % (x.tolist(), xr.tolist()))
+    _segment_checks(tally, 'from rest', _sliding(r), ref['segments'], bar, T_GLOBAL)
+    print('[%s] from rest to %g s: end state within %.1e (bar %.1e = %g x sum of the sensitivities %.1f), '
+          '%d sliding segments; worst ratio to the bar: %s'
+          % ('FAIL' if tally.first else 'PASS', T_GLOBAL, dev, bar, _local_bar(sim), sum(gain),
+             len(_sliding(r)), tally.summary()))
+    if tally.first:
+        bad.append('' + tally.failures())
     assert not bad, ' | '.join(bad)
 
 

@@ -129,7 +129,7 @@ def build(spec):
     return c
 
 
-def simulator(spec, backend, **kw):
+def simulator(spec, **kw):
     return P.Simulator(build(spec), spec['T'], dict(spec['gates']), **kw)
 
 

@@ -1,4 +1,4 @@
-"""The running maximum of the state magnitudes after a run (cpp StateScales::maximum) and the class and energy scales taken
+"""The running maximum of the state magnitudes after a run (StateScales::maximum) and the class and energy scales taken
 from it: the same with and without a record, at least the magnitude of the end state and at most the exact peak of each state (its given start value included).
 Circuits whose configurations have guards (every base step is observed) and circuits without (the first steps and the 2^j-th
 after them), one of them in the precise arithmetic.
@@ -12,7 +12,7 @@ from tests.support import internals
 from tests.support.circuits import hysteretic_buck
 
 
-def ringing(be, precision=None, r=1e-2):
+def ringing(precision=None, r=1e-2):
     """a slow and a fast resonance on a step, no guard: thousands of base steps in one interval"""
     ckt = P.Circuit('Ringing')
     ckt.V('V1', 'p', '0', 10.0)
@@ -25,14 +25,14 @@ def ringing(be, precision=None, r=1e-2):
     return P.Simulator(ckt, 2e-3, {}, steps=50, precision=precision)
 
 
-def precise_ringing(be):
-    return ringing(be, 'full')
+def precise_ringing():
+    return ringing('full')
 
 
 def check(name, build, periods):
     seen = {}
     for record in (False, True):
-        sim = build('cpp')
+        sim = build()
         run = sim.transient((periods + 0.37) * sim.T, record=record)
         maximum, viq, energy = internals.run_scales(sim)
         end = np.abs(run.x1 if record else run['x'])

@@ -46,17 +46,16 @@ import mpmath as mp
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('cpp',)
 mp.mp.dps = 40
 INF = P.INF
 
 
-def _check(be, what, got, ref, scale=None, rtol=1e-12):
+def _check(what, got, ref, scale=None, rtol=1e-12):
     got, ref = np.asarray(got, float), np.asarray(ref, float)
-    assert got.shape == ref.shape, (be, what, got, ref)
+    assert got.shape == ref.shape, (what, got, ref)
     sc = np.max(np.abs(ref)) if scale is None else scale
     err = float(np.max(np.abs(got - ref))) / sc if got.size else 0.0
-    assert err <= rtol, (be, what, err, got, ref)
+    assert err <= rtol, (what, err, got, ref)
     return err
 
 
@@ -77,7 +76,7 @@ def _quiet(fn, *a, **kw):
 
 
 # ------------------------------------------------------------------ single turn-on / turn-off
-def single_turn_on(be):
+def single_turn_on():
     I0, C, vf = 1e-3, 1e-6, 0.7
     ck = P.Circuit('on')
     ck.I('I1', '0', 'a', I0)
@@ -86,13 +85,13 @@ def single_turn_on(be):
     sim = P.Simulator(ck, 1e-3)
     r = sim.transient(2e-3, nsamp=20)
     ev = _events(r, 'D1')
-    e1 = _check(be, 'turn-on time', [t for t, _ in ev], [C * vf / I0], scale=1e-3, rtol=1e-10)
-    e2 = _check(be, 'clamped current', [r.value('D1.i', 'end'), r.value('C1.v', 'end')], [I0, vf], scale=1.0)
-    print('[PASS] %s: single turn-on (ideal clamp of a charged C): t_on = C vf / I0 (%.1e), then i_D = I0 (%.1e)'
-          % (be, e1, e2))
+    e1 = _check('turn-on time', [t for t, _ in ev], [C * vf / I0], scale=1e-3, rtol=1e-10)
+    e2 = _check('clamped current', [r.value('D1.i', 'end'), r.value('C1.v', 'end')], [I0, vf], scale=1.0)
+    print('[PASS] single turn-on (ideal clamp of a charged C): t_on = C vf / I0 (%.1e), then i_D = I0 (%.1e)'
+          % (e1, e2))
 
 
-def single_turn_off(be):
+def single_turn_off():
     L, R, vf, i0 = 1e-3, 10.0, 0.7, 1.0
     ck = P.Circuit('off')
     ck.L('L1', 'a', '0', L, i0=i0)
@@ -102,14 +101,14 @@ def single_turn_off(be):
     r = sim.transient(1e-3, nsamp=20)
     t_off = float(L / R * mp.log(1 + mp.mpf(i0) * R / vf))
     ev = _events(r, 'D1')
-    e1 = _check(be, 'turn-off time', [t for t, _ in ev], [t_off], scale=1e-3, rtol=1e-10)
-    e2 = _check(be, 'current after', [r.value('L1.i', 'end')], [0.0], scale=i0)
-    print('[PASS] %s: single turn-off (L freewheeling through R + ideal diode): t = (L/R) ln(1 + i0 R / vf) (%.1e), '
-          'i_L = 0 after (cut-set) (%.1e)' % (be, e1, e2))
+    e1 = _check('turn-off time', [t for t, _ in ev], [t_off], scale=1e-3, rtol=1e-10)
+    e2 = _check('current after', [r.value('L1.i', 'end')], [0.0], scale=i0)
+    print('[PASS] single turn-off (L freewheeling through R + ideal diode): t = (L/R) ln(1 + i0 R / vf) (%.1e), '
+          'i_L = 0 after (cut-set) (%.1e)' % (e1, e2))
 
 
 # ------------------------------------------------------------------ bridge: simultaneous commutation
-def bridge(be):
+def bridge():
     A, f, vf, C, R, v0 = 10.0, 50.0, 0.7, 10e-6, 1e3, 3.0
     T = 1.0 / f
     ck = P.Circuit('bridge')
@@ -144,22 +143,22 @@ def bridge(be):
     # through Rg) swaps at the source zero T / 2 in ONE event, a value tie decided by the source's slope
     got = [ev['D4'][0][0], ev['D4'][1][0], ev['D3'][0][0], ev['D3'][1][0]]
     ref = [t1, t2, t3, t4]
-    e1 = _check(be, 'bridge instants', got, ref, scale=T, rtol=1e-10)
+    e1 = _check('bridge instants', got, ref, scale=T, rtol=1e-10)
     swap = [e for e in r.events if {c[0] for c in e['changes']} == {'D1', 'D2'}]
-    assert len(swap) == 1 and abs(swap[0]['t'] - T / 2) <= 1e-10 * T, (be, r.events)
-    assert dict((c[0], c[2]) for c in swap[0]['changes']) == {'D1': 0, 'D2': 1}, (be, swap)
-    e3 = _check(be, 'series pair charge', [r.integral('D1.i') + r.integral('D2.i')],
+    assert len(swap) == 1 and abs(swap[0]['t'] - T / 2) <= 1e-10 * T, r.events
+    assert dict((c[0], c[2]) for c in swap[0]['changes']) == {'D1': 0, 'D2': 1}, swap
+    e3 = _check('series pair charge', [r.integral('D1.i') + r.integral('D2.i')],
                 [r.integral('D3.i') + r.integral('D4.i')], scale=C * A, rtol=1e-11)
     v4 = -A * mp.sin(w * t4) - 2 * vf
-    e2 = _check(be, 'bridge end voltage', [r.value('C1.v', 'end')], [v4 * mp.e ** (-(T - t4) / tau)], scale=A,
+    e2 = _check('bridge end voltage', [r.value('C1.v', 'end')], [v4 * mp.e ** (-(T - t4) / tau)], scale=A,
                 rtol=1e-10)
-    print('[PASS] %s: bridge rectifier (4 ideal diodes, C || R, floating sine): conduction instants by closed form '
+    print('[PASS] bridge rectifier (4 ideal diodes, C || R, floating sine): conduction instants by closed form '
           '(%.1e T), the top pair swaps at the source zero in one event (value tie, slope decides), series charge '
-          '(%.1e), end voltage (%.1e)' % (be, e1, e3, e2))
+          '(%.1e), end voltage (%.1e)' % (e1, e3, e2))
 
 
 # ------------------------------------------------------------------ switch + diode at one instant
-def switch_and_diode(be):
+def switch_and_diode():
     Vin, Vo, vf, L, T, D = 12.0, 5.0, 0.5, 100e-6, 10e-6, 0.4
     ck = P.Circuit('buck')
     ck.V('Vin', 'in', '0', Vin)
@@ -174,17 +173,17 @@ def switch_and_diode(be):
     ev = _events(r, 'D1')
     got = [t for t, _ in ev]
     ref = [D * T, tz, T + D * T, T + tz]
-    e1 = _check(be, 'diode instants', got, ref, scale=T, rtol=1e-10)
+    e1 = _check('diode instants', got, ref, scale=T, rtol=1e-10)
     s_ev = [t for t, _ in _events(r, 'S1')]
-    assert s_ev[0] == got[0] and s_ev[2] == got[2], (be, s_ev, got)     # the diode takes over at the gate edge itself
+    assert s_ev[0] == got[0] and s_ev[2] == got[2], (s_ev, got)     # the diode takes over at the gate edge itself
     q = r.integral('D1.i')
-    e2 = _check(be, 'freewheel charge', [q], [2 * 0.5 * ipk * (tz - D * T)], scale=ipk * T, rtol=1e-11)
-    print('[PASS] %s: switch + diode at one instant (ideal buck, DCM): the diode turns on at the gate edge, off at '
-          'the current zero (%.1e T), freewheel charge (%.1e)' % (be, e1, e2))
+    e2 = _check('freewheel charge', [q], [2 * 0.5 * ipk * (tz - D * T)], scale=ipk * T, rtol=1e-11)
+    print('[PASS] switch + diode at one instant (ideal buck, DCM): the diode turns on at the gate edge, off at '
+          'the current zero (%.1e T), freewheel charge (%.1e)' % (e1, e2))
 
 
 # ------------------------------------------------------------------ more than 6 diodes: six-phase bridge
-def six_phase_bridge(be):
+def six_phase_bridge():
     A, f, vf, R = 10.0, 50.0, 0.7, 10.0
     T = 1.0 / f
     ck = P.Circuit('sixphase')
@@ -204,24 +203,24 @@ def six_phase_bridge(be):
     cross = [c if c > t0 else c + T for c in cross]
     cross = sorted(cross)
     times = sorted({e['t'] for e in r.events})
-    e1 = _check(be, 'commutation instants', times, cross, scale=T, rtol=1e-10)
+    e1 = _check('commutation instants', times, cross, scale=T, rtol=1e-10)
     for e in r.events:
-        assert len(e['changes']) == 4, (be, e['t'], e['changes'])
+        assert len(e['changes']) == 4, (e['t'], e['changes'])
     # output = max - min - 2 vf at every instant: its average by quadrature
     def vout(t):
         v = [A * mp.sin(w * t - mp.pi / 3 * k) for k in range(6)]
         return max(v) - min(v) - 2 * vf
     pts = [mp.mpf(t0)] + [mp.mpf(c) for c in cross] + [mp.mpf(t0 + T)]
     avg = mp.fsum(mp.quad(vout, [a_, b_]) for a_, b_ in zip(pts[:-1], pts[1:])) / T
-    e2 = _check(be, 'six-phase average', [r.avg('RL.v')], [avg], scale=A, rtol=1e-11)
+    e2 = _check('six-phase average', [r.avg('RL.v')], [avg], scale=A, rtol=1e-11)
     on = [d for d in ('Dt%d' % k for k in range(6)) if r.value(d + '.i', 'end') > 0]
-    print('[PASS] %s: 12-diode six-phase bridge from all-off (singular start): 4 diodes per commutation at the phase '
+    print('[PASS] 12-diode six-phase bridge from all-off (singular start): 4 diodes per commutation at the phase '
           'crossings (%.1e T), average max - min - 2 vf (%.1e), conducting top at the end %s'
-          % (be, e1, e2, on))
+          % (e1, e2, on))
 
 
 # ------------------------------------------------------------------ ideal-diode loop with an inductor
-def inductor_diode_loop(be):
+def inductor_diode_loop():
     L, vf, i0 = 1e-3, 0.7, 2.0
     ck = P.Circuit('loop')
     ck.L('L1', 'a', 'b', L, i0=i0)
@@ -234,15 +233,15 @@ def inductor_diode_loop(be):
     # the loop current stops at t_off: one event (the other diode may rest 'on' at zero current: several keys, one
     # trajectory)
     times = sorted({e['t'] for e in r.events})
-    e1 = _check(be, 'loop turn-off', times, [t_off], scale=1e-3, rtol=1e-10)
-    e2 = _check(be, 'loop current', [r.value('L1.i', 'end'), r.value('D1.i', 'end'), r.value('D2.i', 'end')],
+    e1 = _check('loop turn-off', times, [t_off], scale=1e-3, rtol=1e-10)
+    e2 = _check('loop current', [r.value('L1.i', 'end'), r.value('D1.i', 'end'), r.value('D2.i', 'end')],
                 [0.0, 0.0, 0.0], scale=i0)
-    print('[PASS] %s: L in a loop of two ideal diodes: the loop current stops at L i0 / (2 vf) (%.1e), i_L = i_D = 0 (%.1e)'
-          % (be, e1, e2))
+    print('[PASS] L in a loop of two ideal diodes: the loop current stops at L i0 / (2 vf) (%.1e), i_L = i_D = 0 (%.1e)'
+          % (e1, e2))
 
 
 # ------------------------------------------------------------------ capacitive loop closed at the start: jump
-def capacitive_jump(be):
+def capacitive_jump():
     C1, C2, vf, R = 2e-6, 1e-6, 0.7, 1e3
     ck = P.Circuit('jump')
     ck.C('C1', 'a', '0', C1, v0=10.0)
@@ -254,15 +253,15 @@ def capacitive_jump(be):
     v1 = (C1 * 10.0 + C2 * vf) / (C1 + C2)
     v2 = v1 - vf
     st = r.state('start')
-    e1 = _check(be, 'after the jump', [st['C1.v'], st['C2.v']], [v1, v2], scale=10.0)
+    e1 = _check('after the jump', [st['C1.v'], st['C2.v']], [v1, v2], scale=10.0)
     tau = R * (C1 + C2)
-    e2 = _check(be, 'decay', [r.value('C2.v', 'end')], [v2 * math.exp(-1e-3 / tau)], scale=10.0)
+    e2 = _check('decay', [r.value('C2.v', 'end')], [v2 * math.exp(-1e-3 / tau)], scale=10.0)
     j = r.info['start_jumps']
     je = r.info['start_jump_energy']
     e_before = 0.5 * C1 * 100.0
     e_after = 0.5 * C1 * v1 ** 2 + 0.5 * C2 * v2 ** 2
-    assert len(j) == 1 and j[0][0] == 'D1', (be, j)
-    e3 = _check(be, 'jump energy balance', [je[0][3]], [e_before - e_after], rtol=1e-12)
+    assert len(j) == 1 and j[0][0] == 'D1', j
+    e3 = _check('jump energy balance', [je[0][3]], [e_before - e_after], rtol=1e-12)
     assert not _events(r, 'D1')                 # on from the start (after the jump) to the end: no events
     # the same diode started 'on' while the jump would carry charge backwards: off, no jump
     ck2 = P.Circuit('nojump')
@@ -272,16 +271,16 @@ def capacitive_jump(be):
     ck2.R('R1', 'b', '0', R)
     sim2 = P.Simulator(ck2, 1e-3)
     r2 = _quiet(sim2.transient, 1e-4, key0=(1,), nsamp=10)
-    assert not r2.info['start_jumps'], (be, r2.info['start_jumps'])
+    assert not r2.info['start_jumps'], (r2.info['start_jumps'])
     st2 = r2.state('start')
-    e4 = _check(be, 'no backward jump', [st2['C1.v'], st2['C2.v']], [0.0, 10.0], scale=10.0)
-    print('[PASS] %s: capacitive loop closed by an ideal diode at the start: forward charge impulse, v1 - v2 = vf, '
+    e4 = _check('no backward jump', [st2['C1.v'], st2['C2.v']], [0.0, 10.0], scale=10.0)
+    print('[PASS] capacitive loop closed by an ideal diode at the start: forward charge impulse, v1 - v2 = vf, '
           'charge conserved (%.1e), decay (%.1e), energy balance (%.1e); a backward impulse is refused (%.1e)'
-          % (be, e1, e2, e3, e4))
+          % (e1, e2, e3, e4))
 
 
 # ------------------------------------------------------------------ grazing and derivative ties
-def grazing_tank(be):
+def grazing_tank():
     L, C, V0 = 1e-6, 1e-6, 1.0
     w = 1.0 / math.sqrt(L * C)
     T = 2 * math.pi / w
@@ -292,15 +291,15 @@ def grazing_tank(be):
     ck.R('Rk', 'k', '0', 1.0)
     sim = P.Simulator(ck, T)
     r = sim.transient(3 * T, nsamp=40)
-    assert not _events(r, 'D1'), (be, _events(r, 'D1'))
-    e1 = _check(be, 'tank after 3 periods', [r.value('C1.v', 'end'), r.value('L1.i', 'end')], [V0, 0.0],
+    assert not _events(r, 'D1'), (_events(r, 'D1'))
+    e1 = _check('tank after 3 periods', [r.value('C1.v', 'end'), r.value('L1.i', 'end')], [V0, 0.0],
                 scale=V0, rtol=1e-11)
-    e2 = _check(be, 'no conduction', [r.integral('D1.i')], [0.0], scale=V0 * math.sqrt(C / L) * T)
-    print('[PASS] %s: grazing: LC tank whose peak touches an ideal clamp (start tie decided at level 2, touches at '
-          'every period): no conduction (%.1e), closed-form cosine (%.1e)' % (be, e2, e1))
+    e2 = _check('no conduction', [r.integral('D1.i')], [0.0], scale=V0 * math.sqrt(C / L) * T)
+    print('[PASS] grazing: LC tank whose peak touches an ideal clamp (start tie decided at level 2, touches at '
+          'every period): no conduction (%.1e), closed-form cosine (%.1e)' % (e2, e1))
 
 
-def derivative_ties(be):
+def derivative_ties():
     vf = 1.0
     # level 1: at the threshold and rising -> on at once
     ck = P.Circuit('tie1')
@@ -309,8 +308,8 @@ def derivative_ties(be):
     ck.D('D1', 'a', '0', vf, 0.0, INF)
     sim = P.Simulator(ck, 1e-3)
     r = sim.transient(1e-4, nsamp=10)
-    assert r.final_key[0] == 1 and not _events(r, 'D1'), (be, r.final_key, _events(r, 'D1'))
-    _check(be, 'tie level 1', [r.value('D1.i', 'start'), r.value('C1.v', 'end')], [1e-3, vf], scale=1.0)
+    assert r.final_key[0] == 1 and not _events(r, 'D1'), (r.final_key, _events(r, 'D1'))
+    _check('tie level 1', [r.value('D1.i', 'start'), r.value('C1.v', 'end')], [1e-3, vf], scale=1.0)
     # level 3: C1 - L1 - C2 ladder, diode across C2 at vf, i_L = 0, v_a = vf: value, slope, curvature of v_b are 0,
     # the third derivative I0 / (C1 L1 C2) > 0 -> on at t = 0; then i_D = I0 (1 - cos w t), w = 1 / sqrt(L1 C1)
     I0, C1, L1, C2 = 1e-3, 1e-6, 1e-3, 1e-6
@@ -324,18 +323,18 @@ def derivative_ties(be):
     sim3 = P.Simulator(ck3, 1e-3)
     te = 0.5 * math.pi / w
     r3 = sim3.transient(te, nsamp=10)
-    assert r3.final_key[0] == 1 and not _events(r3, 'D1'), (be, r3.final_key, _events(r3, 'D1'))
-    e3 = _check(be, 'tie level 3', [r3.value('D1.i', 'end'), r3.value('C2.v', 'end')],
+    assert r3.final_key[0] == 1 and not _events(r3, 'D1'), (r3.final_key, _events(r3, 'D1'))
+    e3 = _check('tie level 3', [r3.value('D1.i', 'end'), r3.value('C2.v', 'end')],
                 [I0 * (1 - math.cos(w * te)), vf], scale=1.0)
     lv = sim3.stats['lcp']['max_level']
-    assert lv >= 3, (be, sim3.stats['lcp'])
-    print('[PASS] %s: degenerate ties: level 1 (at the threshold, rising: on at once), level 3 (C-L-C ladder: value, '
+    assert lv >= 3, (sim3.stats['lcp'])
+    print('[PASS] degenerate ties: level 1 (at the threshold, rising: on at once), level 3 (C-L-C ladder: value, '
           'slope, curvature zero, third derivative > 0: on at t = 0, i_D = I0 (1 - cos w t), %.1e; deepest level %d)'
-          % (be, e3, lv))
+          % (e3, lv))
 
 
 # ------------------------------------------------------------------ event exactly at a source corner
-def source_corner(be):
+def source_corner():
     vf, R = 1.0, 1e3
     for up in (True, False):
         ck = P.Circuit('corner')
@@ -348,17 +347,17 @@ def source_corner(be):
         r = sim.transient(2e-3, nsamp=20)
         ev = _events(r, 'D1')
         if up:
-            e1 = _check(be, 'on at the corner', [t for t, _ in ev], [1e-3], scale=1e-3, rtol=1e-10)
-            e2 = _check(be, 'charge after the corner', [r.integral('D1.i')], [0.5 * 1e-3 * vf / R], rtol=1e-11)
+            e1 = _check('on at the corner', [t for t, _ in ev], [1e-3], scale=1e-3, rtol=1e-10)
+            e2 = _check('charge after the corner', [r.integral('D1.i')], [0.5 * 1e-3 * vf / R], rtol=1e-11)
         else:
-            assert not ev, (be, ev)
+            assert not ev, ev
             assert r.integral('D1.i') == 0.0
-    print('[PASS] %s: event at a source corner: a PWL ramp reaching vf at its corner turns the clamp on at the corner '
-          '(%.1e, charge %.1e) when it continues up, not at all when it turns down' % (be, e1, e2))
+    print('[PASS] event at a source corner: a PWL ramp reaching vf at its corner turns the clamp on at the corner '
+          '(%.1e, charge %.1e) when it continues up, not at all when it turns down' % (e1, e2))
 
 
 # ------------------------------------------------------------------ crossing inside the time window of another instant
-def window_cycle(be):
+def window_cycle():
     """a gate edge half an event-time tolerance before a diode's current zero, in a circuit whose current scale
     (1000 A in an unrelated inductor) is large against its voltage scale (1 V): the capped level-0 bands of the two
     modes cover different time windows (the on-mode current band holds the 0.1 mA left, the off-mode voltage band does
@@ -380,23 +379,23 @@ def window_cycle(be):
     ck.D('D1', 'a', '0', vf, ron, INF)
     sim = P.Simulator(ck, T, {'g': [(t2 - 0.5e-12, 0.5 * T)]})
     tol = sim.timing.tolerance
-    assert tol == 1e-12, (be, tol)
+    assert tol == 1e-12, tol
     r = sim.transient(1e-8, nsamp=4, x0={'Lb.i': 1000.0, 'Cs.v': 1.0})
     st = sim.stats['lcp']
-    assert st['exact'] >= 1, (be, st)                 # the instant bands cycled at the gate edge
+    assert st['exact'] >= 1, st                 # the instant bands cycled at the gate edge
     s_ev = [t for t, _ in _events(r, 'S1')]
     d_ev = _events(r, 'D1')
-    assert len(d_ev) == 1 and d_ev[0][0] not in s_ev, (be, s_ev, d_ev)     # not switched at the gate edge
-    e1 = _check(be, 'turn-off at the current zero', [d_ev[0][0]], [t2], scale=tol, rtol=1.0)
+    assert len(d_ev) == 1 and d_ev[0][0] not in s_ev, (s_ev, d_ev)     # not switched at the gate edge
+    e1 = _check('turn-off at the current zero', [d_ev[0][0]], [t2], scale=tol, rtol=1.0)
     q = float(0.3 * tau - I0 * t2)                    # charge through D1 up to the zero (1 Ohm)
-    e2 = _check(be, 'diode charge', [r.integral('D1.i')], [q], rtol=1e-6)
-    print('[PASS] %s: crossing half a time tolerance after a gate edge with bands of different windows: cycle resolved '
+    e2 = _check('diode charge', [r.integral('D1.i')], [q], rtol=1e-6)
+    print('[PASS] crossing half a time tolerance after a gate edge with bands of different windows: cycle resolved '
           'by the arithmetic bound (diode kept on), turn-off at its own zero (%.2f tol_t), charge %.1e'
-          % (be, e1, e2))
+          % (e1, e2))
 
 
 # ------------------------------------------------------------------ band-gap states
-def band_gap(be):
+def band_gap():
     E, vf, C, RL = 10.0, 0.7, 1e-6, 1e3
     count = 0
     for ron, rth in ((0.0, 1e-3), (1e-3, 1e-3), (1.0, 1.0), (1e-3, 1e6)):
@@ -413,15 +412,15 @@ def band_gap(be):
                     x0 = [E - vf - (margin if side else -margin)]
                     rr = _quiet(sim.transient, 1e-12, x0=x0, key0=key0, nsamp=2)
                     if margin >= 1e-12 * E and int(rr.key0[0]) != side:
-                        raise AssertionError((be, ron, rth, margin, side, key0, rr.key0))
+                        raise AssertionError((ron, rth, margin, side, key0, rr.key0))
                     count += 1
-    print('[PASS] %s: band-gap scan (one diode, 1e-16 .. 1e-2 V on both sides of its threshold, both start modes, 4 '
+    print('[PASS] band-gap scan (one diode, 1e-16 .. 1e-2 V on both sides of its threshold, both start modes, 4 '
           '(r_on, R_th) pairs): a configuration for every state, the physical side from 1e-12 of the source on (%d '
-          'starts)' % (be, count))
+          'starts)' % count)
 
 
 # ------------------------------------------------------------------ genuinely non-unique: reported
-def nonunique(be):
+def nonunique():
     ck = P.Circuit('negres')
     # v_a = -1 + 2 i_D: Thevenin -1 V behind -2 Ohm; diode r_on 1 Ohm, vf 0: off (v_D = -1 < 0) and on (i = 1 A) are
     # both consistent, the capacitor current differs
@@ -432,23 +431,22 @@ def nonunique(be):
     try:
         sim.transient(1e-4, nsamp=2)
     except P.NonUniqueConfigError as err:
-        assert err.diodes == ['D1'], (be, err.diodes)
+        assert err.diodes == ['D1'], err.diodes
         msg = str(err)
     else:
-        raise AssertionError('%s: the non-unique configuration was not reported' % be)
+        raise AssertionError('the non-unique configuration was not reported')
     assert isinstance(sim.stats.get('lcp', {}).get('checks', 1), int)
-    print('[PASS] %s: a genuinely non-unique configuration (negative-resistance port: both modes consistent with '
-          'different trajectories) is reported: %s...' % (be, msg[:90]))
+    print('[PASS] a genuinely non-unique configuration (negative-resistance port: both modes consistent with '
+          'different trajectories) is reported: %s...' % (msg[:90]))
 
 
 def main():
     only = sys.argv[1:] or None
     tests = (single_turn_on, single_turn_off, bridge, switch_and_diode, six_phase_bridge, inductor_diode_loop,
              capacitive_jump, grazing_tank, derivative_ties, source_corner, window_cycle, band_gap, nonunique)
-    for be in BACKENDS:
-        for t in tests:
-            if only is None or t.__name__ in only:
-                t(be)
+    for t in tests:
+        if only is None or t.__name__ in only:
+            t()
     print('ALL INSTANT-SOLVER TESTS PASSED.')
 
 

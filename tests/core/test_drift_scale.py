@@ -4,7 +4,7 @@ import numpy as np
 import pwlsim as P
 
 
-def test_capacitor(be):
+def test_capacitor():
     for initial in (0., 1e20):
         c = P.Circuit()
         c.I("i", 0, "x", 1.)
@@ -16,7 +16,7 @@ def test_capacitor(be):
             sim.steady_state()
 
 
-def test_no_load(be):
+def test_no_load():
     # In DCM each on pulse stores at least (Vin D T)^2/(2L).
     # The diode only delivers charge to the capacitor and no load removes it.
     c = P.Circuit()
@@ -32,7 +32,6 @@ def test_no_load(be):
 
 
 if __name__ == "__main__":
-    for backend in ("cpp",):
-        test_capacitor(backend)
-        test_no_load(backend)
-        print("PASS", backend, "driven capacitor and unloaded boost")
+    test_capacitor()
+    test_no_load()
+    print("PASS", "driven capacitor and unloaded boost")

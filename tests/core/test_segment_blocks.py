@@ -1,5 +1,5 @@
 """Mode blocks (pwlsim.segments): the clamped integrator and the rate limiter as block states whose modes are positions
-of the configuration key, on both backends, against closed forms.
+of the configuration key, against closed forms.
 
 Tolerances: values to VALUE_RTOL of the waveform scale; event times to the engine's event-time tolerance
 (Simulator.timing.tolerance, the bracket the event search locates a crossing to); the steady state to its Newton
@@ -27,7 +27,6 @@ tolerance (STEADY_TOL); the monodromy to MONODROMY_RTOL of its largest entry.
                           of gain 1 (SingularConfigError), a clamped integrator driving a capacitor through an E source
                           (a constraint with a block state: i_C = C x'), a tracking rate limiter in a capacitor loop
                           (refused, named)
-  dual_backend            the samples and the mode-change instants of the two backends agree
 
 usage: python -B -m tests.core.test_segment_blocks"""
 from __future__ import annotations
@@ -44,19 +43,18 @@ from scipy.optimize import brentq
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('cpp',)
 VALUE_RTOL = 1e-12       # closed-form waveforms, relative to the waveform scale
 STEADY_TOL = 1e-12       # Newton tolerance of the periodic steady states, and their check
 MONODROMY_RTOL = 1e-12   # the monodromy against its closed form, relative to its largest entry
 
 
-def _check(be, what, got, ref, scale=None, rtol=VALUE_RTOL):
+def _check(what, got, ref, scale=None, rtol=VALUE_RTOL):
     got, ref = np.asarray(got, float), np.asarray(ref, float)
-    assert got.shape == ref.shape, (be, what, got.shape, ref.shape)
+    assert got.shape == ref.shape, (what, got.shape, ref.shape)
     sc = float(np.max(np.abs(ref))) if scale is None else scale
     sc = sc if sc > 0 else 1.0
     err = float(np.max(np.abs(got - ref))) / sc if got.size else 0.0
-    assert err <= rtol, (be, what, err)
+    assert err <= rtol, (what, err)
     return err
 
 
@@ -65,11 +63,11 @@ def _modes(r, name):
     return [(ev['t'], old, new) for ev in r.events for (nm, old, new) in ev['changes'] if nm == name]
 
 
-def _check_modes(be, what, r, name, ref, tol):
+def _check_modes(what, r, name, ref, tol):
     got = _modes(r, name)
-    assert [(o, n) for _, o, n in got] == [(o, n) for _, o, n in ref], (be, what, got, ref)
+    assert [(o, n) for _, o, n in got] == [(o, n) for _, o, n in ref], (what, got, ref)
     err = max([abs(a[0] - b[0]) for a, b in zip(got, ref)] or [0.0])
-    assert err <= tol, (be, what, err, tol, got, ref)
+    assert err <= tol, (what, err, tol, got, ref)
     return err
 
 
@@ -79,7 +77,7 @@ def _dc(c, name, node, value):
 
 
 # --------------------------------------------------------------------------------------------- clamped integrator
-def integrator_limits(be):
+def integrator_limits():
     c = P.Circuit('clamp')
     _dc(c, 'Vu', 'u', P.PWL([0.0, 1.0, 3.0], [2.0, 2.0, -6.0]))
     c.Integrator('I', 'v(u)', gain=3.0, x0=0.0, lower=-1.0, upper=1.5)
@@ -89,12 +87,12 @@ def integrator_limits(be):
     t3 = 1.5 + math.sqrt(5.0 / 12.0)
     t, y = r.samples('I.y0')
     ref = np.where(t <= 0.25, 6.0 * t, np.where(t <= 1.5, 1.5, np.where(t <= t3, 1.5 - 6.0 * (t - 1.5) ** 2, -1.0)))
-    e1 = _check(be, 'clamped integrator', y, ref)
-    e2 = _check_modes(be, 'clamp events', r, 'I', [(0.25, 0, 1), (1.5, 1, 0), (t3, 0, 2)], tol)
+    e1 = _check('clamped integrator', y, ref)
+    e2 = _check_modes('clamp events', r, 'I', [(0.25, 0, 1), (1.5, 1, 0), (t3, 0, 2)], tol)
     held = y[(t > 0.25) & (t < 1.5)]
-    assert np.all(held == 1.5) and np.all(y[t > t3] == -1.0), (be, 'held values exact')
+    assert np.all(held == 1.5) and np.all(y[t > t3] == -1.0), ('held values exact')
     kinds = dict(zip(sim.state_names, sim.state_kinds))
-    assert kinds.get('I.x0') == 'B', (be, kinds)
+    assert kinds.get('I.x0') == 'B', kinds
     # a negative gain into the lower limit; x0 at a limit, pushed out (held) and in (free at once)
     out = []
     for gain, x0, u, ref_fn in ((-3.0, 0.0, 2.0, lambda t: np.maximum(-6.0 * t, -1.0)),
@@ -107,14 +105,14 @@ def integrator_limits(be):
         sim = P.Simulator(c, 1.0, {})
         r2 = sim.transient(1.0, nsamp=200)
         t, y = r2.samples('I.y0')
-        out.append(_check(be, 'clamp gain %g x0 %g u %g' % (gain, x0, u), y, ref_fn(t)))
-    print('[PASS] %s: clamped integrator: entry 0.25, release 1.5, lower limit at its closed-form time (%.1e, events '
-          '%.1e), held values exact; negative gain, x0 at a limit (%.1e)' % (be, e1, e2, max(out)))
+        out.append(_check('clamp gain %g x0 %g u %g' % (gain, x0, u), y, ref_fn(t)))
+    print('[PASS] clamped integrator: entry 0.25, release 1.5, lower limit at its closed-form time (%.1e, events '
+          '%.1e), held values exact; negative gain, x0 at a limit (%.1e)' % (e1, e2, max(out)))
     return r
 
 
 # --------------------------------------------------------------------------------------------- rate limiter
-def rate_limiter_ramp(be):
+def rate_limiter_ramp():
     c = P.Circuit('rate')
     tk, vk = [0.0, 1.0, 3.0, 4.0, 4.5, 6.0], [0.0, 5.0, 5.0, 4.0, -1.0, -1.0]
     _dc(c, 'Vu', 'u', P.PWL(tk, vk))
@@ -126,10 +124,10 @@ def rate_limiter_ramp(be):
     t, y = r.samples('R.y0')
     u = np.interp(t, tk, vk)
     ref = np.where(t <= 2.5, 2.0 * t, np.where(t <= 4.0, u, np.where(t <= t4, 4.0 - 3.0 * (t - 4.0), -1.0)))
-    e1 = _check(be, 'rate limiter ramp', y, ref)
-    e2 = _check_modes(be, 'rate events', r, 'R', [(2.5, 1, 0), (4.0, 0, 2), (t4, 2, 0)], tol)
-    print('[PASS] %s: rate limiter on a ramp: slewing, capture at 2.5, tracking, slewing from the corner at 4, capture at '
-          '4 + 5/3 (%.1e, events %.1e)' % (be, e1, e2))
+    e1 = _check('rate limiter ramp', y, ref)
+    e2 = _check_modes('rate events', r, 'R', [(2.5, 1, 0), (4.0, 0, 2), (t4, 2, 0)], tol)
+    print('[PASS] rate limiter on a ramp: slewing, capture at 2.5, tracking, slewing from the corner at 4, capture at '
+          '4 + 5/3 (%.1e, events %.1e)' % (e1, e2))
     return r
 
 
@@ -162,7 +160,7 @@ def _rate_limited_sine(R, t_end):
     return phases
 
 
-def rate_limiter_sine(be):
+def rate_limiter_sine():
     R, T_end = 5.0, 2.0
     c = P.Circuit('sine')
     _dc(c, 'Vu', 'u', P.Sine(1.0, 1.0))
@@ -178,17 +176,17 @@ def rate_limiter_sine(be):
             if a <= tk <= b or (b >= T_end and tk >= a):
                 ref[k] = math.sin(2 * math.pi * tk) if kind == 'track' else y0 + kind * R * (tk - a)
                 break
-    e1 = _check(be, 'rate limiter sine', y, ref)
+    e1 = _check('rate limiter sine', y, ref)
     code = {'track': 0, 1: 1, -1: 2}
     ref_modes = [(a, code[prev[2]], code[kind]) for prev, (a, b, kind, y0) in zip(phases, phases[1:])]
-    e2 = _check_modes(be, 'sine events', r, 'R', ref_modes, tol)
-    print('[PASS] %s: rate limiter on a sine: %d slewing / tracking phases, captures by brentq, slew starts by arccos '
-          '(%.1e, events %.1e)' % (be, len(phases), e1, e2))
+    e2 = _check_modes('sine events', r, 'R', ref_modes, tol)
+    print('[PASS] rate limiter on a sine: %d slewing / tracking phases, captures by brentq, slew starts by arccos '
+          '(%.1e, events %.1e)' % (len(phases), e1, e2))
     return r
 
 
 # --------------------------------------------------------------------------------------------- resets
-def reset_coincident(be):
+def reset_coincident():
     errs = []
     # the clock edge at 0.25 = the entry into the upper limit: the write wins (x := 0, free again)
     c = P.Circuit('reset_i')
@@ -200,8 +198,8 @@ def reset_coincident(be):
     r = sim.transient(2.4, nsamp=480)
     t, y = r.samples('I.y0')
     ref = np.where(t < 0.25, 6.0 * t, np.minimum(6.0 * np.mod(t - 0.25, 1.0), 1.5))
-    errs.append(_check(be, 'reset at the entry instant', y, ref))
-    errs.append(_check_modes(be, 'reset clamp modes', r, 'I', [(0.5, 0, 1), (1.25, 1, 0), (1.5, 0, 1), (2.25, 1, 0)],
+    errs.append(_check('reset at the entry instant', y, ref))
+    errs.append(_check_modes('reset clamp modes', r, 'I', [(0.5, 0, 1), (1.25, 1, 0), (1.5, 0, 1), (2.25, 1, 0)],
                              sim.timing.tolerance))
     # the clock edge at 0.5 = the rate limiter's capture: the write wins (slewing again from -1)
     c = P.Circuit('reset_r')
@@ -214,8 +212,8 @@ def reset_coincident(be):
     t, y = r2.samples('R.y0')
     ph = np.mod(t - 0.5, 2.0)
     ref = np.where(t < 0.5, 2.0 * t, np.minimum(-1.0 + 2.0 * ph, 1.0))
-    errs.append(_check(be, 'reset at the capture instant', y, ref))
-    errs.append(_check_modes(be, 'reset rate modes', r2, 'R', [(1.5, 1, 0), (2.5, 0, 1), (3.5, 1, 0)],
+    errs.append(_check('reset at the capture instant', y, ref))
+    errs.append(_check_modes('reset rate modes', r2, 'R', [(1.5, 1, 0), (2.5, 0, 1), (3.5, 1, 0)],
                              sim.timing.tolerance))
     # the clock edge with a source edge: the held integrator's input steps to -2 and the write sets x = 1 at t = 1
     c = P.Circuit('reset_edge')
@@ -229,12 +227,12 @@ def reset_coincident(be):
     r3 = sim.transient(2.0, nsamp=400)
     t, y = r3.samples('I.y0')
     ref = np.where(t <= 0.25, 6.0 * t, np.where(t < 1.0, 1.5, np.maximum(1.0 - 6.0 * (t - 1.0), -1.0)))
-    errs.append(_check(be, 'reset with a source edge (clamp)', y, ref))
+    errs.append(_check('reset with a source edge (clamp)', y, ref))
     t, y = r3.samples('R.y0')
     ref = np.where(t < 1.0, 2.0, np.maximum(0.5 - 0.5 * (t - 1.0), -2.0))      # samples at an instant: right limits
-    errs.append(_check(be, 'reset with a source edge (rate)', y, ref))
-    print('[PASS] %s: Reset at the entry / capture instant and with a source edge on both blocks (%.1e)'
-          % (be, finite_max(errs)))
+    errs.append(_check('reset with a source edge (rate)', y, ref))
+    print('[PASS] Reset at the entry / capture instant and with a source edge on both blocks (%.1e)'
+          % (finite_max(errs)))
     return r
 
 
@@ -248,7 +246,7 @@ def _rc_integral(pieces, T, tau):
     return tot
 
 
-def _chain(be, block):
+def _chain(block):
     T, tau, t1 = 1.0, 0.3, 0.25
     c = P.Circuit('chain_' + block)
     _dc(c, 'Vs', 's', P.Square(-1.0, 1.0, T))
@@ -267,38 +265,38 @@ def _chain(be, block):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         op = sim.steady_state(tol=STEADY_TOL)
-    e1 = _check(be, block + ' orbit', [op.value('Cv.v', 'start'), op.value('B.y0', 'start')], [v0, -1.0],
+    e1 = _check(block + ' orbit', [op.value('Cv.v', 'start'), op.value('B.y0', 'start')], [v0, -1.0],
                 rtol=STEADY_TOL)
     fl = op.info['floquet']
-    e2 = _check(be, block + ' multiplier', [fl['mu_max']], [a], rtol=MONODROMY_RTOL)
-    assert fl['stability'] == 'stable', (be, fl)
+    e2 = _check(block + ' multiplier', [fl['mu_max']], [a], rtol=MONODROMY_RTOL)
+    assert fl['stability'] == 'stable', fl
     # closure by transient: 40 periods from rest reach the orbit
     tr = sim.transient(40 * T, nsamp=8)
     names = sim.state_names
     iv, ib = names.index('Cv.v'), names.index('B.x0')
-    e3 = _check(be, block + ' closure', [tr.x1[iv], tr.x1[ib]], [v0, -1.0], rtol=STEADY_TOL)
+    e3 = _check(block + ' closure', [tr.x1[iv], tr.x1[ib]], [v0, -1.0], rtol=STEADY_TOL)
     # the monodromy: the block's perturbation acts on the RC until the entry / capture at t1, then the saltation
     # removes it
     _, J = sim.period_map(op.x0)[:2]
     J = np.asarray(J)
     sub = J[np.ix_([iv, ib], [iv, ib])]
     ref = np.array([[a, a * (math.exp(t1 / tau) - 1.0)], [0.0, 0.0]])
-    e4 = _check(be, block + ' monodromy', sub, ref, scale=float(np.max(np.abs(ref))), rtol=MONODROMY_RTOL)
+    e4 = _check(block + ' monodromy', sub, ref, scale=float(np.max(np.abs(ref))), rtol=MONODROMY_RTOL)
     return op, finite_max(e1, e3), e2, e4
 
 
-def periodic_chains(be):
+def periodic_chains():
     out = []
     for block in ('clamp', 'rate'):
-        op, eo, em, ej = _chain(be, block)
+        op, eo, em, ej = _chain(block)
         out.append(op)
-        print('[PASS] %s: %s chain: steady state and transient closure on the closed-form orbit (%.1e), multiplier '
-              'e^-T/tau (%.1e), monodromy with the saltation (%.1e)' % (be, block, eo, em, ej))
+        print('[PASS] %s chain: steady state and transient closure on the closed-form orbit (%.1e), multiplier '
+              'e^-T/tau (%.1e), monodromy with the saltation (%.1e)' % (block, eo, em, ej))
     return out
 
 
 # --------------------------------------------------------------------------------------------- reports
-def energy_and_kinds(be):
+def energy_and_kinds():
     c = P.Circuit('energy')
     _dc(c, 'Vu', 'u', P.Sine(1.0, 1.0))
     c.Integrator('I', 'v(u)', gain=10.0, lower=-0.5, upper=0.5)
@@ -306,15 +304,15 @@ def energy_and_kinds(be):
     sim = P.Simulator(c, 1.0, {})
     r = sim.transient(1.0, nsamp=100)
     kinds = dict(zip(sim.state_names, sim.state_kinds))
-    assert kinds.get('I.x0') == 'B' and kinds.get('R.x0') == 'B', (be, kinds)
-    assert not any(n.startswith(('I.', 'R.')) and k != 'B' for n, k in kinds.items()), (be, kinds)
-    assert r.stored_energy(which='end') == 0.0 and r.stored_energy(which='start') == 0.0, be
+    assert kinds.get('I.x0') == 'B' and kinds.get('R.x0') == 'B', kinds
+    assert not any(n.startswith(('I.', 'R.')) and k != 'B' for n, k in kinds.items()), kinds
+    assert r.stored_energy(which='end') == 0.0 and r.stored_energy(which='start') == 0.0
     names = set(r.losses())
-    assert not any(n == 'I' or n == 'R' or n.startswith(('I.', 'R.')) for n in names), (be, sorted(names))
-    print('[PASS] %s: mode blocks are kind B (I.x0, R.x0), no stored energy, not in the losses / power balance' % be)
+    assert not any(n == 'I' or n == 'R' or n.startswith(('I.', 'R.')) for n in names), (sorted(names))
+    print('[PASS] mode blocks are kind B (I.x0, R.x0), no stored energy, not in the losses / power balance')
 
 
-def validation(be):
+def validation():
     def refused(build, words):
         c = P.Circuit('v')
         _dc(c, 'Vu', 'u', 1.0)
@@ -323,9 +321,9 @@ def validation(be):
             P.Simulator(c, 1.0, {}).transient(1.0, nsamp=4)
         except P.InputError as err:
             msg = str(err)
-            assert all(w in msg for w in words), (be, msg, words)
+            assert all(w in msg for w in words), (msg, words)
             return msg
-        raise AssertionError('%s: not refused: %s' % (be, words))
+        raise AssertionError('not refused: %s' % words)
     nan = float('nan')
     cases = [
         (lambda c: c.Integrator('I', 'v(u)', lower=math.inf), ('I', 'lower', 'inf')),
@@ -346,12 +344,12 @@ def validation(be):
     ]
     for build, words in cases:
         refused(build, words)
-    print('[PASS] %s: %d refusals with InputError naming the value (infinite limits on the wrong side, lower >= upper, '
-          'NaN, x0 / Reset value outside, rates <= 0)' % (be, len(cases)))
+    print('[PASS] %d refusals with InputError naming the value (infinite limits on the wrong side, lower >= upper, '
+          'NaN, x0 / Reset value outside, rates <= 0)' % (len(cases)))
 
 
 # --------------------------------------------------------------------------------------------- adversarial
-def adversarial(be):
+def adversarial():
     errs = []
 
     def run(c, T, t_end, nsamp):
@@ -365,7 +363,7 @@ def adversarial(be):
     sim, r = run(c, 1.0, 1.0, 400)
     t, y = r.samples('I.y0')
     t2 = 0.25 + 2.5 / 6.0
-    errs.append(_check(be, 'entry at a source step', y, np.where(t <= 0.25, 6.0 * t,
+    errs.append(_check('entry at a source step', y, np.where(t <= 0.25, 6.0 * t,
                                                                np.maximum(1.5 - 6.0 * (t - 0.25), -1.0))))
     # capture at the instant the input steps to 0 (0.5): slewing down at once
     c = P.Circuit('a2')
@@ -373,7 +371,7 @@ def adversarial(be):
     c.RateLimiter('R', 'v(u)', rise=2.0, fall=3.0)
     sim, r = run(c, 1.0, 1.0, 400)
     t, y = r.samples('R.y0')
-    errs.append(_check(be, 'capture at a source step', y, np.where(t <= 0.5, 2.0 * t,
+    errs.append(_check('capture at a source step', y, np.where(t <= 0.5, 2.0 * t,
                                                                  np.maximum(1.0 - 3.0 * (t - 0.5), 0.0))))
     # tiny and huge rates
     for rise, ref_fn in ((1e-9, lambda t: 1e-9 * t), (1e9, lambda t: np.minimum(1e9 * t, 1.0)),
@@ -383,10 +381,10 @@ def adversarial(be):
         c.RateLimiter('R', 'v(u)', rise=rise, fall=rise)
         sim, r = run(c, 1.0, 1.0, 100)
         t, y = r.samples('R.y0')
-        errs.append(_check(be, 'rise %g' % rise, y[1:], ref_fn(t[1:]), scale=1.0))
+        errs.append(_check('rise %g' % rise, y[1:], ref_fn(t[1:]), scale=1.0))
         if rise == 1e9:
             ch = _modes(r, 'R')
-            assert len(ch) == 1 and abs(ch[0][0] - 1e-9) <= sim.timing.tolerance, (be, ch)
+            assert len(ch) == 1 and abs(ch[0][0] - 1e-9) <= sim.timing.tolerance, ch
     # a tracking loop of gain 0.5 (u = s - 0.5 y: y = s / 1.5) and a chain of two rate limiters
     c = P.Circuit('a4')
     _dc(c, 'Vs', 's', P.PWL([0.0, 2.0], [1.5, 2.1]))
@@ -396,18 +394,18 @@ def adversarial(be):
     sim, r = run(c, 2.0, 2.0, 200)
     t, y = r.samples('L.y0')
     s = 1.5 + 0.3 * t
-    errs.append(_check(be, 'tracking loop of gain 0.5', y, s / 1.5))
-    errs.append(_check(be, 'chained rate limiters', r.samples('B.y0')[1], s))
-    assert _modes(r, 'L') == [] and _modes(r, 'B') == [], be
+    errs.append(_check('tracking loop of gain 0.5', y, s / 1.5))
+    errs.append(_check('chained rate limiters', r.samples('B.y0')[1], s))
+    assert _modes(r, 'L') == [] and _modes(r, 'B') == []
     # a loop of gain 1: no unique tracking solution
     c = P.Circuit('a5')
     _dc(c, 'Vs', 's', 1.0)
     c.RateLimiter('L', 'v(s) + L.y0', rise=1.0, fall=1.0, y0=0.0)
     try:
         run(c, 1.0, 1.0, 4)
-        raise AssertionError('%s: a tracking loop of gain 1 was accepted' % be)
+        raise AssertionError('a tracking loop of gain 1 was accepted')
     except P.SingularConfigError as err:
-        assert "'L'" in str(err) and 'gain 1' in str(err), (be, str(err))
+        assert "'L'" in str(err) and 'gain 1' in str(err), str(err)
     # a clamped integrator driving a capacitor through an E source (a constraint holding a block state)
     c = P.Circuit('a6')
     _dc(c, 'Vu', 'u', P.PWL([0.0, 1.0, 3.0], [2.0, 2.0, -6.0]))
@@ -421,7 +419,7 @@ def adversarial(be):
     free = (t < 0.25) | ((t > 1.5) & (t < t3))
     ref = np.where(free, 1e-3 * 3.0 * uu, 0.0)
     keep = np.min(np.abs(t[:, None] - np.array([0.25, 1.5, t3])[None, :]), axis=1) > 1e-6
-    errs.append(_check(be, 'capacitor on a clamped integrator', i[keep], ref[keep], scale=6e-3))
+    errs.append(_check('capacitor on a clamped integrator', i[keep], ref[keep], scale=6e-3))
     # a tracking rate limiter across a capacitor: refused, named
     c = P.Circuit('a7')
     _dc(c, 'Vu', 'u', 1.0)
@@ -430,19 +428,18 @@ def adversarial(be):
     c.C('Co', 'o', '0', 1e-3)
     try:
         run(c, 1.0, 1.0, 4)
-        raise AssertionError('%s: a tracking rate limiter in a capacitor loop was accepted' % be)
+        raise AssertionError('a tracking rate limiter in a capacitor loop was accepted')
     except P.SingularConfigError as err:
-        assert 'R.x0' in str(err) and 'tracking rate limiter' in str(err), (be, str(err))
-    print('[PASS] %s: adversarial: entry / capture at a source step, rates 1e-9 / 1e9 / 1e12, tracking loop and chain, '
+        assert 'R.x0' in str(err) and 'tracking rate limiter' in str(err), str(err)
+    print('[PASS] adversarial: entry / capture at a source step, rates 1e-9 / 1e9 / 1e12, tracking loop and chain, '
           'loop of gain 1 refused, capacitor on a clamped integrator, tracking rate limiter in a capacitor loop '
-          'refused (%.1e)' % (be, finite_max(errs)))
+          'refused (%.1e)' % (finite_max(errs)))
 
 
 def main():
-    for be in BACKENDS:
-        for test in (integrator_limits, rate_limiter_ramp, rate_limiter_sine, reset_coincident, periodic_chains,
-                     energy_and_kinds, validation, adversarial):
-            test(be)
+    for test in (integrator_limits, rate_limiter_ramp, rate_limiter_sine, reset_coincident, periodic_chains,
+                 energy_and_kinds, validation, adversarial):
+        test()
     print('ALL SEGMENT BLOCK TESTS PASSED.')
 
 

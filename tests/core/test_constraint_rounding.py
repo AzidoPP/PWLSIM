@@ -41,13 +41,13 @@ def bridge(roff):
     return c
 
 
-def simulator(roff, backend):
+def simulator(roff):
     return P.Simulator(bridge(roff), T, P.fullbridge(T, shift=.18 * T, names=('ah', 'al', 'bh', 'bl')))
 
 
 def test_rows_are_exact():
     for roff in (1e7, 1e10, 1e12):
-        sim = simulator(roff, 'cpp')
+        sim = simulator(roff)
         cut = [sim.state_names.index(name) for name in ('Ls1.i', 'Ls2.i', 'Lo.i')]
         for bits in itertools.product((0, 1), repeat=2):
             a = sim.configuration((1, 0, 0, 1) + bits)
@@ -60,19 +60,18 @@ def test_rows_are_exact():
 
 def test_shared_cut_set_projects():
     for roff in (1e7, 1e10, 1e11, 1e12):
-        for backend in ('cpp',):
-            sim = simulator(roff, backend)
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                r = sim.transient(T, nsamp=64)
-            x = dict(zip(sim.state_names, r.x1))
-            _, i_lo = r.wave('Lo.i')
-            # KCL of the cut-set (closed form 0), against the choke current's scale
-            bars.assert_agree(x['Ls1.i'] + x['Ls2.i'] + x['Lo.i'], 0.0, backend + ' cut-set', scale=np.max(np.abs(i_lo)))
+        sim = simulator(roff)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = sim.transient(T, nsamp=64)
+        x = dict(zip(sim.state_names, r.x1))
+        _, i_lo = r.wave('Lo.i')
+        # KCL of the cut-set (closed form 0), against the choke current's scale
+        bars.assert_agree(x['Ls1.i'] + x['Ls2.i'] + x['Lo.i'], 0.0, 'cut-set', scale=np.max(np.abs(i_lo)))
         print('[PASS] shared cut-set, r_off %.0e ohm: one period from rest, %d events' % (roff, len(r.events)))
 
 
-def behind_resistance(rg, backend, turns=(1.0, 2.0)):
+def behind_resistance(rg, turns=(1.0, 2.0)):
     """an R-L primary at a dc source, its flux linked to a winding that only rg ties to ground"""
     c = P.Circuit('winding behind a resistance')
     c.V('V', 'p', 0, 10.)
@@ -92,15 +91,14 @@ def test_voltage_behind_a_large_resistance():
     primary.  It holds to 1e-9 where the voltage is read from the winding's own current; read from the difference of the
     primary currents it is known to eps x 20 A x rg = 4e-5 V."""
     ratio, tau = 20. / 21., 21e-6 / .5
-    for backend in ('cpp',):
-        for rg in (1e8, 1e10):
-            sim = behind_resistance(rg, backend)
-            t, v = sim.transient(5 * T, nsamp=50).samples('v(b)')
-            bars.assert_agree(v[1:], -2. * ratio * 10. * np.exp(-t[1:] / tau), '%s, rg %.0e: v(b)' % (backend, rg), scale=20.)
-        a = sim.configuration(())
-        row = a.Y[sim.net.out_index['v(b)']]
-        read = {name: float(x) for name, x in zip(sim.state_names, row) if abs(x) > 1.}
-        assert set(read) == {'Ls1.i'} and abs(read['Ls1.i'] / rg - 1.) < 1e-9, read
+    for rg in (1e8, 1e10):
+        sim = behind_resistance(rg)
+        t, v = sim.transient(5 * T, nsamp=50).samples('v(b)')
+        bars.assert_agree(v[1:], -2. * ratio * 10. * np.exp(-t[1:] / tau), 'rg %.0e: v(b)' % rg, scale=20.)
+    a = sim.configuration(())
+    row = a.Y[sim.net.out_index['v(b)']]
+    read = {name: float(x) for name, x in zip(sim.state_names, row) if abs(x) > 1.}
+    assert set(read) == {'Ls1.i'} and abs(read['Ls1.i'] / rg - 1.) < 1e-9, read
     print('[PASS] the voltage behind 1e10 ohm is read from the winding current alone')
 
 
@@ -142,14 +140,13 @@ def test_real_jump_refused():
     c.SW('S', 'p', 'a', 0.0, P.INF, 'g')
     c.L('L', 'a', 'b', 1e-3)
     c.R('R', 'b', 0, 10.)
-    for backend in ('cpp',):
-        sim = P.Simulator(c, T, {'g': [(0.0, T / 2)]})
-        try:
-            sim.transient(T, nsamp=4)
-        except P.SingularConfigError as err:
-            assert 'inductor cut-set' in str(err), str(err)
-        else:
-            raise AssertionError(backend + ': an inductor current interrupted by an ideal switch was not refused')
+    sim = P.Simulator(c, T, {'g': [(0.0, T / 2)]})
+    try:
+        sim.transient(T, nsamp=4)
+    except P.SingularConfigError as err:
+        assert 'inductor cut-set' in str(err), str(err)
+    else:
+        raise AssertionError('an inductor current interrupted by an ideal switch was not refused')
     print('[PASS] an interrupted inductor current is refused')
 
 

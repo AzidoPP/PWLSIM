@@ -16,7 +16,6 @@ from .checks import run
 import pwlx.netlist as N
 from pwlx.netlist.syntax import NetlistError
 
-BACKENDS = ("cpp",)
 BASE = "V1 a 0 1\nR1 a 0 1k\n"
 INF = math.inf
 
@@ -185,9 +184,8 @@ def card_order_independent():
     def run_order(order):
         text = "\n".join(cards[i] for i in order)
         out = []
-        for be in BACKENDS:
-            res = N.simulate(N.elaborate(N.parse(text)), nsamp=4)
-            out.append((res.value("v(o)", "end"), res.value("v(p)", "end"), res.avg("v(o)")))
+        res = N.simulate(N.elaborate(N.parse(text)), nsamp=4)
+        out.append((res.value("v(o)", "end"), res.value("v(p)", "end"), res.avg("v(o)")))
         return np.array(out)
     base = run_order(range(len(cards)))
     rng = random.Random(1)
@@ -244,27 +242,25 @@ def limits_empty_and_large():
     for _ in range(n - 1):
         z = (1. + z) / (2. + z)
     ref = z / (1. + z)
-    for be in BACKENDS:
-        got = N.simulate(deck, nsamp=2).value("v(n1)", "end")
-        assert abs(got - ref) < 1e-13, (be, got, ref)
+    got = N.simulate(deck, nsamp=2).value("v(n1)", "end")
+    assert abs(got - ref) < 1e-13, (got, ref)
     return 0
 
 
 # ------------------------------------------------------------------------------------------------ defects
 
-def _build(text, be):
+def _build(text):
     return N.simulate(N.elaborate(N.parse(BASE + text + "\n.tran 1m")), nsamp=4)
 
 
 def pwl_negative_repeat_refused():
     """PWL R= must be one of the time points before the last (R=1 on a 0..1 table is refused); R=-1 is refused too."""
-    for be in BACKENDS:
-        try:
-            _build("V2 b 0 PWL(0 0 1 1) R=-1", be)
-        except NetlistError as exc:
-            assert "v2" in exc.message
-        else:
-            raise AssertionError("R=-1 accepted")
+    try:
+        _build("V2 b 0 PWL(0 0 1 1) R=-1")
+    except NetlistError as exc:
+        assert "v2" in exc.message
+    else:
+        raise AssertionError("R=-1 accepted")
 
 
 def quoted_uppercase_element_name():
@@ -277,29 +273,26 @@ def resistance_order_refused():
     """A diode model whose on-resistance is not below its off-resistance is refused (a falling characteristic, as
     the diode device of the library refuses it); a switch with ron above roff conducts with its gate low and is
     accepted."""
-    for be in BACKENDS:
-        _build("S1 a 0 g sw\n.model sw SW(ron=2 roff=1)\n.pwl_gates g 1", be)
+    _build("S1 a 0 g sw\n.model sw SW(ron=2 roff=1)\n.pwl_gates g 1")
     for text in ("D1 a 0 dm\n.model dm D(vf=.7 ron=1 roff=.1)",):
-        for be in BACKENDS:
-            try:
-                _build(text, be)
-            except Exception:
-                continue
-            raise AssertionError(f"accepted: {text!r}")
+        try:
+            _build(text)
+        except Exception:
+            continue
+        raise AssertionError(f"accepted: {text!r}")
 
 
 def unknown_bit_refused():
     """An A card that reads a bit nothing writes (a clock, a data input, a trigger) is refused with the card named."""
     for text in ("A3 ZOH a 0 o nope\nR9 o 0 1", "A1 CLOCK 1m\nA3 DFF A1 nope"):
-        for be in BACKENDS:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                try:
-                    _build(text, be)
-                except Exception as exc:
-                    assert "nope" in str(exc) or "a3" in str(exc).lower(), exc
-                    continue
-            raise AssertionError(f"accepted: {text!r}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                _build(text)
+            except Exception as exc:
+                assert "nope" in str(exc) or "a3" in str(exc).lower(), exc
+                continue
+        raise AssertionError(f"accepted: {text!r}")
 
 
 def a_card_errors_with_position():
@@ -309,13 +302,12 @@ def a_card_errors_with_position():
              "A1 CLOCK 1m\nA3 PID a 0 o A1 0 1 1 0\nR9 o 0 1", "A1 CLOCK 1m\nA3 QUANT a 0 o A1 0\nR9 o 0 1",
              "A1 CLOCK 1m\nA3 DTF a 0 o A1 (1 1 1) (1 1)\nR9 o 0 1", "A1 COMP a 0 VH=-1"]
     for text in cards:
-        for be in BACKENDS:
-            try:
-                _build(text, be)
-            except NetlistError as exc:
-                assert exc.pos.line >= 3, exc
-            else:
-                raise AssertionError(f"accepted: {text!r}")
+        try:
+            _build(text)
+        except NetlistError as exc:
+            assert exc.pos.line >= 3, exc
+        else:
+            raise AssertionError(f"accepted: {text!r}")
 
 
 def unused_gate_position():

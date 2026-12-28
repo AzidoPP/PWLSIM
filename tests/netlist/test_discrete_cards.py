@@ -9,15 +9,11 @@ from pwlx.netlist import elaborate, parse, simulator, write, write_ngspice, writ
 from pwlx.netlist.syntax import ExportError
 from tests.xval.plecs_model import build_model
 
-BACKENDS = ("cpp",)
 
 
 def _transient(text, stop, nsamp=8, period=None):
-    out = {}
-    for be in BACKENDS:
-        sim = simulator(elaborate(parse(text + f"\n.tran {stop!r}")), steps=64)
-        out[be] = (sim, sim.transient(stop, nsamp=nsamp))
-    return out
+    sim = simulator(elaborate(parse(text + f"\n.tran {stop!r}")), steps=64)
+    return sim, sim.transient(stop, nsamp=nsamp)
 
 
 def _mid(res, expr, Ts, K):
@@ -35,8 +31,8 @@ def lowpass_card():
         ref.append(y)
         y = a * y + (1 - a) * 2.
     worst = 0.
-    for sim, res in _transient(text, K * Ts).values():
-        worst = max(worst, close(_mid(res, "v(y)", Ts, K), ref, tol=1e-14))
+    sim, res = _transient(text, K * Ts)
+    worst = max(worst, close(_mid(res, "v(y)", Ts, K), ref, tol=1e-14))
     return worst
 
 
@@ -46,14 +42,14 @@ def logic_cards():
     text = (f"Vr r 0 PWL(0 0 {T!r} 2) R=0\nRr r 0 1\nAck CLOCK {T!r} 0 .01\nAc COMP r 0 VT=1.5\n"
             "Aq LATCH ack ac\nAn NOT aq\nAs LSRC o 0 an 0 5 ROUT=1\nRo o 0 9")
     worst = 0.
-    for sim, res in _transient(text, 3 * T, nsamp=40).values():
-        q = [(ev["t"], new) for ev in res.events for nm, old, new in ev["changes"] if nm == "gate:aq"]
-        ref = [(0.75 * T, 0), (T, 1), (1.75 * T, 0), (2 * T, 1), (2.75 * T, 0)]
-        assert [v for _, v in q] == [v for _, v in ref], q
-        worst = max(worst, close([t for t, _ in q], [t for t, _ in ref], scale=T, tol=2e-10))
-        ts, ys = res.samples("ro.v")
-        k = int(np.argmin(np.abs(ts - 0.9 * T)))
-        worst = max(worst, close([ys[k]], [4.5], tol=1e-12))
+    sim, res = _transient(text, 3 * T, nsamp=40)
+    q = [(ev["t"], new) for ev in res.events for nm, old, new in ev["changes"] if nm == "gate:aq"]
+    ref = [(0.75 * T, 0), (T, 1), (1.75 * T, 0), (2 * T, 1), (2.75 * T, 0)]
+    assert [v for _, v in q] == [v for _, v in ref], q
+    worst = max(worst, close([t for t, _ in q], [t for t, _ in ref], scale=T, tol=2e-10))
+    ts, ys = res.samples("ro.v")
+    k = int(np.argmin(np.abs(ts - 0.9 * T)))
+    worst = max(worst, close([ys[k]], [4.5], tol=1e-12))
     return worst
 
 
@@ -68,9 +64,8 @@ def hierarchy_and_round_trip():
     again = elaborate(parse(write(deck)))
     worst = 0.
     for d in (deck, again):
-        for be in BACKENDS:
-            res = simulator(d, steps=64).transient(4 * T, nsamp=8)
-            worst = max(worst, close([res.avg("ro.v")], [0.5], tol=1e-12))
+        res = simulator(d, steps=64).transient(4 * T, nsamp=8)
+        worst = max(worst, close([res.avg("ro.v")], [0.5], tol=1e-12))
     plecs = lambda dk: build_model(dk, "m", ("v(o)",), duration=4 * T)[0]
     forms = {write_ngspice: ("d_dff", "adc_bridge", "dac_bridge"), write_simplis: ("CLK_DFF", "INV", "PUL"),
              plecs: ("CScript", "LogicalOperator", "PulseGenerator")}
@@ -100,13 +95,13 @@ def reset_card():
     for clock, stop, ref in ((f"Ack CLOCK {T!r} 2.5e-5\nAr RESET ack eint VALUE=.2", 1.05e-3, .45),
                              (f"Ack CLOCK {T!r}\nAr RESET ack eint VALUE=.2", 1.05e-3, .7),
                              (f"Ack CLOCK {T!r}\nAr RESET ack eint VALUE=.2 EDGE=2", 1.095e-3, .65)):
-        for sim, res in _transient(base + clock, stop).values():
-            worst = max(worst, close([res.value("v(y)", "end")], [ref], tol=1e-13))
+        sim, res = _transient(base + clock, stop)
+        worst = max(worst, close([res.value("v(y)", "end")], [ref], tol=1e-13))
     # 1 / (s (1e-4 s + 1)) in the frequency-scaled canonical form (y = 1e-4 x0, x0' = 1e4 x1, x1' = 1e4 (u - x1)):
     # the integrating state x0 set to 0 at every clock rise; x1 = 1 to e^-20 after 2 ms: y = 1e-4 x 1e4 x 0.5 ms
     lap = "Vu u 0 1\nRu u 0 1\nEl y 0 LAPLACE u 0 (1) (1e-4 1 0)\nRy y 0 1k\nAck CLOCK 1e-3\nAr RESET ack el STATE=0"
-    for sim, res in _transient(lap, 2.5e-3).values():
-        worst = max(worst, close([res.value("v(y)", "end")], [5e-4], tol=1e-8))
+    sim, res = _transient(lap, 2.5e-3)
+    worst = max(worst, close([res.value("v(y)", "end")], [5e-4], tol=1e-8))
     deck = elaborate(parse(base + f"Ack CLOCK {T!r} 2.5e-5\nAr RESET ack eint VALUE=.2\n.tran 1.05e-3"))
     again = elaborate(parse(write(deck)))
     res = simulator(again, steps=64).transient(1.05e-3, nsamp=8)

@@ -338,8 +338,8 @@ def winding_tolerance(n,k):
     rounded, and the solve rounds) moves the modal split by kappa eps, where kappa = max(1+(N-1)k, 1-k) /
     min(1+(N-1)k, 1-k) is the condition of L.  The response error is a few such terms (common and differential
     projection, the two exponentials): 16 kappa eps.  Measured near unity (k = 1-2^-20, kappa = 4.2e6) on 14 grids
-    (steps 17..30): 0.25..2.3e-9 for the OpenBLAS C++ engine and the Python engine alike, 0.08..1.95e-9 with the
-    inline C++ kernels; the bound is 7.4e-9.  Moderate couplings keep 1e-9 (kappa eps < 1e-14)."""
+    (steps 17..30): 0.25..2.3e-9 with the OpenBLAS kernels, 0.08..1.95e-9 with the
+    inline kernels; the bound is 7.4e-9.  Moderate couplings keep 1e-9 (kappa eps < 1e-14)."""
     common,differential = 1+(n-1)*k,1-k
     kappa = max(abs(common),abs(differential))/min(abs(common),abs(differential))
     return max(1e-9,16*kappa*np.finfo(float).eps)

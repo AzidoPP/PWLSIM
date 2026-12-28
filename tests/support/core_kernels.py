@@ -58,7 +58,7 @@ def exponential(matrix, width, levels=None):
 
 
 def engine_handle(sim):
-    """the handle of the simulator's own C++ engine, brought up to date with its circuit and settings"""
+    """the handle of the simulator's own engine, brought up to date with its circuit and settings"""
     sim._check()
     return sim._synced_engine().handle
 

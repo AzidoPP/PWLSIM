@@ -138,7 +138,7 @@ def test_x1_continuation():
                  '%s vs %s' % (list(tr.final_gv), list(internals.gate_vector(sim))))
     # the integrals of this circuit (C_oss with 10 mOhm, body diodes with 1e9 ohm) resolve to about 30 x
     # info['stiffness'] = 30 eps |lambda|max h (3.3e-12 here): splitting the same run at T / 2, T or 3 T, or
-    # running it on the other backend, moves the input energy by 3e-12 .. 3e-11
+    # running it on another platform, moves the input energy by 3e-12 .. 3e-11
     U.check('X1 full bridge: 6 chained periods vs one 6 T transient, input energy', e, one.energy('Vin'),
             rtol=30 * one.info['stiffness'])
     rel = float(np.max(np.abs(x - one.x1) / np.maximum(np.abs(one.x1), 1e-3 * np.max(np.abs(one.x1)))))

@@ -14,7 +14,7 @@ import numpy as np
 
 from tests.support import bars
 from . import _harness as H
-from ._harness import BE, INF, P, check, expect_error, quiet
+from ._harness import INF, P, check, expect_error, quiet
 
 mp.mp.dps = 40
 
@@ -40,7 +40,7 @@ def simultaneous_gate_commutation():
     return 'one event switches both, i(T) (%.1e)' % e
 
 
-def _buck_dcm(be):
+def _buck_dcm():
     c = P.Circuit()
     c.V('V', 'in', '0', 10.0)
     c.SW('S1', 'in', 'x', 0.0, INF, 'g1')
@@ -54,7 +54,7 @@ def edges_at_run_start_and_end():
     """a run that starts on a rising edge and ends on a falling edge, continued from its final state: the split run
     agrees with the single run within bars.TOOL_RESOLUTION of the 10 A current scale (tests/support/bars.py), and both
     equal the closed form"""
-    sim = _buck_dcm(BE)
+    sim = _buck_dcm()
     T = 1e-3
     r1 = sim.transient(0.5 * T, nsamp=8)
     r2 = sim.transient(T, t0=0.5 * T, x0=r1.x1, key0=r1.final_key, gv0=r1.final_gv, nsamp=8)

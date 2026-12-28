@@ -29,7 +29,7 @@ MARGIN = 1e-3        # of the event tolerance: what the decayed modes may still 
 N_OSC = 12           # base steps per half period of the fastest resolved mode
 
 
-def ringing(be, mirrored=False, offset=0.0, coupling=None):
+def ringing(mirrored=False, offset=0.0, coupling=None):
     """coupling 'C': 1 fF between the two switch nodes (two close modes the coarse grid resolves at H = 2 h);
     'G': the second copy on +24 V fed with 1e-10 S times the first's snubber voltage (a block-triangular state matrix:
     every ring eigenvalue twice in a Jordan block, one merged cluster with a nilpotent part)"""
@@ -56,7 +56,7 @@ def ringing(be, mirrored=False, offset=0.0, coupling=None):
     return P.Simulator(c, 10e-6, {"g": [(0., 4e-6)]})
 
 
-def peak_current(be, mirrored=False):
+def peak_current(mirrored=False):
     c = P.Circuit()
     gates = {}
     for k in range(2 if mirrored else 1):
@@ -83,14 +83,14 @@ def peak_current(be, mirrored=False):
 
 
 CIRCUITS = {
-    "single": lambda be: ringing(be),
-    "mirrored": lambda be: ringing(be, True),
-    "mirrored 1e-4 off": lambda be: ringing(be, True, 1e-4),
-    "mirrored 1e-9 off": lambda be: ringing(be, True, 1e-9),
-    "peak current": lambda be: peak_current(be),
-    "peak current mirrored": lambda be: peak_current(be, True),
-    "coupled C": lambda be: ringing(be, True, coupling="C"),
-    "cascade": lambda be: ringing(be, True, coupling="G"),
+    "single": lambda: ringing(),
+    "mirrored": lambda: ringing(True),
+    "mirrored 1e-4 off": lambda: ringing(True, 1e-4),
+    "mirrored 1e-9 off": lambda: ringing(True, 1e-9),
+    "peak current": lambda: peak_current(),
+    "peak current mirrored": lambda: peak_current(True),
+    "coupled C": lambda: ringing(True, coupling="C"),
+    "cascade": lambda: ringing(True, coupling="G"),
 }
 
 
@@ -159,7 +159,7 @@ def propagated(M, duration, z):
 
 def check(name):
     """rows (configuration, split time, content over tolerance there and at half that time) of circuit `name`"""
-    sim = CIRCUITS[name]("cpp")
+    sim = CIRCUITS[name]()
     res = sim.steady_state(nsamp=50)
     n, rows = sim.net.n, []
     for p in res.pieces:

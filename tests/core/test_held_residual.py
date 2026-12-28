@@ -1,4 +1,4 @@
-"""A steady state with a held conserved quantity converges to the solver tolerance on both backends.
+"""A steady state with a held conserved quantity converges to the solver tolerance.
 
 Circuit (a transformer port test reproduced as a netlist): an ideal half bridge (two switches,
 ron 1 mOhm, roff 1 GOhm, no dead time) drives a transformer equivalent (series R, leakage L with parallel R,
@@ -78,24 +78,23 @@ def group_charge(sim, x):
 
 def test_floating_secondary():
     gates = {'g1': [(0.0, 0.5 * T)], 'g2': [(0.5 * T, T)]}
-    for be in ('cpp',):
-        sim = P.Simulator(floating_secondary(), T, gates)
-        r = sim.steady_state(tol=1e-9, nsamp=200)
-        x = np.asarray(r.x0, float)
-        q, s = group_charge(sim, x)
-        held = r.info.get('conserved')
-        assert held and held[0][0].startswith('charge of node group [') and held[0][1] == 0.0, '%s: %r' % (be, held)
-        assert abs(q) <= 1e-12 * s, '%s: group charge %.3e C (plate charges %.3e C), held at 0' % (be, q, s)
-        assert r.info['residual'] <= 1e-9 and r.info['error_estimate'] <= 1e-9, (be, r.info['residual'],
-                                                                                  r.info['error_estimate'])
-        cr = r.info.get('conserved_residual')
-        assert cr is not None and np.isfinite(cr), '%s: conserved_residual %r' % (be, cr)
-        cs = r.info.get('conserved_rounding')      # its rounding scale; the check allows 30 x
-        assert cs is not None and 0.0 < cs and cr <= 30.0 * cs, '%s: conserved_rounding %r' % (be, cs)
-        pin = -r.power('Vp') - r.power('Vn')
-        # what the sources deliver is dissipated: 16 digits of the states leave the difference of two large powers
-        loss = sum(r.losses().values())
-        assert abs(pin / loss - 1) <= 1e-9, '%s: P_in %.9g, dissipated %.9g' % (be, pin, loss)
+    sim = P.Simulator(floating_secondary(), T, gates)
+    r = sim.steady_state(tol=1e-9, nsamp=200)
+    x = np.asarray(r.x0, float)
+    q, s = group_charge(sim, x)
+    held = r.info.get('conserved')
+    assert held and held[0][0].startswith('charge of node group [') and held[0][1] == 0.0, '%r' % held
+    assert abs(q) <= 1e-12 * s, 'group charge %.3e C (plate charges %.3e C), held at 0' % (q, s)
+    assert r.info['residual'] <= 1e-9 and r.info['error_estimate'] <= 1e-9, (r.info['residual'],
+                                                                              r.info['error_estimate'])
+    cr = r.info.get('conserved_residual')
+    assert cr is not None and np.isfinite(cr), 'conserved_residual %r' % cr
+    cs = r.info.get('conserved_rounding')      # its rounding scale; the check allows 30 x
+    assert cs is not None and 0.0 < cs and cr <= 30.0 * cs, 'conserved_rounding %r' % cs
+    pin = -r.power('Vp') - r.power('Vn')
+    # what the sources deliver is dissipated: 16 digits of the states leave the difference of two large powers
+    loss = sum(r.losses().values())
+    assert abs(pin / loss - 1) <= 1e-9, 'P_in %.9g, dissipated %.9g' % (pin, loss)
     print('[PASS] floating secondary: converged in %d iterations, group charge held at 0 (%.1e of the plate charges), '
           'P_in %.6g W = losses, conserved_residual %.2e' % (r.info['iterations'], q / s, pin, cr))
 
@@ -119,27 +118,26 @@ def test_unconserved_held_quantity():
     group to a 100 V source is hidden from the conservation graph, so the solvers hold the group charge at 0 although
     the circuit does not conserve it.  The per-period charge through RLEAK is then a real residual along the held
     direction (conserved_residual 2.3e-6), not rounding (eps |lambda|max T = 1.9e-9 with ron 1 Ohm).  Expected:
-    ConvergenceError naming the held quantity, both backends (a residual measure without the held component and no
+    ConvergenceError naming the held quantity (a residual measure without the held component and no
     check would report this orbit as converged with the group charge held at 0).  (With ron 1 mOhm the rounding scale is 1.9e-6 and a leak of this size is not distinguishable from
     rounding: no measure can see a non-conservation below the precision of the period map.)"""
     gates = {'g1': [(0.0, 0.5 * T)], 'g2': [(0.5 * T, T)]}
     restore = _hide_leak()
     try:
-        for be in ('cpp',):
-            c = floating_secondary(ron=1.0)
-            c.V('Vb', 'vb', '0', 100.0)
-            c.R('RLEAK', 's2', 'vb', RLEAK)
-            sim = P.Simulator(c, T, gates)
-            try:
-                r = sim.steady_state(tol=1e-9, nsamp=200)
-            except P.ConvergenceError as e:
-                msg = str(e)
-                assert 'held conserved quantities (charge of node group [' in msg and 'above rounding' in msg, \
-                    '%s: ConvergenceError for another reason: %s' % (be, msg[:300])
-                print('[PASS] %s: a held quantity that is not conserved is reported: %s' % (be, msg[:160]))
-                continue
-            raise AssertionError('%s: converged (residual %.2e, conserved_residual %.2e, held %r) although the held '
-                                 'charge leaks through RLEAK' % (be, r.info['residual'],
+        c = floating_secondary(ron=1.0)
+        c.V('Vb', 'vb', '0', 100.0)
+        c.R('RLEAK', 's2', 'vb', RLEAK)
+        sim = P.Simulator(c, T, gates)
+        try:
+            r = sim.steady_state(tol=1e-9, nsamp=200)
+        except P.ConvergenceError as e:
+            msg = str(e)
+            assert 'held conserved quantities (charge of node group [' in msg and 'above rounding' in msg, \
+                'ConvergenceError for another reason: %s' % msg[:300]
+            print('[PASS] a held quantity that is not conserved is reported: %s' % msg[:160])
+        else:
+            raise AssertionError('converged (residual %.2e, conserved_residual %.2e, held %r) although the held '
+                                 'charge leaks through RLEAK' % (r.info['residual'],
                                                                 r.info.get('conserved_residual', float('nan')),
                                                                 r.info.get('conserved')))
     finally:

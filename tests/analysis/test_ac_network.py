@@ -11,7 +11,6 @@ import warnings
 import numpy as np
 import pwlsim as P
 
-BACKENDS = ('cpp',)
 F = np.geomspace(3.0, 3e5, 31)
 S = 2j * np.pi * F
 
@@ -418,61 +417,58 @@ def test_operating_point_of_a_run():
     Z = 1 / (s C1 + 1/Rl + 1/(1 + Rx)), Rd = ron"""
     worst = 0.0
     keys = []
-    for be in BACKENDS:
-        c = op_circuit()
-        sim = P.Simulator(c, 1e-3, {'g': 1})
-        res = sim.steady_state(nsamp=2)
-        keys.append(tuple(res.final_key))
-        r = P.ac_analysis(c, F, drive={'Vin': 1.0}, operating_point=res)
-        assert 'D1' in r.configuration.split('diodes on:')[1], r.configuration
-        Z = 1 / (S * 10e-6 + 1 / 20.0 + 1 / 51.0)
-        Zb = 10.0 + S * 1e-3 + Z
-        Ho = (1 / 0.1) / (1 / 0.1 + 1 / 100.0 + 1 / Zb) * Z / Zb
-        worst = finite_max(worst, close('op point v(o) [%s]' % be, r.v('o'), Ho))
-        close('op point E1 [%s]' % be, r.v('e'), 2 * Ho)
-        close('op point TF readout [%s]' % be, r.v('t'), Ho / (1 + S * 1e-4))
-        view = res.piece_configuration(res.pieces[-1])
-        n = len(view.A)
-        u = sim.net.ui['Vin']
-        for out in ('v(o)', 'v(t)', 'L1.i', 'C1.i'):
-            coef, _ = res.output_coefficients(out)
-            row = coef @ view.Y
-            Hs = np.array([row[:n] @ np.linalg.solve(s * np.eye(n) - view.A, view.M[:n, n + u]) + row[n + u]
-                           for s in S])
-            worst = finite_max(worst, close('state space %s [%s]' % (out, be), r.value(out), Hs, 1e-11))
+    c = op_circuit()
+    sim = P.Simulator(c, 1e-3, {'g': 1})
+    res = sim.steady_state(nsamp=2)
+    keys.append(tuple(res.final_key))
+    r = P.ac_analysis(c, F, drive={'Vin': 1.0}, operating_point=res)
+    assert 'D1' in r.configuration.split('diodes on:')[1], r.configuration
+    Z = 1 / (S * 10e-6 + 1 / 20.0 + 1 / 51.0)
+    Zb = 10.0 + S * 1e-3 + Z
+    Ho = (1 / 0.1) / (1 / 0.1 + 1 / 100.0 + 1 / Zb) * Z / Zb
+    worst = finite_max(worst, close('op point v(o)', r.v('o'), Ho))
+    close('op point E1', r.v('e'), 2 * Ho)
+    close('op point TF readout', r.v('t'), Ho / (1 + S * 1e-4))
+    view = res.piece_configuration(res.pieces[-1])
+    n = len(view.A)
+    u = sim.net.ui['Vin']
+    for out in ('v(o)', 'v(t)', 'L1.i', 'C1.i'):
+        coef, _ = res.output_coefficients(out)
+        row = coef @ view.Y
+        Hs = np.array([row[:n] @ np.linalg.solve(s * np.eye(n) - view.A, view.M[:n, n + u]) + row[n + u]
+                       for s in S])
+        worst = finite_max(worst, close('state space %s' % out, r.value(out), Hs, 1e-11))
     assert len(set(keys)) == 1, keys
-    print('PASS operating point on %s: AC = state-space realisation, closed form: %.1e' % ('/'.join(BACKENDS), worst))
+    print('PASS operating point: AC = state-space realisation, closed form: %.1e' % worst)
 
 
 def test_operating_point_definition():
     """a switching orbit's Result is no operating point (refused by name); a CQ resting on a
     breakpoint at a DC operating point takes the mean of the two slopes, as with bias= at that voltage; a rate limiter
     tracking its own output (a loop of gain 1) is refused with the transient's reason"""
-    for be in BACKENDS:
-        c = P.Circuit()
-        c.V('Vin', 'in', '0', 10.0)
-        c.SW('S', 'in', 'x', 0.01, 1e6, gate='g')
-        c.D('D', '0', 'x', vf=0.5, ron=0.01, roff=1e6)
-        c.L('L', 'x', 'o', 1e-4)
-        c.C('C', 'o', '0', 1e-5)
-        c.R('R', 'o', '0', 5.0)
-        orbit = P.Simulator(c, 1e-5, P.pwm(1e-5, 0.4, hi='g', lo=None)).steady_state(nsamp=4)
-        refused('switching orbit', lambda: P.ac_analysis(c, [1e3], drive={'Vin': 1.0}, operating_point=orbit))
-        c = P.Circuit()
-        c.V('E', 'p', '0', 0.0)
-        c.R('R', 'p', 'x', 2.0)
-        c.CQ('Q', 'x', '0', [(-1.0, -2e-6), (0.0, 0.0), (1.0, 1e-6), (2.0, 1.5e-6)])
-        dc = P.Simulator(c, 1e-3).steady_state(nsamp=2)
-        want = 1 / (1 + S * 2.0 * 1.5e-6)
-        close('CQ on a breakpoint [%s]' % be, P.ac_analysis(c, F, drive={'E': 1.0}, operating_point=dc).v('x'), want)
-        close('CQ bias on a breakpoint', P.ac_analysis(c, F, drive={'E': 1.0}, bias={'Q': 0.0}).v('x'), want)
+    c = P.Circuit()
+    c.V('Vin', 'in', '0', 10.0)
+    c.SW('S', 'in', 'x', 0.01, 1e6, gate='g')
+    c.D('D', '0', 'x', vf=0.5, ron=0.01, roff=1e6)
+    c.L('L', 'x', 'o', 1e-4)
+    c.C('C', 'o', '0', 1e-5)
+    c.R('R', 'o', '0', 5.0)
+    orbit = P.Simulator(c, 1e-5, P.pwm(1e-5, 0.4, hi='g', lo=None)).steady_state(nsamp=4)
+    refused('switching orbit', lambda: P.ac_analysis(c, [1e3], drive={'Vin': 1.0}, operating_point=orbit))
+    c = P.Circuit()
+    c.V('E', 'p', '0', 0.0)
+    c.R('R', 'p', 'x', 2.0)
+    c.CQ('Q', 'x', '0', [(-1.0, -2e-6), (0.0, 0.0), (1.0, 1e-6), (2.0, 1.5e-6)])
+    dc = P.Simulator(c, 1e-3).steady_state(nsamp=2)
+    want = 1 / (1 + S * 2.0 * 1.5e-6)
+    close('CQ on a breakpoint', P.ac_analysis(c, F, drive={'E': 1.0}, operating_point=dc).v('x'), want)
+    close('CQ bias on a breakpoint', P.ac_analysis(c, F, drive={'E': 1.0}, bias={'Q': 0.0}).v('x'), want)
     c = P.Circuit()
     c.V('E', 'a', '0', 0.0)
     c.R('R', 'a', '0', 1.0)
     c.RateLimiter('RL', 'RL.y0 + 0*v(a)', 1e3, 1e3)
     refused('loop of gain 1', lambda: P.ac_analysis(c, [1.0], drive={'E': 1.0}))
-    print('PASS operating point definition on %s: orbit refused, CQ breakpoint mean, tracking loop named'
-          % '/'.join(BACKENDS))
+    print('PASS operating point definition: orbit refused, CQ breakpoint mean, tracking loop named')
 
 
 def test_options():
@@ -518,31 +514,29 @@ def test_runs_unaffected():
 
     T = 1e-5
     gates = P.pwm(T, 0.4, hi='g', lo=None)
-    for be in BACKENDS:
-        seq = []
-        for with_ac in (True, False):
-            c = buck()
-            sim = P.Simulator(c, T, gates)
-            got = [runs(sim)]
-            if with_ac:
-                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
-                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'D': 1})
-            got.append(runs(sim))
-            c.set('R', 3.0)                  # a structural change between AC calls
-            if with_ac:
-                P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
-            got.append(runs(sim))
-            if with_ac:
-                P.ac_analysis(c, F, drive={'Vin': 1.0})
-            got.append(runs(sim))
-            seq.append(got)
-        for k, ((va, ca), (vb, cb)) in enumerate(zip(*seq)):
-            # event counts (last entry) and work counts are discrete and exact; states and averages of two
-            # simulators within bars.TOOL_RESOLUTION of their scale (tests/support/bars.py)
-            assert all(a[-1] == b[-1] and bars.agree(a[:-1], b[:-1]) for a, b in zip(va, vb)), (be, k, va, vb)
-            assert ca == cb, (be, k, ca, cb)
-    print('PASS transient / steady state unaffected by AC calls on %s (results within the tool resolution, '
-          'work counts)' % '/'.join(BACKENDS))
+    seq = []
+    for with_ac in (True, False):
+        c = buck()
+        sim = P.Simulator(c, T, gates)
+        got = [runs(sim)]
+        if with_ac:
+            P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
+            P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'D': 1})
+        got.append(runs(sim))
+        c.set('R', 3.0)                  # a structural change between AC calls
+        if with_ac:
+            P.ac_analysis(c, F, drive={'Vin': 1.0}, states={'S': 1})
+        got.append(runs(sim))
+        if with_ac:
+            P.ac_analysis(c, F, drive={'Vin': 1.0})
+        got.append(runs(sim))
+        seq.append(got)
+    for k, ((va, ca), (vb, cb)) in enumerate(zip(*seq)):
+        # event counts (last entry) and work counts are discrete and exact; states and averages of two
+        # simulators within bars.TOOL_RESOLUTION of their scale (tests/support/bars.py)
+        assert all(a[-1] == b[-1] and bars.agree(a[:-1], b[:-1]) for a, b in zip(va, vb)), (k, va, vb)
+        assert ca == cb, (k, ca, cb)
+    print('PASS transient / steady state unaffected by AC calls (results within the tool resolution, work counts)')
 
 
 def test_both_forms():

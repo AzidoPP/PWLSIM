@@ -7,7 +7,7 @@
   builders, SIMPLIS bridge start) forward the caller's statement and have none of their own; a simulator they build from
   another one (further DC branches), a copy and a pickle keep the setting of the simulator they come from;
 - `sim.precision = ...` after construction keeps working: a value outside the settings is refused when it is used;
-- the C++ core refuses a configuration's propagator, and a zeroed run-option struct, until a precision is stated, and
+- the core refuses a configuration's propagator, and a zeroed run-option struct, until a precision is stated, and
   keeps the stated one when the cache options of an engine change."""
 import contextlib
 import copy
@@ -29,7 +29,6 @@ from pwlsim.errors import InputError  # noqa: E402
 from tests.repro import circuits, mp_reference  # noqa: E402
 from tests.support import core_kernels  # noqa: E402
 
-BACKENDS = ('cpp',)
 VARIABLE = 'PWLSIM_PRECISION'
 SETTINGS = ('required', 'fast', 'full')
 DECK = """V1 in 0 PULSE(0 5 0 0 0 1 2)
@@ -73,66 +72,62 @@ def refused(call, *needles):
 
 
 def test_unstated_is_refused():
-    for backend in BACKENDS:
-        with environment(None):
-            text = refused(lambda: P.Simulator(rc_circuit(), 1e-3),
-                           'precision', VARIABLE, 'precision=', "'required'", "'fast'", "'full'")
-            assert text.count('\n') >= 3                                  # one line for each of the three settings
-            assert P.InputError is InputError and issubclass(InputError, ValueError)
+    with environment(None):
+        text = refused(lambda: P.Simulator(rc_circuit(), 1e-3),
+                       'precision', VARIABLE, 'precision=', "'required'", "'fast'", "'full'")
+        assert text.count('\n') >= 3                                  # one line for each of the three settings
+        assert P.InputError is InputError and issubclass(InputError, ValueError)
     print('[PASS] no statement: InputError naming the settings, the argument and %s' % VARIABLE)
 
 
 def test_argument_and_environment():
-    for backend in BACKENDS:
-        for setting in SETTINGS:
-            with environment(None):
-                assert P.Simulator(rc_circuit(), 1e-3, precision=setting).precision == setting
-            with environment(setting):
-                assert P.Simulator(rc_circuit(), 1e-3).precision == setting
-        other = {'required': 'full', 'fast': 'required', 'full': 'fast'}
-        for setting in SETTINGS:
-            with environment(other[setting]):
-                sim = P.Simulator(rc_circuit(), 1e-3, precision=setting)
-                assert sim.precision == setting                              # the argument wins
-                assert sim.options.arithmetic_setting() == setting
+    for setting in SETTINGS:
+        with environment(None):
+            assert P.Simulator(rc_circuit(), 1e-3, precision=setting).precision == setting
+        with environment(setting):
+            assert P.Simulator(rc_circuit(), 1e-3).precision == setting
+    other = {'required': 'full', 'fast': 'required', 'full': 'fast'}
+    for setting in SETTINGS:
+        with environment(other[setting]):
+            sim = P.Simulator(rc_circuit(), 1e-3, precision=setting)
+            assert sim.precision == setting                              # the argument wins
+            assert sim.options.arithmetic_setting() == setting
     print('[PASS] the argument states the precision, so does %s; the argument wins over it' % VARIABLE)
 
 
 def test_invalid_values():
-    for backend in BACKENDS:
-        for bad in ('exact', 'Fast', '', 1, True, ['fast']):
-            with environment(None):
-                refused(lambda: P.Simulator(rc_circuit(), 1e-3, precision=bad), 'precision',
-                        "'required'", "'fast'", "'full'")
-        for bad in ('exact', 'FAST', ''):
-            with environment(bad):
-                refused(lambda: P.Simulator(rc_circuit(), 1e-3), VARIABLE, "'required'")
-            with environment(bad):                                           # a valid argument does not read it
-                assert P.Simulator(rc_circuit(), 1e-3, precision='fast').precision == 'fast'
+    for bad in ('exact', 'Fast', '', 1, True, ['fast']):
+        with environment(None):
+            refused(lambda: P.Simulator(rc_circuit(), 1e-3, precision=bad), 'precision',
+                    "'required'", "'fast'", "'full'")
+    for bad in ('exact', 'FAST', ''):
+        with environment(bad):
+            refused(lambda: P.Simulator(rc_circuit(), 1e-3), VARIABLE, "'required'")
+        with environment(bad):                                           # a valid argument does not read it
+            assert P.Simulator(rc_circuit(), 1e-3, precision='fast').precision == 'fast'
     print('[PASS] values outside the settings are refused, from the argument and from the variable')
 
 
 def test_attribute_after_construction():
     case = circuits.share2d(1e-9)
     elements, gates, period = case
-    for backend in BACKENDS:
-        with environment(None):
-            sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates,
-                              precision='required')
-            sim.precision = 'fast'
-            assert sim.options.arithmetic_setting() == 'fast'
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter('always')
-                result = sim.transient(period, nsamp=8)
-            assert any("precision='required'" in str(w.message) for w in caught), backend
-            assert result.info['stiffness'] > P._RTOL_G
-            sim.precision = 'bogus'
-            refused(lambda: sim.transient(period, nsamp=2), 'precision')
-            sim.precision = 'required'
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter('always')
-                sim.transient(period, nsamp=8)
-            assert not any('stiff configurations' in str(w.message) for w in caught), backend
+    with environment(None):
+        sim = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates,
+                          precision='required')
+        sim.precision = 'fast'
+        assert sim.options.arithmetic_setting() == 'fast'
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            result = sim.transient(period, nsamp=8)
+        assert any("precision='required'" in str(w.message) for w in caught)
+        assert result.info['stiffness'] > P._RTOL_G
+        sim.precision = 'bogus'
+        refused(lambda: sim.transient(period, nsamp=2), 'precision')
+        sim.precision = 'required'
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            sim.transient(period, nsamp=8)
+        assert not any('stiff configurations' in str(w.message) for w in caught)
     print('[PASS] sim.precision = ... after construction: applied, a value outside the settings refused when used')
 
 
@@ -232,7 +227,7 @@ def test_core_refuses_unstated():
         assert lib.pwl_engine_set_run_options(engine, ctypes.byref(stated)) == 0
         rc, message, _ = core_kernels.lookup_configuration(engine, key, sim.net)
         assert rc == 0, message
-    print('[PASS] C++ core: no propagator and no zeroed run options before a precision is stated')
+    print('[PASS] core: no propagator and no zeroed run options before a precision is stated')
 
 
 def test_core_keeps_the_stated_setting():
@@ -247,7 +242,7 @@ def test_core_keeps_the_stated_setting():
                 sim.transient(period, nsamp=8)
                 sim.steady_state()
             assert any("precision='required'" in str(w.message) for w in caught), n_osc
-    print("[PASS] C++ core: precision='fast' stays in force after the cache options change")
+    print("[PASS] core: precision='fast' stays in force after the cache options change")
 
 
 def main():

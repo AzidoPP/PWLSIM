@@ -82,7 +82,7 @@ def recompute():
         starts.setdefault((row['circuit'], row['start']), None)
     out = {}
     for circuit, start in starts:
-        sim = _hardening_tank('cpp', R=ORBITS[circuit][0])
+        sim = _hardening_tank(R=ORBITS[circuit][0])
         x0 = _start(start)
         for method in METHODS + ('engine transient %d T' % (400 if circuit == 'A' else 4000),):
             with warnings.catch_warnings():

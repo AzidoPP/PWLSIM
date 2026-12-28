@@ -1,4 +1,4 @@
-"""The coarse grid of an interval (integrate.choose_stride, C++ choose_stride): once the lightly damped fast mode that
+"""The coarse grid of an interval (cpp/src/integrate.cpp choose_stride): once the lightly damped fast mode that
 sets the base step has decayed below the guards' event tolerances, a run steps on 2^j base steps, a recorded run
 included (a configuration interval on both grids is one piece).
 
@@ -7,7 +7,7 @@ has a base step of 0.26 ns over a 10 us period.  The orbit's record and the peri
 end state and the same events; every piece of the record opens at an event; its uniform samples, read from the grid
 states of the record (on the coarse grid where a piece continues on it), agree with the composition of the base
 propagator from the piece's start (Result.state_at) at the same points, and the cumulative integral
-(Result.integral_wave) with the matrix exponential of the piece's configuration; the C++ core takes far fewer grid
+(Result.integral_wave) with the matrix exponential of the piece's configuration; the engine takes far fewer grid
 steps than the base grid for the map and for the record."""
 import math
 import numpy as np
@@ -17,7 +17,7 @@ from pwlsim._core import cpp_timers
 from tests.support.bars import assert_agree
 
 
-def converter(be):
+def converter():
     c = P.Circuit()
     c.V("vin", "in", 0, 24.)
     c.L("lp", "in", "a", 1e-9)
@@ -45,8 +45,8 @@ def base_steps(run):
     return out, steps
 
 
-def test_coarse_grid(be):
-    sim = converter(be)
+def test_coarse_grid():
+    sim = converter()
     res = sim.steady_state(nsamp=50)
     assert res.info["floquet"]["stability"] == "stable"
     epp = res.info["events_per_period"]
@@ -68,9 +68,9 @@ def state_integral(M, z, span):
     return la.expm(augmented * span)[:N, N:] @ z
 
 
-def test_coarse_record(be, nsamp=200):
+def test_coarse_record(nsamp=200):
     """nsamp 200: samples on both grids of a piece continued on the coarse grid; 50: none before the continuation"""
-    sim = converter(be)
+    sim = converter()
     res = sim.steady_state(nsamp=nsamp)
     # one piece per configuration interval: each opens at an event of the record
     opened = sorted(e["piece"] for e in res.events)
@@ -113,10 +113,9 @@ def test_coarse_record(be, nsamp=200):
 
 
 if __name__ == "__main__":
-    for backend in ("cpp",):
-        e = test_coarse_grid(backend)
-        print("PASS", backend, "coarse grid of a ringing switch node: %d events per period, record and map agree" % e)
-        for nsamp in (200, 50):
-            n, ws, wi = test_coarse_record(backend, nsamp)
-            print("PASS", backend, "record on the coarse grid, %d samples: %d pieces, samples against the base "
-                  "propagator %.1e, cumulative integrals %.1e" % (nsamp, n, ws, wi))
+    e = test_coarse_grid()
+    print("PASS", "coarse grid of a ringing switch node: %d events per period, record and map agree" % e)
+    for nsamp in (200, 50):
+        n, ws, wi = test_coarse_record(nsamp)
+        print("PASS", "record on the coarse grid, %d samples: %d pieces, samples against the base "
+              "propagator %.1e, cumulative integrals %.1e" % (nsamp, n, ws, wi))

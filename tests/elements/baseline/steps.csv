@@ -6,12 +6,12 @@ xval-device,0,
 xval-writer,0,
 xval-smallsignal,0,
 xval-general,0,
-route-corpus,0,"engine only, Python backend"
-route-analytic,0,"engine only, Python backend"
-route-periodic,0,"engine only, Python backend"
-route-device,0,"engine only, Python backend"
-route-writer,0,"engine only, Python backend"
-route-general,0,"engine only, Python backend"
+route-corpus,0,"engine only"
+route-analytic,0,"engine only"
+route-periodic,0,"engine only"
+route-device,0,"engine only"
+route-writer,0,"engine only"
+route-general,0,"engine only"
 threeway,0,exit 1 = a case not passed
 element-tests,0,engine-only closed forms
 acceptance-test,0,the verdict function on hand-made cases

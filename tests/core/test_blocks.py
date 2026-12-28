@@ -36,7 +36,6 @@ import mpmath as mp
 
 import pwlsim as P  # noqa: E402
 
-BACKENDS = ('cpp',)
 mp.mp.dps = 40
 
 
@@ -48,11 +47,11 @@ def _at(r, expr, t):
     return ys[k]
 
 
-def _check(be, what, got, ref, scale=None, rtol=1e-12):
+def _check(what, got, ref, scale=None, rtol=1e-12):
     got, ref = np.asarray(got, float), np.asarray(ref, float)
     sc = np.max(np.abs(ref)) if scale is None else scale
     err = float(np.max(np.abs(got - ref))) / sc
-    assert err <= rtol, (be, what, err, got, ref)
+    assert err <= rtol, (what, err, got, ref)
     return err
 
 
@@ -79,7 +78,7 @@ def _source(c, value=1.0):
     c.R('Ru', 'u', '0', 1e3)
 
 
-def lti_step(be):
+def lti_step():
     w, zeta = 2 * math.pi * 2e3, 0.2
     A = [[0.0, 1.0], [-w * w, -2 * zeta * w]]
     B = [[0.0], [w * w]]
@@ -93,12 +92,12 @@ def lti_step(be):
     ts = [1.25e-4, 3.75e-4, 7.5e-4, 8.75e-4]
     ref = _lti_reference(A, B, C, D, [0.1, -50.0], [2.0], ts)
     got = np.array([[_at(r, 'S.y0', t), _at(r, 'S.y1', t)] for t in ts])
-    e = _check(be, 'lti step', got, ref)
+    e = _check('lti step', got, ref)
     assert sim.state_kinds == ('B', 'B')
-    print('[PASS] %s: LTI 2nd-order step from x0 (2 outputs, D term): max rel err %.1e' % (be, e))
+    print('[PASS] LTI 2nd-order step from x0 (2 outputs, D term): max rel err %.1e' % e)
 
 
-def tf_sine(be):
+def tf_sine():
     """u = V0 cos(w0 t) from an undamped LC tank, y' = wc (u - y), y(0) = 0."""
     L, Cc, V0 = 1e-3, 1e-6, 3.0
     w0 = 1.0 / math.sqrt(L * Cc)
@@ -114,8 +113,8 @@ def tf_sine(be):
     ts = np.array([1.25e-4, 2.5e-4, 6.25e-4, 8.75e-4])
     ref = V0 * (a * np.cos(w0 * ts) + b * np.sin(w0 * ts) - a * np.exp(-wc * ts))
     got = np.array([_at(r, 'H.y0', t) for t in ts])
-    e = _check(be, 'tf sine', got, ref, scale=V0 * math.hypot(a, b))
-    print('[PASS] %s: TF low-pass of an exact sine (LC tank): max rel err %.1e' % (be, e))
+    e = _check('tf sine', got, ref, scale=V0 * math.hypot(a, b))
+    print('[PASS] TF low-pass of an exact sine (LC tank): max rel err %.1e' % e)
 
 
 def _poly(roots_hz, gain=1.0):
@@ -141,7 +140,7 @@ def _ccf(num, den):
     return A.tolist(), B.tolist(), C.tolist(), D.tolist()
 
 
-def tf_compensators(be):
+def tf_compensators():
     cases = {
         'type II': (_poly([1500.0], 258.0), np.convolve([1.0, 0.0], _poly([22000.0]))),
         'type III': (_poly([1500.0, 3000.0], 258.0), np.convolve([1.0, 0.0], _poly([22000.0, 48000.0]))),
@@ -156,8 +155,8 @@ def tf_compensators(be):
         ts = [2.5e-5, 5e-5, 2.5e-4, 9.75e-4]
         ref = _lti_reference(A, B, C, D, [0.0] * len(A), [0.1], ts)[:, 0]
         got = np.array([_at(r, 'H.y0', t) for t in ts])
-        e = _check(be, name, got, ref)
-        print('[PASS] %s: TF %s compensator step response: max rel err %.1e' % (be, name, e))
+        e = _check(name, got, ref)
+        print('[PASS] TF %s compensator step response: max rel err %.1e' % (name, e))
     # free response from x0 in the unscaled controllable canonical form (type III)
     num, den = cases['type III']
     x0 = [1e-3, -2.0, 5e3]
@@ -170,11 +169,11 @@ def tf_compensators(be):
     ts = [0.0, 2.5e-5, 1e-4, 1.75e-4]
     ref = _lti_reference(A, B, C, D, x0, [0.0], ts)[:, 0]
     got = np.array([_at(r, 'H.y0', t) for t in ts])
-    e = _check(be, 'tf x0', got, ref)
-    print('[PASS] %s: TF free response from x0 (unscaled canonical form): max rel err %.1e' % (be, e))
+    e = _check('tf x0', got, ref)
+    print('[PASS] TF free response from x0 (unscaled canonical form): max rel err %.1e' % e)
 
 
-def algebraic_loops(be):
+def algebraic_loops():
     # K1 = 3 (v(u) - K2), K2 = 0.5 K1  ->  K1 = 3 v / 2.5
     c = P.Circuit('aloop')
     _source(c, 2.0)
@@ -182,7 +181,7 @@ def algebraic_loops(be):
     c.LTI('K2', ['K1.y0'], [], [], [], [[0.5]])
     sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=2)
-    _check(be, 'static loop', [r.value('K1.y0', 'end'), r.value('K2.y0', 'end')], [2.4, 1.2])
+    _check('static loop', [r.value('K1.y0', 'end'), r.value('K2.y0', 'end')], [2.4, 1.2])
     # unity feedback around an integrator through a summing block: y = v (1 - exp(-k t))
     k = 5e3
     c = P.Circuit('iloop')
@@ -192,7 +191,7 @@ def algebraic_loops(be):
     sim = P.Simulator(c, 1e-3, {})
     r = sim.transient(1e-3, nsamp=8)
     ts = np.array([1.25e-4, 5e-4, 8.75e-4])
-    _check(be, 'integrator loop', [_at(r, 'I.y0', t) for t in ts], 2.0 * (1 - np.exp(-k * ts)))
+    _check('integrator loop', [_at(r, 'I.y0', t) for t in ts], 2.0 * (1 - np.exp(-k * ts)))
     # singular loop: K1 = v + K2, K2 = K1
     c = P.Circuit('sloop')
     _source(c, 2.0)
@@ -202,13 +201,13 @@ def algebraic_loops(be):
     try:
         sim.transient(1e-3)
     except P.SingularConfigError as e:
-        assert 'algebraic loop of block outputs' in str(e), (be, str(e))
+        assert 'algebraic loop of block outputs' in str(e), str(e)
     else:
         raise AssertionError('singular algebraic loop accepted')
-    print('[PASS] %s: algebraic loops (static gains, integrator feedback) exact; singular loop refused' % be)
+    print('[PASS] algebraic loops (static gains, integrator feedback) exact; singular loop refused')
 
 
-def capacitor_on_block(be):
+def capacitor_on_block():
     """E1 = I.y0 = k t directly across C1 (no resistance): the loop constraint v_C = x_I contains a block state;
     the reduced row carries -Cx Ddir z, so i_C = C k exactly (a right-hand side 0 would give i_C = 0)."""
     k, Cv = 1e3, 1e-6
@@ -221,12 +220,12 @@ def capacitor_on_block(be):
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter('always')
         r = sim.transient(1e-3, nsamp=4)
-    assert any("capacitor-loop ['C1.v', 'I.x0']" in str(x.message) for x in w), (be, [str(x.message) for x in w])
-    assert r.x0[0] == 0.0 and r.x0[1] == 0.0, (be, r.x0)       # C1 jumped to x_I = 0; x_I unchanged
+    assert any("capacitor-loop ['C1.v', 'I.x0']" in str(x.message) for x in w), [str(x.message) for x in w]
+    assert r.x0[0] == 0.0 and r.x0[1] == 0.0, r.x0       # C1 jumped to x_I = 0; x_I unchanged
     ts = np.array([2.5e-4, 5e-4, 7.5e-4])
-    _check(be, 'v_C', [_at(r, 'C1.v', t) for t in ts], k * ts)
-    _check(be, 'i_C', [_at(r, 'C1.i', t) for t in ts], [Cv * k] * 3)
-    _check(be, 'x_I', [_at(r, 'I.x0', t) for t in ts], k * ts)
+    _check('v_C', [_at(r, 'C1.v', t) for t in ts], k * ts)
+    _check('i_C', [_at(r, 'C1.i', t) for t in ts], [Cv * k] * 3)
+    _check('x_I', [_at(r, 'I.x0', t) for t in ts], k * ts)
     # a block-controlled source in parallel with a voltage source: refused
     c = P.Circuit('par')
     _source(c, 1.0)
@@ -240,8 +239,8 @@ def capacitor_on_block(be):
         pass
     else:
         raise AssertionError('E controlled by a block in parallel with a V source accepted')
-    print('[PASS] %s: capacitor across a block-controlled source: i_C = C dy/dt exact (D1 c), jump moves only '
-          'the capacitor; source || block-controlled source refused' % be)
+    print('[PASS] capacitor across a block-controlled source: i_C = C dy/dt exact (D1 c), jump moves only '
+          'the capacitor; source || block-controlled source refused')
 
 
 def reduced_configurations_without_blocks():
@@ -273,7 +272,7 @@ def reduced_configurations_without_blocks():
     print('[PASS] C loop and L cut-set beside a stored-charge diode: %d pieces on their constraints' % len(r.pieces))
 
 
-def trigger_on_block(be):
+def trigger_on_block():
     k = 2e3
     c = P.Circuit('trig')
     _source(c, 1.0)
@@ -285,11 +284,11 @@ def trigger_on_block(be):
     sim.add_trigger('on', 'I.y0', 'g', 1, direction=1, const=-0.7)
     r = sim.transient(1e-3, nsamp=4)
     t_ev = [ev['t'] for ev in r.events]
-    assert len(t_ev) == 1 and abs(t_ev[0] - 0.7 / k) <= 1e-12 * (0.7 / k), (be, t_ev)
-    print('[PASS] %s: trigger on a block output at t = 0.7 / k (err %.1e s)' % (be, abs(t_ev[0] - 0.7 / k)))
+    assert len(t_ev) == 1 and abs(t_ev[0] - 0.7 / k) <= 1e-12 * (0.7 / k), t_ev
+    print('[PASS] trigger on a block output at t = 0.7 / k (err %.1e s)' % (abs(t_ev[0] - 0.7 / k)))
 
 
-def periodic_with_block(be):
+def periodic_with_block():
     """square wave 0 / U (duty D) into y' = wc (u - y): closed-form periodic orbit; the block state is a Newton
     unknown of the shooting"""
     U, D_, T, wc = 10.0, 0.3, 1e-4, 2 * math.pi * 2e3
@@ -304,12 +303,12 @@ def periodic_with_block(be):
     e1, e2 = math.exp(-wc * (1 - D_) * T), math.exp(-wc * T)
     ymin = U * (e1 - e2) / (1 - e2)                          # at t = 0 (start of the on-interval)
     ymax = U + (ymin - U) * math.exp(-wc * D_ * T)
-    _check(be, 'pss orbit', [_at(op, 'H.y0', 0.0), _at(op, 'H.y0', D_ * T)], [ymin, ymax], rtol=1e-10)
-    _check(be, 'pss avg', [op.avg('H.y0')], [U * D_], rtol=1e-10)
-    print('[PASS] %s: periodic steady state with a block state (closed-form orbit, avg = U D)' % be)
+    _check('pss orbit', [_at(op, 'H.y0', 0.0), _at(op, 'H.y0', D_ * T)], [ymin, ymax], rtol=1e-10)
+    _check('pss avg', [op.avg('H.y0')], [U * D_], rtol=1e-10)
+    print('[PASS] periodic steady state with a block state (closed-form orbit, avg = U D)')
 
 
-def refusals(be):
+def refusals():
     c = P.Circuit('sym')
     _source(c, 1.0)
     c.Integrator('I', 'v(u)')
@@ -324,11 +323,11 @@ def refusals(be):
     f = np.array([1e2, 1e3, 1e4])
     h = P.ac_analysis(c, f, drive={'Vu': 1.0}).value('I.y0')
     err = np.max(np.abs(h * 2j * np.pi * f - 1.0))
-    assert err <= 1e-14, (be, 'ac of a block', err)
-    print('[PASS] %s: symmetry refuses blocks; pwlsim.ac gives their transfer function' % be)
+    assert err <= 1e-14, ('ac of a block', err)
+    print('[PASS] symmetry refuses blocks; pwlsim.ac gives their transfer function')
 
 
-def _buck(variant, be):
+def _buck(variant):
     from pwlx.control.examples import BuckValues, buck_error_flux  # noqa: F401
     from pwlx.control.compensator import compensate
     from pwlx.control.modulation import voltage_pwm
@@ -356,24 +355,24 @@ def _buck(variant, be):
     return drive.simulator(c, q.period, steps=48, tol_event=q.period * 1e-13)
 
 
-def buck_lti_vs_physical(be):
+def buck_lti_vs_physical():
     out = {}
     for variant in ('physical', 'lti'):
-        sim = _buck(variant, be)
+        sim = _buck(variant)
         op = sim.steady_state(tol=1e-11)
         _, J, _ = sim.period_map(op.x0, key0=op.key0, jac=True)
         mu = np.linalg.eigvals(J)
         mu = mu[np.argsort(-np.abs(mu))]
         out[variant] = (op.avg('output.v'), op.value('output.v', 'start'), mu[:3])
     (a1, v1, m1), (a2, v2, m2) = out['physical'], out['lti']
-    _check(be, 'buck avg', [a2], [a1], rtol=1e-9)
-    _check(be, 'buck v(0)', [v2], [v1], rtol=1e-9)
-    assert np.max(np.abs(m1 - m2)) <= 1e-8, (be, m1, m2)
+    _check('buck avg', [a2], [a1], rtol=1e-9)
+    _check('buck v(0)', [v2], [v1], rtol=1e-9)
+    assert np.max(np.abs(m1 - m2)) <= 1e-8, (m1, m2)
     T = 10e-6
     f = abs(np.angle(m2[1])) / (2 * math.pi * T)
-    print('[PASS] %s: type-III buck, TF block vs physical compensator: avg %.9f V, v(0) %.9f V, multipliers '
+    print('[PASS] type-III buck, TF block vs physical compensator: avg %.9f V, v(0) %.9f V, multipliers '
           '%.8f, |%.6f| at %.3f kHz (both realisations equal to 1e-8)'
-          % (be, a2, v2, abs(m2[0]), abs(m2[1]), f / 1e3))
+          % (a2, v2, abs(m2[0]), abs(m2[1]), f / 1e3))
 
 
 def circuit_lists():
@@ -398,16 +397,15 @@ def circuit_lists():
 
 def main():
     circuit_lists()
-    for be in BACKENDS:
-        lti_step(be)
-        tf_sine(be)
-        tf_compensators(be)
-        algebraic_loops(be)
-        capacitor_on_block(be)
-        trigger_on_block(be)
-        periodic_with_block(be)
-        refusals(be)
-        buck_lti_vs_physical(be)
+    lti_step()
+    tf_sine()
+    tf_compensators()
+    algebraic_loops()
+    capacitor_on_block()
+    trigger_on_block()
+    periodic_with_block()
+    refusals()
+    buck_lti_vs_physical()
     reduced_configurations_without_blocks()
     print('ALL BLOCK TESTS PASSED.')
 

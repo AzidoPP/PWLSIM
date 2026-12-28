@@ -1,5 +1,5 @@
 """Segment devices of the registry (pwlr, pwlmap, limiter, ratelimiter, clampint, lq, nmos_sat / pmos_sat, njfet /
-pjfet): closed forms on both backends, the core API and the netlist X card giving the same numbers."""
+pjfet): closed forms, the core API and the netlist X card giving the same numbers."""
 from tests.support.numeric import finite_max
 import warnings
 
@@ -10,10 +10,9 @@ import pwlsim as P
 import pwlx.netlist as N
 from pwlx.devices.library import add_device
 
-BACKENDS = ("cpp",)
 
 
-def _sweep(be, kind, params, vgs, sign=1.):
+def _sweep(kind, params, vgs, sign=1.):
     """drain swept -5 .. 5 V behind 1 mOhm at a fixed gate voltage: (v(d, s), channel current)"""
     c = P.Circuit()
     c.V("Vg", "g", "0", vgs)
@@ -28,15 +27,14 @@ def test_mosfet_saturation_region():
     """nmos_sat ron 0.1, vth 2, gm 1 at v_gs 5 V: i = clip(10 v_ds, -3, 3); pmos_sat mirrored (v_gs -5 V); a gate below
     threshold blocks both directions; imax caps the saturation current"""
     worst = 0.
-    for be in BACKENDS:
-        v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1.), 5.)
-        worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
-        v, i = _sweep(be, "pmos_sat", dict(ron=.1, vth=2., gm=1.), -5.)
-        worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
-        v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1.), 1.)
-        worst = finite_max(worst, error(i, 0. * v, 3.))
-        v, i = _sweep(be, "nmos_sat", dict(ron=.1, vth=2., gm=1., imax=1.5), 5.)
-        worst = finite_max(worst, error(i, np.clip(v / .1, -1.5, 1.5), 3.))
+    v, i = _sweep("nmos_sat", dict(ron=.1, vth=2., gm=1.), 5.)
+    worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
+    v, i = _sweep("pmos_sat", dict(ron=.1, vth=2., gm=1.), -5.)
+    worst = finite_max(worst, error(i, np.clip(v / .1, -3., 3.), 3.))
+    v, i = _sweep("nmos_sat", dict(ron=.1, vth=2., gm=1.), 1.)
+    worst = finite_max(worst, error(i, 0. * v, 3.))
+    v, i = _sweep("nmos_sat", dict(ron=.1, vth=2., gm=1., imax=1.5), 5.)
+    worst = finite_max(worst, error(i, np.clip(v / .1, -1.5, 1.5), 3.))
     return worst, 1e-13
 
 
@@ -44,10 +42,9 @@ def test_jfet_pinch_off():
     """njfet ron 1, vp -2, idss 1: isat = 0.5 (v_gs + 2) up to 1 A at v_gs = 0; at v_gs -1 V i = clip(v_ds, -0.5,
     0.5); below pinch-off no current; at v_gs 0 the full idss"""
     worst = 0.
-    for be in BACKENDS:
-        for vgs, isat in ((-1., .5), (-3., 0.), (0., 1.), (.5, 1.)):
-            v, i = _sweep(be, "njfet", dict(ron=1., vp=-2., idss=1.), vgs)
-            worst = finite_max(worst, error(i, np.clip(v, -isat, isat), 1.))
+    for vgs, isat in ((-1., .5), (-3., 0.), (0., 1.), (.5, 1.)):
+        v, i = _sweep("njfet", dict(ron=1., vp=-2., idss=1.), vgs)
+        worst = finite_max(worst, error(i, np.clip(v, -isat, isat), 1.))
     return worst, 1e-13
 
 

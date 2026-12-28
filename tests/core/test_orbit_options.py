@@ -41,13 +41,13 @@ def check_orbit(sim, r, expressions, what, bar=1e-7, start=None):
         near(r.avg(expr), period.avg(expr), bar, '%s avg(%s)' % (what, expr))
 
 
-def multiplier(be):
+def multiplier():
     ckt, gates, T, _ = greinacher(stages=2)
     return P.Simulator(ckt, T, gates, steps=64)
 
 
 def test_period_map_and_unrecorded():
-    sim = multiplier('cpp')
+    sim = multiplier()
     x0 = np.asarray(sim.transient(3 * sim.T, nsamp=2).x1, float)
     x, J, _ = sim.period_map(x0, jac=True)
     near(x, sim.transient(sim.T, x0=x0, nsamp=2).x1, 1e-9, 'period map')
@@ -67,7 +67,7 @@ def test_period_map_and_unrecorded():
     print('[PASS] period map, its Jacobian and the orbit with and without a record')
 
 
-def stepped_diode(be):
+def stepped_diode():
     """a stepping source across an ideal diode and a capacitor with its load: each step charges the capacitor at once"""
     ckt = P.Circuit('StepIntoDiode')
     ckt.V('V', 'a', '0', P.Steps([0.3e-3, 0.6e-3], [2.0, 5.0], initial=1.0))
@@ -82,28 +82,27 @@ def stepped_diode(be):
 def test_raw_run_dict():
     # C (v+ - v-)^2 / 2 at each step: from 1.5 V decayed over 0.3 ms to 2 V, from 2 V to 5 V
     energies = [(0.3e-3, 0.5e-6 * (2.0 - 1.5 * math.exp(-0.3)) ** 2), (0.6e-3, 0.5e-6 * 3.0 ** 2)]
-    for be in ('cpp',):
-        sim = stepped_diode(be)
-        x0 = np.zeros(sim.net.n)
-        x0[0] = 1.5
-        run, want = sim.period_map(x0)[2], sim.replay(x0, 0.0, sim.timing.period, jac=True)
-        assert set(run) == set(want), (be, set(run) ^ set(want))
-        assert {'gv_next', 'gv_end'} <= set(run), set(run)
-        for name in sorted(run):
-            if isinstance(want[name], (float, np.ndarray)) or name == 'source_jumps':
-                bars.assert_agree(run[name], want[name], '%s %s' % (be, name))
-            else:
-                assert run[name] == want[name], (be, name, run[name], want[name])
-        near(np.array(run['source_jumps'])[:, 0] / 1e-3, [0.3, 0.6], 1e-12, be + ' times of the source steps')
-        near(np.array(run['source_jumps'])[:, 1] / 1e-6, np.array(energies)[:, 1] / 1e-6, 1e-12, be + ' energies')
-        # an action that never falls due stays pending with its time as given
-        for due in (math.inf, math.nan):
-            (time, gate, value, _), = sim.replay(x0, 0.0, sim.timing.period, pending0=[(due, 0, 1)])['pending']
-            np.testing.assert_equal((time, gate, value), (due, 0, 1), be)
+    sim = stepped_diode()
+    x0 = np.zeros(sim.net.n)
+    x0[0] = 1.5
+    run, want = sim.period_map(x0)[2], sim.replay(x0, 0.0, sim.timing.period, jac=True)
+    assert set(run) == set(want), (set(run) ^ set(want))
+    assert {'gv_next', 'gv_end'} <= set(run), set(run)
+    for name in sorted(run):
+        if isinstance(want[name], (float, np.ndarray)) or name == 'source_jumps':
+            bars.assert_agree(run[name], want[name], '%s' % name)
+        else:
+            assert run[name] == want[name], (name, run[name], want[name])
+    near(np.array(run['source_jumps'])[:, 0] / 1e-3, [0.3, 0.6], 1e-12, 'times of the source steps')
+    near(np.array(run['source_jumps'])[:, 1] / 1e-6, np.array(energies)[:, 1] / 1e-6, 1e-12, 'energies')
+    # an action that never falls due stays pending with its time as given
+    for due in (math.inf, math.nan):
+        (time, gate, value, _), = sim.replay(x0, 0.0, sim.timing.period, pending0=[(due, 0, 1)])['pending']
+        np.testing.assert_equal((time, gate, value), (due, 0, 1))
     print('[PASS] raw run dict of the period map: the fields of replay(), source-step energies, times not finite')
 
 
-def bridge(be, vf5=None, check=True):
+def bridge(vf5=None, check=True):
     """full-bridge LCC with its half-wave symmetry declared; vf5 gives one rectifier diode another forward voltage"""
     ckt, gates, T, _ = lcc_fb()
     if vf5 is not None:
@@ -111,13 +110,13 @@ def bridge(be, vf5=None, check=True):
     sim = P.Simulator(ckt, T, gates, steps=80)
     declared = sim.set_symmetry(check=check, **SYMMETRY)
     if check:
-        assert declared['check_error'] <= 1e-8, (be, declared['check_error'])
+        assert declared['check_error'] <= 1e-8, (declared['check_error'])
     return sim
 
 
 def test_symmetry():
     options = dict(tol=1e-10, nsamp=200)
-    sim = bridge('cpp')
+    sim = bridge()
     full, half = (sim.steady_state(symmetry=symmetry, **options) for symmetry in (False, True))
     assert half.info['symmetry'] is True and half.info['symmetry_error'] < 1e-7, half.info['symmetry_error']
     same_states(half.x0, full.x0, internals.scales(sim), 1e-7, 'x0')
@@ -127,7 +126,7 @@ def test_symmetry():
 
 
 def test_broken_symmetry():
-    sim = bridge('cpp', vf5=25.0, check=False)
+    sim = bridge(vf5=25.0, check=False)
     try:
         sim.steady_state(symmetry=True, tol=1e-10, nsamp=200)
     except P.SymmetryError:
@@ -150,7 +149,7 @@ def test_coupled_charge():
 VIN, VO, INDUCTANCE, VF, PERIOD, PEAK, DELAY = 48.0, 30.0, 10e-6, 0.5, 5e-6, 6.0, 50e-9
 
 
-def peak_current_buck(be):
+def peak_current_buck():
     rise, fall = (VIN - VO) / INDUCTANCE, (VO + VF) / INDUCTANCE
     start = (PEAK + rise * DELAY - fall * PERIOD + fall * PEAK / rise + fall * DELAY) / (1.0 + fall / rise)
     on = PERIOD - (PEAK - start) / rise - 0.5 * DELAY
@@ -168,7 +167,7 @@ def peak_current_buck(be):
 def test_origin_auto():
     """the turn-off falls due half the delay after t = T; from the valley at the turn-on the current rises to the peak and on for
     the delay: the closed form of the current at the turn-on is the orbit's minimum"""
-    sim = peak_current_buck('cpp')
+    sim = peak_current_buck()
     r = sim.steady_state(orbit='any', nsamp=120, origin='auto')
     assert r.info['origin'] != 0.0
     assert len(r.info['pending']) == 1 and tuple(r.info['pending'][0][1:]) == ('g', 0), r.info['pending']
@@ -185,7 +184,7 @@ def test_origin_auto():
 
 
 def test_autonomous():
-    sim = hysteretic_buck('cpp', ron=20e-3, i0=2.0, v0=11.9)
+    sim = hysteretic_buck(ron=20e-3, i0=2.0, v0=11.9)
     r = sim.steady_state_autonomous('uv', nsamp=200)
     _, period, _ = sim.steady_state_autonomous('uv', record=False)
     assert abs(period - r.T) <= 1e-8 * r.T, (period, r.T)

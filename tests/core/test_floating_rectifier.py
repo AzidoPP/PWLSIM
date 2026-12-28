@@ -1,4 +1,4 @@
-"""Rectifiers that reach ground only through a large resistance, both backends.
+"""Rectifiers that reach ground only through a large resistance.
 
 What a diode leaves in a floating winding at its turn-off (1e-10 of the load current, or the leakage current of the
 configuration before) is a voltage of the size of the circuit across 1e10 ohm, for L / R = 1e-18 s.
@@ -26,7 +26,6 @@ import pwlsim as P
 from tests.support.bars import TOOL_RESOLUTION, assert_agree
 from tests.support.paths import REPO
 
-BACKENDS = ('cpp',)
 V, F, PHASE, L, R, VF, RON, E = 8.287, 108.2e3, 131.9, 4.41e-9, 33e-3, 0.7, 20e-3, 2.486
 BALANCE = 1e-9
 
@@ -54,7 +53,7 @@ def bridge_current(times):
     return start, np.array([forced(t) - forced(start) * math.exp(-(t - start) * r / L) for t in times])
 
 
-def run(circuit, period, gates, backend, periods, nsamp):
+def run(circuit, period, gates, periods, nsamp):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         return P.Simulator(circuit, period, gates, precision='required').transient(periods * period, nsamp=nsamp)
@@ -64,15 +63,14 @@ def test_bridge():
     start, _ = bridge_current([])
     conducting = 0.6 * (0.5 - math.asin((E + 2 * VF) / V) / math.pi) / F
     for rg in (1e10, 3e9, 1e9, 1e8, 1e7, 1e6):
-        for backend in BACKENDS:
-            r = run(bridge(rg), 1e-5, {}, backend, 2, 1000)
-            t, y = r.samples('R.i')
-            part = (t > start) & (t < start + conducting)
-            worst = assert_agree(y[part], bridge_current(t[part])[1], (rg, backend))
-            balance = abs(r.balance()['rel'])
-            assert balance < BALANCE, (rg, backend, balance)
-            print('[PASS] one bridge, %.0e ohm to ground, %-6s: %.1e of the peak from the closed form, balance %.1e'
-                  % (rg, backend, worst, balance))
+        r = run(bridge(rg), 1e-5, {}, 2, 1000)
+        t, y = r.samples('R.i')
+        part = (t > start) & (t < start + conducting)
+        worst = assert_agree(y[part], bridge_current(t[part])[1], (rg))
+        balance = abs(r.balance()['rel'])
+        assert balance < BALANCE, (rg, balance)
+        print('[PASS] one bridge, %.0e ohm to ground: %.1e of the peak from the closed form, balance %.1e'
+              % (rg, worst, balance))
 
 
 def circuits():
@@ -96,19 +94,18 @@ def windings(data, rg):
 def test_windings():
     for data in circuits():
         reference, scales = np.array(data['values']), np.array(data['scales'])
-        for backend in BACKENDS:
-            for rg in (1e10, 3e9, 1e9, 1e8, 1e7):
-                circuit, gates = windings(data, rg)
-                r = run(circuit, data['period'], gates, backend, 3, 37)
-                y = np.array([r.samples(name)[1][data['index']] for name in data['columns']]).T
-                # the resistance to ground takes a current of its own, which the reference does not have
-                leakage = 10.0 * data['voltage'] / rg / scales[0]
-                worst = float(np.max(np.abs(y - reference) / scales))
-                balance = abs(r.balance()['rel'])
-                assert worst <= TOOL_RESOLUTION + leakage, (data['name'], rg, backend, worst, leakage)
-                assert balance < BALANCE, (data['name'], rg, backend, balance)
-                print('[PASS] %s, %.0e ohm to ground, %-6s: %.1e of the scale from the winding equations, balance %.1e'
-                      % (data['name'], rg, backend, worst, balance))
+        for rg in (1e10, 3e9, 1e9, 1e8, 1e7):
+            circuit, gates = windings(data, rg)
+            r = run(circuit, data['period'], gates, 3, 37)
+            y = np.array([r.samples(name)[1][data['index']] for name in data['columns']]).T
+            # the resistance to ground takes a current of its own, which the reference does not have
+            leakage = 10.0 * data['voltage'] / rg / scales[0]
+            worst = float(np.max(np.abs(y - reference) / scales))
+            balance = abs(r.balance()['rel'])
+            assert worst <= TOOL_RESOLUTION + leakage, (data['name'], rg, worst, leakage)
+            assert balance < BALANCE, (data['name'], rg, balance)
+            print('[PASS] %s, %.0e ohm to ground: %.1e of the scale from the winding equations, balance %.1e'
+                  % (data['name'], rg, worst, balance))
 
 
 def test_passed_transient():
@@ -145,29 +142,27 @@ def test_sensitivity():
     data = circuits()[2]
     circuit, gates = windings(data, 1e10)
     period = data['period']
-    for backend in BACKENDS:
-        sim = P.Simulator(circuit, period, gates, precision='required')
-        x = sim.transient(2 * period, nsamp=2).end_state.x
-        o = sim.replay(x, 0.0, period, jac=True)
-        assert not o['jac_bad']
-        for q in (q for q, name in enumerate(sim.state_names) if name.endswith('.v')):
-            step = np.zeros(len(x))
-            step[q] = 1e-4 * data['voltage']
-            ahead, back = (sim.replay(x + sign * step, 0.0, period)['x'] for sign in (1.0, -1.0))
-            worst = assert_agree(o['Jz'][:len(x), q], (ahead - back) / (2 * step[q]), (backend, q), scale=1.0)
-            print('[PASS] %-6s: sensitivity to %s over a period with instants behind their transients, %.1e from differences'
-                  % (backend, sim.state_names[q], worst))
+    sim = P.Simulator(circuit, period, gates, precision='required')
+    x = sim.transient(2 * period, nsamp=2).end_state.x
+    o = sim.replay(x, 0.0, period, jac=True)
+    assert not o['jac_bad']
+    for q in (q for q, name in enumerate(sim.state_names) if name.endswith('.v')):
+        step = np.zeros(len(x))
+        step[q] = 1e-4 * data['voltage']
+        ahead, back = (sim.replay(x + sign * step, 0.0, period)['x'] for sign in (1.0, -1.0))
+        worst = assert_agree(o['Jz'][:len(x), q], (ahead - back) / (2 * step[q]), (q), scale=1.0)
+        print('[PASS] sensitivity to %s over a period with instants behind their transients, %.1e from differences'
+              % (sim.state_names[q], worst))
 
 
 def test_orbit():
-    for backend in BACKENDS:
-        sim = P.Simulator(bridge(1e10), 1.0 / F, {}, precision='required')
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            orbit, later = sim.steady_state(nsamp=200), sim.transient(3.0 / F, nsamp=200)
-        worst = assert_agree(orbit.samples('R.i')[1][:200], later.samples('R.i')[1][400:600], backend)
-        assert abs(orbit.balance()['rel']) < BALANCE
-        print('[PASS] %-6s: periodic orbit of the bridge at 1e10 ohm, %.1e from the third period of a run' % (backend, worst))
+    sim = P.Simulator(bridge(1e10), 1.0 / F, {}, precision='required')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        orbit, later = sim.steady_state(nsamp=200), sim.transient(3.0 / F, nsamp=200)
+    worst = assert_agree(orbit.samples('R.i')[1][:200], later.samples('R.i')[1][400:600])
+    assert abs(orbit.balance()['rel']) < BALANCE
+    print('[PASS] periodic orbit of the bridge at 1e10 ohm, %.1e from the third period of a run' % worst)
 
 
 if __name__ == '__main__':

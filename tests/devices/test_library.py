@@ -19,7 +19,6 @@ from pwlx.netlist.expression import evaluate
 from pwlx.netlist.syntax import Element
 from pwlx.devices.library import DEVICES, REQUIRED, add_device, describe, diode_count, subcircuit_text
 
-BACKENDS = ("cpp",)
 TOL = 1e-10
 E1 = math.exp(-1.)
 
@@ -48,18 +47,17 @@ def _netlist_route(text, stop):
 
 
 def values(text, probes, stop):
-    """{(route, backend): [value of each probe at stop]}"""
+    """{route: [value of each probe at stop]}"""
     out = {}
     for route, make in (("python", _python_route), ("netlist", _netlist_route)):
-        for be in BACKENDS:
-            sim = make(text, stop)
-            result = sim.transient(stop, nsamp=2)
-            out[route, be] = [result.value(p, "end") for p in probes]
+        sim = make(text, stop)
+        result = sim.transient(stop, nsamp=2)
+        out[route] = [result.value(p, "end") for p in probes]
     return out
 
 
 def case(text, expected, stop=1e-3, scale=None):
-    """Worst |value - closed form| / scale over the four runs (scale: the largest |closed form|)."""
+    """Worst |value - closed form| / scale over the two routes (scale: the largest |closed form|)."""
     probes = list(expected)
     ref = np.array([expected[p] for p in probes], float)
     scale = scale or float(np.max(np.abs(ref)))
@@ -145,16 +143,15 @@ def test_mosfet_coss_card():
     deck = f"V1 in 0 100\nR1 in d 100\nXm d 0 g mosfet ron=.01 {_COSS}\n.pwl_gates g (0 1u)\n.period 2u"
     dev = case(deck, {"v(d)": V - 50. * math.exp(-(30e-9 - t1 - t2) / (R * C3))}, stop=1.03e-6)
     curve = ChargeCurve([0., 10., 50., 100.], [0., 10e-9, 14e-9, 16.5e-9])
-    for be in BACKENDS:
-        samples = []
-        for params in (dict(coss_curve=curve), _COSS_POINTS):
-            c = P.Circuit()
-            c.V("V1", "in", "0", 100.)
-            c.R("R1", "in", "d", 100.)
-            add_device(c, "mosfet", "M", "d", "0", "g", ron=.01, **params)
-            r = P.Simulator(c, 2e-6, {"g": ((0., 1e-6),)}).transient(1.03e-6, nsamp=64)
-            samples.append(r.samples("v(d)")[1])
-        dev = finite_max(dev, float(np.max(np.abs(samples[0] - samples[1]))) / V)
+    samples = []
+    for params in (dict(coss_curve=curve), _COSS_POINTS):
+        c = P.Circuit()
+        c.V("V1", "in", "0", 100.)
+        c.R("R1", "in", "d", 100.)
+        add_device(c, "mosfet", "M", "d", "0", "g", ron=.01, **params)
+        r = P.Simulator(c, 2e-6, {"g": ((0., 1e-6),)}).transient(1.03e-6, nsamp=64)
+        samples.append(r.samples("v(d)")[1])
+    dev = finite_max(dev, float(np.max(np.abs(samples[0] - samples[1]))) / V)
     for bad, word in ((dict(coss=1e-9, coss_v1=0., coss_q1=0., coss_v2=1., coss_q2=1e-9), "one of"),
                       (dict(coss_v1=0., coss_q1=0., coss_v2=1.), "pairs"),
                       (dict(coss_v1=1., coss_q1=1e-9, coss_v2=2., coss_q2=2e-9), "(0, 0)")):
@@ -323,7 +320,7 @@ def test_every_kind_through_add_device():
         cards += [f".pwl_gates {pin} 1" for pin in dev.signals]
         probes = [f"v({node})" for pin, node in zip(dev.pins, nodes) if pin not in dev.signals]
         got = values("\n".join(cards), probes, 1e-3)
-        ref = np.array(got["netlist", "cpp"])
+        ref = np.array(got["netlist"])
         deviations.append(finite_max(float(np.max(np.abs(np.array(v) - ref))) for v in got.values())
                           / float(np.max(np.abs(ref))))
     return worst(*deviations)

@@ -22,7 +22,6 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
 INF = math.inf
-BE = 'cpp'
 
 
 class Mismatch(AssertionError):

@@ -29,16 +29,15 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 from pwlsim.segments import RAMP_FORM_CONDITION, ramp_condition  # noqa: E402
 
-BACKENDS = ('cpp',)
 
 
-def _check(be, what, got, ref, tol, scale=1.0):
+def _check(what, got, ref, tol, scale=1.0):
     err = float(np.max(np.abs(np.asarray(got, float) - np.asarray(ref, float)))) / scale
-    assert err <= tol, '%s %s: error %.3e > %.1e' % (be, what, err, tol)
+    assert err <= tol, '%s: error %.3e > %.1e' % (what, err, tol)
     return err
 
 
-def pwl_map_and_limiter(be):
+def pwl_map_and_limiter():
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.Sine(2.0, 1.0))
     c.R('Rs', 'a', '0', 1.0)
@@ -52,15 +51,15 @@ def pwl_map_and_limiter(be):
     r = sim.transient(1.0, nsamp=400)
     t, y = r.samples('v(o)')
     u = 2.0 * np.sin(2.0 * np.pi * t)
-    e1 = _check(be, 'limiter', y, np.clip(u, -0.5, 1.0), 1e-13)
+    e1 = _check('limiter', y, np.clip(u, -0.5, 1.0), 1e-13)
     t, ym = r.samples('v(m)')
-    e2 = _check(be, 'map', ym, np.where(u < 0, -u, 2.0 * u), 1e-13)
+    e2 = _check('map', ym, np.where(u < 0, -u, 2.0 * u), 1e-13)
     # the limiter's upper segment starts where 2 sin(2 pi t) = 1
     t_up = math.asin(0.5) / (2.0 * math.pi)
     hit = finite_min(abs(x - t_up) for x in [e['t'] for e in r.events]) if r.events else 1.0
-    assert hit < 1e-12, (be, hit)
-    print('[PASS] %s: PWLMap / Limiter exact (%.1e, %.1e), segment change at the breakpoint (%.1e)'
-          % (be, e1, e2, hit))
+    assert hit < 1e-12, hit
+    print('[PASS] PWLMap / Limiter exact (%.1e, %.1e), segment change at the breakpoint (%.1e)'
+          % (e1, e2, hit))
     return r
 
 
@@ -70,7 +69,7 @@ def _f(v, vs, is_):
                     np.where(v > vs[-1], is_[-1] + s[-1] * (v - vs[-1]), np.interp(v, vs, is_)))
 
 
-def pwl_resistor_sweep(be):
+def pwl_resistor_sweep():
     vs, is_ = np.array([-1.0, 0.0, 0.7, 1.5]), np.array([-0.01, 0.0, 0.007, 1.0])
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.PWL([0.0, 1.0], [-2.0, 2.0]))
@@ -80,17 +79,17 @@ def pwl_resistor_sweep(be):
     r = sim.transient(1.0, nsamp=200)
     t, vb = r.samples('v(b)')
     t, ix = r.samples('Rx.i')
-    e1 = _check(be, 'KCL', (-2.0 + 4.0 * t - vb) / 0.5, ix, 1e-13)
-    e2 = _check(be, 'i(v) law', ix, _f(vb, vs, is_), 1e-13)
+    e1 = _check('KCL', (-2.0 + 4.0 * t - vb) / 0.5, ix, 1e-13)
+    e2 = _check('i(v) law', ix, _f(vb, vs, is_), 1e-13)
     # knee at v = 0.7: the source voltage there is 0.7 + 0.5 i(0.7) = 0.7035, t = (0.7035 + 2) / 4
     t_knee = (0.7 + 0.5 * 0.007 + 2.0) / 4.0
     hit = finite_min(abs(e['t'] - t_knee) for e in r.events)
-    assert hit < 1e-12, (be, hit)
-    print('[PASS] %s: PWLR sweep: KCL %.1e, law %.1e, knee at its closed-form time (%.1e)' % (be, e1, e2, hit))
+    assert hit < 1e-12, hit
+    print('[PASS] PWLR sweep: KCL %.1e, law %.1e, knee at its closed-form time (%.1e)' % (e1, e2, hit))
     return r
 
 
-def clamped_integrator(be):
+def clamped_integrator():
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.Sine(1.0, 1.0))
     c.R('Rs', 'a', '0', 1.0)
@@ -108,12 +107,12 @@ def clamped_integrator(be):
         return np.where(t <= t1, k * (1.0 - np.cos(2 * np.pi * t)),
                         np.where(t <= 0.5, 1.0, np.where(t <= t2, 1.0 - k * (1.0 + np.cos(2 * np.pi * t)), -0.5)))
     t, x = r.samples('v(i)')
-    e = _check(be, 'clamped integrator', x, ref(t), 1e-12)
-    print('[PASS] %s: clamped integrator: free / held / free / held, exact (%.1e)' % (be, e))
+    e = _check('clamped integrator', x, ref(t), 1e-12)
+    print('[PASS] clamped integrator: free / held / free / held, exact (%.1e)' % e)
     return r
 
 
-def rate_limiter(be):
+def rate_limiter():
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.PWL([0.0, 1e-9, 1.0, 1.0 + 1e-9], [0.0, 1.0, 1.0, -1.0]))
     c.R('Rs', 'a', '0', 1.0)
@@ -126,12 +125,12 @@ def rate_limiter(be):
     u = np.interp(t, [0.0, 1e-9, 1.0, 1.0 + 1e-9], [0.0, 1.0, 1.0, -1.0])
     ref = np.where(t <= 1.0, np.minimum(2.0 * t, u), np.maximum(1.0 - 3.0 * (t - 1.0), -1.0))
     # the first piece: y = 2 t while it lags the step input (y < u)
-    e = _check(be, 'rate limiter', y, ref, 1e-12)
-    print('[PASS] %s: rate limiter: rise 2 / s, tracking, fall 3 / s, exact (%.1e)' % (be, e))
+    e = _check('rate limiter', y, ref, 1e-12)
+    print('[PASS] rate limiter: rise 2 / s, tracking, fall 3 / s, exact (%.1e)' % e)
     return r
 
 
-def flux_inductor(be):
+def flux_inductor():
     c = P.Circuit()
     c.V('Vs', 'a', '0', 2.0)
     c.R('R', 'a', 'b', 1.0)
@@ -141,12 +140,12 @@ def flux_inductor(be):
     t1 = math.log(2.0)                                  # i = 2 (1 - e^-t) reaches 1 A
     t, i = r.samples('Ls.i')
     ref = np.where(t <= t1, 2.0 * (1.0 - np.exp(-t)), 2.0 - np.exp(-(t - t1) / 0.1))
-    e = _check(be, 'flux inductor', i, ref, 1e-12)
-    print('[PASS] %s: saturating PWL inductor: 1 H then 0.1 H pieces, exact (%.1e)' % (be, e))
+    e = _check('flux inductor', i, ref, 1e-12)
+    print('[PASS] saturating PWL inductor: 1 H then 0.1 H pieces, exact (%.1e)' % e)
     return r
 
 
-def segment_steady_state(be):
+def segment_steady_state():
     T, R, Cv = 1.0, 1.0, 0.25
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.Square(-2.0, 2.0, T))
@@ -166,16 +165,16 @@ def segment_steady_state(be):
     v_end_lo = lambda v0: lo + (v0 - lo) * a
     v0 = (lo * (1 - a) + hi * (1 - a) * a) / (1 - a * a)
     assert abs(v_end_lo(v_end_hi(v0)) - v0) < 1e-14
-    e1 = _check(be, 'orbit', [op.value('C.v', 'start')], [v0], 1e-11)
+    e1 = _check('orbit', [op.value('C.v', 'start')], [v0], 1e-11)
     fl = op.info['floquet']
-    e2 = _check(be, 'multiplier', [fl['mu_max']], [a * a], 1e-11)
+    e2 = _check('multiplier', [fl['mu_max']], [a * a], 1e-11)
     assert fl['stability'] == 'stable', fl
-    print('[PASS] %s: steady state through a limiter: orbit (%.1e), multiplier e^-T/RC (%.1e), stable'
-          % (be, e1, e2))
+    print('[PASS] steady state through a limiter: orbit (%.1e), multiplier e^-T/RC (%.1e), stable'
+          % (e1, e2))
     return op
 
 
-def narrow_segment(be):
+def narrow_segment():
     """a PWL map with a ramp of height 1 and width w at u = 0 ([-1, 0, w, 1] -> [0, 0, 1, 1]) on u = A sin(2 pi t),
     w = 1e-6 .. 1e-9, A = 1 .. 1e6.  The steep narrow segment next to flat ones makes the ramp sum cancel
     (segments.ramp_condition up to 1e9): the map is built in its segment form, whose terms are bounded by their
@@ -205,15 +204,15 @@ def narrow_segment(be):
             for tc in (0.5, 1.0):                           # the input crosses [0, w] there (t = 0: the exact start)
                 near |= np.abs(t - tc) <= tol_t + w / (2 * np.pi * A)
             err = np.abs(y - ref)
-            assert t[0] == 0.0 and err[0] <= 1e-12, (be, w, A, y[0])
-            assert np.max(err[~near]) <= 1e-12, (be, w, A, float(np.max(err[~near])))
-            assert np.max(err[near], initial=0.0) <= 1.0 + 1e-12, (be, w, A, err[near])
+            assert t[0] == 0.0 and err[0] <= 1e-12, (w, A, y[0])
+            assert np.max(err[~near]) <= 1e-12, (w, A, float(np.max(err[~near])))
+            assert np.max(err[near], initial=0.0) <= 1.0 + 1e-12, (w, A, err[near])
             worst = finite_max(worst, float(np.max(err[~near])))
             at_crossing = max(at_crossing, float(np.max(err[near], initial=0.0)))
     for xs, ok in (([1.0, 1.0 + 1e-10, 2.0], False), ([1.0, 1.0 + 1e-8, 2.0], True), ([-1.0, 0.0, 1e-11, 1.0], False)):
         try:
             P.Circuit().PWLMap('m', '1', xs, list(range(len(xs))))
-            assert ok, '%s: width %g at 1 accepted' % (be, xs[1] - xs[0])
+            assert ok, 'width %g at 1 accepted' % (xs[1] - xs[0])
         except P.InputError as e:
             assert not ok and 'width' in str(e) and 'm' in str(e), e
     try:
@@ -221,16 +220,15 @@ def narrow_segment(be):
         raise AssertionError('narrow limiter accepted')
     except P.InputError:
         pass
-    print('[PASS] %s: narrow segments w 1e-6 .. 1e-9, amplitudes 1 .. 1e6: samples to %.1e of the rise away from a '
+    print('[PASS] narrow segments w 1e-6 .. 1e-9, amplitudes 1 .. 1e6: samples to %.1e of the rise away from a '
           'crossing within tol_t, at most the rise (%.3g) at one; a segment below 1e-9 of the span and a '
-          '1e-12 limiter refused by name' % (be, worst, at_crossing))
+          '1e-12 limiter refused by name' % (worst, at_crossing))
 
 
 def main():
-    for be in BACKENDS:
-        for test in (narrow_segment, pwl_map_and_limiter, pwl_resistor_sweep, clamped_integrator, rate_limiter, flux_inductor,
-                     segment_steady_state):
-            test(be)
+    for test in (narrow_segment, pwl_map_and_limiter, pwl_resistor_sweep, clamped_integrator, rate_limiter, flux_inductor,
+                 segment_steady_state):
+        test()
     print('ALL SEGMENT TESTS PASSED.')
 
 

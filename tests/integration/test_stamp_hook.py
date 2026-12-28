@@ -97,17 +97,16 @@ def run_two_generations(sim, c):
 def test_stamped_rows_in_a_run():
     # A voltage stamp steps the capacitor through an RC with tau = 100 us.
     # A current stamp sinks 1 mA from 1 uF through 100 ohms for 100 us.
-    for be in ("cpp",):
-        for stamp_kind, expected in (("e", (2., 2., 2.*(1.-np.exp(-1.)))),
-                                     ("g", (-.1, -.2, -.1))):
-            gain = 2. if stamp_kind == "e" else 1e-3
-            controls = [("E", stamp_kind, ("a", "0"), None, gain)]
-            sim = P.Simulator(circuit(), 1e-4, {}, stamp_hook=Stamper(controls))
-            result = sim.transient(sim.T)
-            np.testing.assert_allclose(
-                [result.value("v(b)"), result.value("v(b)", "end"), result.value("C.v", "end")],
-                expected, rtol=1e-12)
-        print("PASS stamp hook with analytic RC and current drive", be)
+    for stamp_kind, expected in (("e", (2., 2., 2.*(1.-np.exp(-1.)))),
+                                 ("g", (-.1, -.2, -.1))):
+        gain = 2. if stamp_kind == "e" else 1e-3
+        controls = [("E", stamp_kind, ("a", "0"), None, gain)]
+        sim = P.Simulator(circuit(), 1e-4, {}, stamp_hook=Stamper(controls))
+        result = sim.transient(sim.T)
+        np.testing.assert_allclose(
+            [result.value("v(b)"), result.value("v(b)", "end"), result.value("C.v", "end")],
+            expected, rtol=1e-12)
+    print("PASS stamp hook with analytic RC and current drive")
 
 
 def main():

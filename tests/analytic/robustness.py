@@ -129,7 +129,7 @@ def tangent_resolution(clearance,check):
             # |Phi| = 1, errors neither grow nor decay) rounds the current by about one ulp; over the K grid steps to
             # the root these accumulate like a random walk: 8 eps (the two-term guard itself) + 2 eps sqrt(K).
             # Measured on 75 grids (steps 7..79, three phases): at most 10 eps at K = 57 (OpenBLAS and inline
-            # kernels, and the Python engine alike); the fixed 8 eps used before sat exactly on grid 8's value.
+            # kernels alike); the fixed 8 eps used before sat exactly on grid 8's value.
             time_resolution = 1e-12
             steps = (7,29,53)[j % 3]
             K = actual[0]/(5.98/steps)

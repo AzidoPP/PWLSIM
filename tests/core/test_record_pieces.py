@@ -153,14 +153,13 @@ def test_audit_of_a_copy():
     """two diodes in a charge pump behind 1 uohm, whose currents are read on the pair trajectory: the copy of a result judges the
     same readings, those of the precise flow to its pair ends"""
     elements, gates, period = circuits.pump(1e-9)
-    for backend in ('cpp',):
-        result = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='required').steady_state()
-        assert any(p.kind == 'precise' for p in result.pieces), backend
-        twin = pickle.loads(pickle.dumps(result))
-        mine, its = result.audit(), twin.audit()
-        assert mine['ok'] and its['ok'] and mine['v_diode'] == its['v_diode'], (backend, mine, its)
-        for key, scale in (('worst', 1.0), ('i_negative', result.peak('D1.i')['max']), ('reverse_charge', 1.0)):
-            near(its[key], mine[key], scale, '%s audit of a copy: %s' % (backend, key))
+    result = P.Simulator(mp_reference.to_pwlsim(P, elements), period, gates, precision='required').steady_state()
+    assert any(p.kind == 'precise' for p in result.pieces)
+    twin = pickle.loads(pickle.dumps(result))
+    mine, its = result.audit(), twin.audit()
+    assert mine['ok'] and its['ok'] and mine['v_diode'] == its['v_diode'], (mine, its)
+    for key, scale in (('worst', 1.0), ('i_negative', result.peak('D1.i')['max']), ('reverse_charge', 1.0)):
+        near(its[key], mine[key], scale, 'audit of a copy: %s' % key)
     print('[PASS] audit of a copied result')
 
 
@@ -188,18 +187,17 @@ def test_sampled_peak_of_a_cancelling_output():
     """two equal capacitors joined by 1 nohm: the current falls from 0.1 V / r to its share of the load; read from rounded node
     voltages of 5 V its smallest sample is off by 5 eps / r = 1e-6 A.  The sampled peak reads the samples as wave() does"""
     r, C = 1e-9, 1e-6
-    for backend in ('cpp',):
-        c = P.Circuit()
-        c.C('Ca', 'a', '0', C, v0=5.1)
-        c.R('R', 'a', 'b', r)
-        c.C('Cb', 'b', '0', C, v0=5.0)
-        c.R('Rl', 'b', '0', 1e6)
-        result = P.Simulator(c, 1e-6, {}, precision='required').transient(1e-6, nsamp=5)
-        peak = result.peak('R.i', exact=False)
-        assert abs(peak['max'] - 0.1 / r) <= 1e-6 * 0.1 / r, (backend, peak)
-        # afterwards half the current of the load comes from Ca
-        assert abs(peak['min'] - 0.5 * 5.05e-6) <= 1e-9, (backend, peak)
-        assert abs(peak['min'] - min(result.wave('R.i')[1])) <= 1e-12, (backend, peak)
+    c = P.Circuit()
+    c.C('Ca', 'a', '0', C, v0=5.1)
+    c.R('R', 'a', 'b', r)
+    c.C('Cb', 'b', '0', C, v0=5.0)
+    c.R('Rl', 'b', '0', 1e6)
+    result = P.Simulator(c, 1e-6, {}, precision='required').transient(1e-6, nsamp=5)
+    peak = result.peak('R.i', exact=False)
+    assert abs(peak['max'] - 0.1 / r) <= 1e-6 * 0.1 / r, peak
+    # afterwards half the current of the load comes from Ca
+    assert abs(peak['min'] - 0.5 * 5.05e-6) <= 1e-9, peak
+    assert abs(peak['min'] - min(result.wave('R.i')[1])) <= 1e-12, peak
     print('[PASS] sampled peak of a current through 1 nohm')
 
 
@@ -227,16 +225,15 @@ def test_coefficients_of_a_stiff_tank():
                 integral = mp.lu_solve(S, (mp.expm(S * mp.mpf(T)) - mp.eye(3)) * z0) / mp.mpf(T)
                 for name, row in rows.items():
                     wants[name].append(complex((row * integral)[0]))
-        for backend in ('cpp',):
-            result = P.Simulator(c, T, {}, precision='full').transient(T, nsamp=5)
-            assert all(p.kind in ('stepped', 'precise') for p in result.pieces), backend
-            for name, want in wants.items():
-                for method in ('auto', 'eform'):
-                    got, info = result.fourier(name, 6, method=method, info=True)
-                    error, largest = np.abs(got[1:] - want), np.abs(want).max()
-                    assert info['error_bound'] * info['scale'] <= 1e-5 * largest, (backend, r, name, method, info)
-                    assert error.max() <= info['error_bound'] * info['scale'] + 4 * np.finfo(float).eps * largest, (
-                        backend, r, name, method, error / largest, info)
+        result = P.Simulator(c, T, {}, precision='full').transient(T, nsamp=5)
+        assert all(p.kind in ('stepped', 'precise') for p in result.pieces)
+        for name, want in wants.items():
+            for method in ('auto', 'eform'):
+                got, info = result.fourier(name, 6, method=method, info=True)
+                error, largest = np.abs(got[1:] - want), np.abs(want).max()
+                assert info['error_bound'] * info['scale'] <= 1e-5 * largest, (r, name, method, info)
+                assert error.max() <= info['error_bound'] * info['scale'] + 4 * np.finfo(float).eps * largest, (
+                    r, name, method, error / largest, info)
     print('[PASS] coefficients of an undamped tank with a mode of 1e18 / s')
 
 
@@ -256,20 +253,19 @@ def test_extrema_behind_a_fast_transient():
     c.D('D2', '0', 'm', 1e-3, 1e-4, 1e9)
     c.C('Cj', 'm', 'o', 1e-12)
     c.V('Vo', 'o', '0', 40.0)
-    half_bridge = lambda backend: P.Simulator(c, T, P.halfbridge(T, dead=1e-7), steps=40, precision='full').steady_state(nsamp=8)
-    rectifier = lambda backend: constraint_rounding.simulator(1e10, backend).transient(constraint_rounding.T, nsamp=4)
+    half_bridge = lambda: P.Simulator(c, T, P.halfbridge(T, dead=1e-7), steps=40, precision='full').steady_state(nsamp=8)
+    rectifier = lambda: constraint_rounding.simulator(1e10).transient(constraint_rounding.T, nsamp=4)
     for run, names in ((rectifier, ('Ls2.v', 'Ls1.v', 'Lo.v')), (half_bridge, ('D1.v', 'D2.v', 'v(a)'))):
-        for backend in ('cpp',):
-            result = run(backend)
-            for name in names:
-                low, high = math.inf, -math.inf
-                for p in result.pieces:
-                    offsets = np.append(0.0, np.geomspace(1e-9 * min(1e-9, p.duration), p.duration, 400)) if p.duration else np.zeros(1)
-                    values = result.values_at(p, name, offsets)
-                    low, high = min(low, values.min()), max(high, values.max())
-                peak = result.peak(name)
-                error = max(abs(peak['min'] - low), abs(peak['max'] - high)) / max(high, -low)
-                assert error <= 1e-6, (backend, name, peak, low, high)
+        result = run()
+        for name in names:
+            low, high = math.inf, -math.inf
+            for p in result.pieces:
+                offsets = np.append(0.0, np.geomspace(1e-9 * min(1e-9, p.duration), p.duration, 400)) if p.duration else np.zeros(1)
+                values = result.values_at(p, name, offsets)
+                low, high = min(low, values.min()), max(high, values.max())
+            peak = result.peak(name)
+            error = max(abs(peak['min'] - low), abs(peak['max'] - high)) / max(high, -low)
+            assert error <= 1e-6, (name, peak, low, high)
     print('[PASS] extrema behind a transient of a few fs')
 
 
@@ -299,13 +295,12 @@ def test_extrema_of_a_small_part_of_a_large_output():
             t = mp.findroot(lambda t: (row * M * mp.expm(M * t) * z0)[0], (mp.mpf(2e-6), mp.mpf(9e-6)), solver='anderson',
                             tol=1e-40)
             want = float((row * mp.expm(M * t) * z0)[0])
-        for backend in ('cpp',):
-            result = P.Simulator(c, T, {}, precision='required', steps=200).transient(T, nsamp=3000)
-            assert all(p.kind == 'ordinary' for p in result.pieces), (backend, r)
-            peak = result.peak('Ca.i')
-            assert abs(peak['max'] - largest) <= 1e-12 * largest, (backend, r, peak)
-            assert abs(peak['min'] - want) <= 1e-12 * largest, (backend, r, peak, want)
-            assert peak['min'] <= min(result.wave('Ca.i')[1]) + 1e-12 * largest, (backend, r, peak)
+        result = P.Simulator(c, T, {}, precision='required', steps=200).transient(T, nsamp=3000)
+        assert all(p.kind == 'ordinary' for p in result.pieces), r
+        peak = result.peak('Ca.i')
+        assert abs(peak['max'] - largest) <= 1e-12 * largest, (r, peak)
+        assert abs(peak['min'] - want) <= 1e-12 * largest, (r, peak, want)
+        assert peak['min'] <= min(result.wave('Ca.i')[1]) + 1e-12 * largest, (r, peak)
     print('[PASS] extrema of a small part of a large output')
 
 

@@ -27,7 +27,6 @@ import numpy as np  # noqa: E402
 import pwlsim as P  # noqa: E402
 
 INF = float('inf')
-BACKENDS = ('cpp',)
 
 
 def random_segment_circuit(seed):
@@ -103,7 +102,7 @@ def random_segment_circuit(seed):
     return c, T, gates
 
 
-def pcm(backend, D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
+def pcm(D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     """peak-current mode: clock pulse sets, comparator resets a reset-dominant latch; output held by a source"""
     c = P.Circuit()
     c.V('Vin', 'in', '0', Vin)
@@ -117,7 +116,7 @@ def pcm(backend, D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     return P.Simulator(c, T, {})
 
 
-def rectifier(backend):
+def rectifier():
     """half-wave rectifier with an RC load and a series inductance: diode turn-on and turn-off every period"""
     c = P.Circuit()
     c.V('Vs', 'a', '0', P.Sine(10.0, 1e3))
@@ -157,22 +156,21 @@ def test_saltation_against_differences():
     the step until the event-time resolution bisect_rtol divided by the step dominates: the peak-current map is
     linear on its piece, its best step is the largest)"""
     lines = []
-    for be in BACKENDS:
-        for D in (0.3, 0.7):
-            sim = pcm(be, D)
-            iv = 5.0 - (10.0 - 10.0 * D) / 10e-6 * 1e-5 * D
-            r = sim.steady_state(tol=1e-11, orbit='any', n_init=0, x0={'L1.i': iv - 0.05})
-            J, err = period_jacobians(sim, r.x0, None, (1e-3, 1e-5, 1e-7))
-            mu = float(np.max(np.abs(np.linalg.eigvals(J))))
-            assert abs(mu - D / (1 - D)) <= 1e-9, (be, D, mu)
-            assert min(err) <= 1e-6, (be, D, err)
-            lines.append('%s pcm D %.1f mu %.12f (closed form %.12f) differences %s'
-                         % (be, D, mu, D / (1 - D), ' '.join('%.1e' % e for e in err)))
-        sim = rectifier(be)
-        r = sim.steady_state(tol=1e-11)
-        J, err = period_jacobians(sim, r.x0, r.key0, (1e-3, 1e-5, 1e-7))
-        assert min(err) <= 1e-6 and err[-1] <= err[0], (be, err)
-        lines.append('%s rectifier differences %s' % (be, ' '.join('%.1e' % e for e in err)))
+    for D in (0.3, 0.7):
+        sim = pcm(D)
+        iv = 5.0 - (10.0 - 10.0 * D) / 10e-6 * 1e-5 * D
+        r = sim.steady_state(tol=1e-11, orbit='any', n_init=0, x0={'L1.i': iv - 0.05})
+        J, err = period_jacobians(sim, r.x0, None, (1e-3, 1e-5, 1e-7))
+        mu = float(np.max(np.abs(np.linalg.eigvals(J))))
+        assert abs(mu - D / (1 - D)) <= 1e-9, (D, mu)
+        assert min(err) <= 1e-6, (D, err)
+        lines.append('pcm D %.1f mu %.12f (closed form %.12f) differences %s'
+                     % (D, mu, D / (1 - D), ' '.join('%.1e' % e for e in err)))
+    sim = rectifier()
+    r = sim.steady_state(tol=1e-11)
+    J, err = period_jacobians(sim, r.x0, r.key0, (1e-3, 1e-5, 1e-7))
+    assert min(err) <= 1e-6 and err[-1] <= err[0], err
+    lines.append('rectifier differences %s' % (' '.join('%.1e' % e for e in err)))
     print('[PASS] saltation = differences of the period map:\n   ' + '\n   '.join(lines))
 
 
@@ -181,40 +179,37 @@ SIDES = {1: 0.917006898, -1: 1.662188672}       # contact side (stable), free si
 
 
 def test_grazing_orbit():
-    """the grazing orbit of the random circuit: 'grazing' with the same sides on both backends from orbit='any';
+    """the grazing orbit of the random circuit: 'grazing' with the same sides from orbit='any';
     each side converges to the exact Jacobian of start states displaced into it; inside a side the exact Jacobian
     equals the differences of the map; a plain solve raises UnstableOrbitError naming grazing orbits"""
     c, T, gates = random_segment_circuit(GRAZING_SEED)
     report = []
-    xs = {}
-    for be in BACKENDS:
-        sim = P.Simulator(c, T, gates)
-        r = sim.steady_state(tol=1e-10, nsamp=40, orbit='any')
-        fl = r.info['floquet']
-        assert fl['stability'] == 'grazing', (be, fl)
-        got = {s['side']: s for s in fl['sides']}
-        for side, mu in SIDES.items():
-            assert abs(got[side]['mu_max'] - mu) <= 1e-6, (be, side, got[side])
-        assert got[1]['stability'] == 'stable' and got[-1]['stability'] == 'unstable', (be, got)
-        xs[be] = np.asarray(r.x0, float)
-        report.append('%s sides %.9f / %.9f' % (be, got[1]['mu_max'], got[-1]['mu_max']))
-        # the same orbit from route='evolve' with orbit='any' (realized on the contact side): the same report
-        r2 = sim.steady_state(tol=1e-10, nsamp=40, orbit='any', route='evolve', x0=r.x0)
-        fl2 = r2.info['floquet']
-        assert fl2['stability'] == 'grazing', (be, fl2)
-        for s in fl2['sides']:
-            assert abs(s['mu_max'] - SIDES[s['side']]) <= 1e-6, (be, 'evolve', s)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            try:
-                sim.steady_state(tol=1e-10, nsamp=40)
-            except P.UnstableOrbitError as e:
-                assert 'grazing' in str(e), (be, str(e)[:300])
-            else:
-                raise AssertionError('%s: the plain solve returned an orbit' % be)
+    sim = P.Simulator(c, T, gates)
+    r = sim.steady_state(tol=1e-10, nsamp=40, orbit='any')
+    fl = r.info['floquet']
+    assert fl['stability'] == 'grazing', fl
+    got = {s['side']: s for s in fl['sides']}
+    for side, mu in SIDES.items():
+        assert abs(got[side]['mu_max'] - mu) <= 1e-6, (side, got[side])
+    assert got[1]['stability'] == 'stable' and got[-1]['stability'] == 'unstable', got
+    report.append('sides %.9f / %.9f' % (got[1]['mu_max'], got[-1]['mu_max']))
+    # the same orbit from route='evolve' with orbit='any' (realized on the contact side): the same report
+    r2 = sim.steady_state(tol=1e-10, nsamp=40, orbit='any', route='evolve', x0=r.x0)
+    fl2 = r2.info['floquet']
+    assert fl2['stability'] == 'grazing', fl2
+    for s in fl2['sides']:
+        assert abs(s['mu_max'] - SIDES[s['side']]) <= 1e-6, ('evolve', s)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        try:
+            sim.steady_state(tol=1e-10, nsamp=40)
+        except P.UnstableOrbitError as e:
+            assert 'grazing' in str(e), (str(e)[:300])
+        else:
+            raise AssertionError('the plain solve returned an orbit')
     # one-sided limits and the map inside each side
     sim = P.Simulator(c, T, gates)
-    x0 = xs['cpp']
+    x0 = np.asarray(r.x0, float)
     n = x0.size
     sc = np.maximum(np.abs(x0), 1e-3 * float(np.max(np.abs(x0))))
     u = np.random.default_rng(1).uniform(-1.0, 1.0, n)         # any direction that crosses the border
@@ -243,7 +238,7 @@ def test_grazing_orbit():
     print('[PASS] grazing orbit:\n   ' + '\n   '.join(report))
 
 
-def touch_circuit(kind, d, backend):
+def touch_circuit(kind, d):
     """an RC low-pass of a 1 kHz sine whose output peak (exact for the linear circuit) touches a bound at H = peak
     (1 + d): a Limiter with its output fed back through 0.5 ohm ('limiter'), or an ideal diode clamp to H ('clamp')"""
     T = 1e-3
@@ -267,26 +262,25 @@ def touch_circuit(kind, d, backend):
 def test_touch_borders():
     """borders from the orbit's own record (border_candidates): a peak that touches a limiter bound or an
     ideal clamp exactly (d = 0; the record shows the guard's interior maximum at zero or a tangent contact) is
-    classified on its border on both backends: its sides are reported (two determined sides, both stable) and the
+    classified on its border: its sides are reported (two determined sides, both stable) and the
     label is 'stable'; well inside (d = 1e-3) the orbit is smooth (no sides)"""
     out = []
     for kind in ('limiter', 'clamp'):
-        for be in BACKENDS:
-            r = touch_circuit(kind, 0.0, be).steady_state(orbit='any', route='newton')
-            fl = r.info['floquet']
-            sides = fl.get('sides') or []
-            assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (kind, be, fl)
-            # (the sides agree within the resolution of their one-sided derivatives here: the realized side's
-            # multiplier is reported, within that resolution of the larger side's)
-            mx = max(s['mu_max'] for s in sides)
-            assert fl['stability'] == 'stable' and abs(fl['mu_max'] - mx) <= 1e-3 * mx, (kind, be, fl)
-            r2 = touch_circuit(kind, 1e-3, be).steady_state(orbit='any', route='newton')
-            assert not r2.info['floquet'].get('sides'), (kind, be, r2.info['floquet'])
-            out.append('%s %s sides %s' % (kind, be, ['%.6g' % s['mu_max'] for s in sides]))
+        r = touch_circuit(kind, 0.0).steady_state(orbit='any', route='newton')
+        fl = r.info['floquet']
+        sides = fl.get('sides') or []
+        assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (kind, fl)
+        # (the sides agree within the resolution of their one-sided derivatives here: the realized side's
+        # multiplier is reported, within that resolution of the larger side's)
+        mx = max(s['mu_max'] for s in sides)
+        assert fl['stability'] == 'stable' and abs(fl['mu_max'] - mx) <= 1e-3 * mx, (kind, fl)
+        r2 = touch_circuit(kind, 1e-3).steady_state(orbit='any', route='newton')
+        assert not r2.info['floquet'].get('sides'), (kind, r2.info['floquet'])
+        out.append('%s sides %s' % (kind, ['%.6g' % s['mu_max'] for s in sides]))
     print('[PASS] touch borders: ' + '; '.join(out))
 
 
-def edge_circuit(d, backend):
+def edge_circuit(d):
     """a switched RC (gate on [0, T/2]) whose comparator on the capacitor closes a leak switch while v > threshold;
     threshold = the orbit's peak at the gate edge (leak off) x (1 + d)"""
     T, ton, tau, R, Rd, V = 1e-3, 0.5e-3, 2e-4, 1e3, 1e3, 10.0
@@ -306,7 +300,7 @@ def edge_circuit(d, backend):
     return P.Simulator(c, T, {'g': [(0.0, ton)]})
 
 
-def rate_circuit(backend):
+def rate_circuit():
     """two rate limiters in a chain on a cosine (the second follows the first), tracking at the shooting origin"""
     T = 1e-2
     c = P.Circuit()
@@ -330,25 +324,24 @@ def test_edge_and_start_borders():
     tracking at the shooting origin: the start rests on their position check; probed along it, the sides agree
     (the perturbation is absorbed): smooth, sides reported"""
     out = []
-    for be in BACKENDS:
-        fl0 = edge_circuit(1e-3, be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
-        assert not fl0.get('sides'), (be, fl0)
-        for d in (-1e-11, 1e-11):
-            fl = edge_circuit(d, be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
-            sides = fl.get('sides') or []
-            assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (be, d, fl)
-            mus = sorted(s['mu_max'] for s in sides)
-            assert fl['stability'] == 'stable' and abs(mus[0] - fl0['mu_max']) <= 1e-6 * max(1.0, fl0['mu_max']) \
-                and mus[1] > 10 * mus[0], (be, d, fl, fl0)
-            out.append('edge %g %s sides %.6g / %.6g' % (d, be, mus[0], mus[1]))
-        fr = rate_circuit(be).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
-        assert fr['stability'] == 'stable' and len(fr.get('sides') or []) == 2, (be, fr)
-        assert abs(fr['sides'][0]['mu_max'] - fr['sides'][1]['mu_max']) <= 1e-6 * max(1.0, fr['mu_max']), (be, fr)
-        out.append('rate %s sides %.6g' % (be, fr['mu_max']))
+    fl0 = edge_circuit(1e-3).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+    assert not fl0.get('sides'), fl0
+    for d in (-1e-11, 1e-11):
+        fl = edge_circuit(d).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+        sides = fl.get('sides') or []
+        assert len(sides) == 2 and all(s['stability'] == 'stable' for s in sides), (d, fl)
+        mus = sorted(s['mu_max'] for s in sides)
+        assert fl['stability'] == 'stable' and abs(mus[0] - fl0['mu_max']) <= 1e-6 * max(1.0, fl0['mu_max']) \
+            and mus[1] > 10 * mus[0], (d, fl, fl0)
+        out.append('edge %g sides %.6g / %.6g' % (d, mus[0], mus[1]))
+    fr = rate_circuit().steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+    assert fr['stability'] == 'stable' and len(fr.get('sides') or []) == 2, fr
+    assert abs(fr['sides'][0]['mu_max'] - fr['sides'][1]['mu_max']) <= 1e-6 * max(1.0, fr['mu_max']), fr
+    out.append('rate sides %.6g' % (fr['mu_max']))
     print('[PASS] edge and start borders: ' + '; '.join(out))
 
 
-def jump_circuit(d, backend, delay=0.0):
+def jump_circuit(d, delay=0.0):
     """a border at the very start of an interval: S1 (gate on [0, T/2]) charges C (10 uF) through R1 1 k, Rd 1 k
     discharges it; S3 (gate on [0.6 T, T)) connects node a to b (Rb 10 k): v(b) jumps from 0 to v(a) at 0.6 T, where
     v(a) falls.  A comparator on v(b) (threshold v_a(0.6 T) of the orbit without it, x (1 + d); propagation delay
@@ -386,24 +379,23 @@ def test_jump_border():
     the transient), with the same verdict; 1e-6 above, no border in reach: the
     stable orbit without the firing (multiplier 0.857)"""
     out = []
-    for be in BACKENDS:
-        for delay in (0.0, 1e-6):
-            for d in (0.0, 1e-12, 1e-9):
-                fl = jump_circuit(d, be, delay).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
-                sides = fl.get('sides') or []
-                assert fl['stability'] == 'grazing' and len(sides) == 2, (be, delay, d, fl)
-                mus = sorted(s['mu_max'] for s in sides)
-                lo, hi = (3.0, 3.6) if delay == 0.0 else (1.3, 1.7)
-                assert 0.8 < mus[0] < 0.9 and lo < mus[1] < hi, (be, delay, d, fl)
-                try:
-                    jump_circuit(d, be, delay).steady_state(tol=1e-10)
-                except P.UnstableOrbitError:
-                    pass
-                else:
-                    raise AssertionError('%s delay %g d %g: an orbit with an unstable side was accepted' % (be, delay, d))
-                out.append('%s %g %g sides %.4g / %.4g' % (be, delay, d, mus[0], mus[1]))
-        fl = jump_circuit(1e-6, be).steady_state(tol=1e-10).info['floquet']
-        assert fl['stability'] == 'stable' and not fl.get('sides') and abs(fl['mu_max'] - 0.857272) <= 1e-5, (be, fl)
+    for delay in (0.0, 1e-6):
+        for d in (0.0, 1e-12, 1e-9):
+            fl = jump_circuit(d, delay).steady_state(orbit='any', route='newton', tol=1e-10).info['floquet']
+            sides = fl.get('sides') or []
+            assert fl['stability'] == 'grazing' and len(sides) == 2, (delay, d, fl)
+            mus = sorted(s['mu_max'] for s in sides)
+            lo, hi = (3.0, 3.6) if delay == 0.0 else (1.3, 1.7)
+            assert 0.8 < mus[0] < 0.9 and lo < mus[1] < hi, (delay, d, fl)
+            try:
+                jump_circuit(d, delay).steady_state(tol=1e-10)
+            except P.UnstableOrbitError:
+                pass
+            else:
+                raise AssertionError('delay %g d %g: an orbit with an unstable side was accepted' % (delay, d))
+            out.append('%g %g sides %.4g / %.4g' % (delay, d, mus[0], mus[1]))
+    fl = jump_circuit(1e-6).steady_state(tol=1e-10).info['floquet']
+    assert fl['stability'] == 'stable' and not fl.get('sides') and abs(fl['mu_max'] - 0.857272) <= 1e-5, fl
     print('[PASS] jump borders: ' + '; '.join(out))
 
 

@@ -1,4 +1,4 @@
-"""An LC tank over one million periods against cos(w t), C++ backend: the end state of an unrecorded run, and 100
+"""An LC tank over one million periods against cos(w t): the end state of an unrecorded run, and 100
 samples of the capacitor voltage with its rms from a recorded one.
 
     python -B -m tests.core.test_long_run"""

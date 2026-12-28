@@ -10,7 +10,7 @@
   clamp           the clamp diode 3 % and 0.3 % below the overshoot peak
   floquet         the largest Floquet multiplier of the P1 doubler orbit as its ESR goes to zero
 
-Every line prints the engine's value (both backends) and the reference: the exact piecewise solution of the full
+Every line prints the engine's value and the reference: the exact piecewise solution of the full
 network in 50 digits (mp_reference, no engine code) or the closed form named in the case."""
 import sys
 import warnings
@@ -25,7 +25,6 @@ from tests.support import frozen as FX
 from tests.support.outcomes import events_signature
 
 INF = float('inf')
-BACKENDS = ('cpp',)
 
 
 def _worst_state(o, ref):
@@ -37,34 +36,32 @@ def sweep(rs=(1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12)):
     for r in rs:
         el, g, T = circuits.share2d(r)
         ref = runner.ref_run(el, g, T)
-        for be in BACKENDS:
-            o = runner.run_engine(P, el, g, T)
-            if 'error' in o:
-                print('sweep r %.0e %-6s: %s' % (r, be, o['error'][:150]))
-                continue
-            print('sweep r %.0e %-6s: worst capacitor voltage error at T %.1e of 10 V, reported bound %.1e' % (
-                r, be, _worst_state(o, ref), o['stiffness']))
+        o = runner.run_engine(P, el, g, T)
+        if 'error' in o:
+            print('sweep r %.0e: %s' % (r, o['error'][:150]))
+            continue
+        print('sweep r %.0e: worst capacitor voltage error at T %.1e of 10 V, reported bound %.1e' % (
+            r, _worst_state(o, ref), o['stiffness']))
 
 
 def small_resistor():
     # C1 10 V closes at T/2 through S (1e-9) onto Cb; Cb -- R2 -- Cc; Rl from Cc.  Closed form of the limit:
     # v(T) = 10 / 2.1 exp(-T/2 / (Rl Ctot)); the fast transient lasts about 1e-15 s, its own effect is about 1e-13
     for r2, Rl in ((1e-10, 1e4), (2.0 ** -33, 2.0 ** 13), (1e-11, 1e4)):
-        for be in BACKENDS:
-            el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, INF, 'g'),
-                  ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r2), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
-                  ('R', 'Rl', 'c', '0', Rl)]
-            sim = P.Simulator(mp_reference.to_pwlsim(P, el), 1e-3, {'g': [(0.5e-3, 1e-3)]})
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                r = sim.transient(1e-3, nsamp=4)
-            V = 10 / 2.1 * np.exp(-0.5e-3 / (Rl * 2.1e-6))
-            v = r.value('Cc.v', 'end')
-            print('small_resistor %-6s R2 %.3e Rl %g: v_Cc(T) %.12f, closed form %.12f, relative error %.1e, '
-                  'reported bound %.1e' % (be, r2, Rl, v, V, abs(v - V) / V, r.info['stiffness']))
+        el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, INF, 'g'),
+              ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r2), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
+              ('R', 'Rl', 'c', '0', Rl)]
+        sim = P.Simulator(mp_reference.to_pwlsim(P, el), 1e-3, {'g': [(0.5e-3, 1e-3)]})
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r = sim.transient(1e-3, nsamp=4)
+        V = 10 / 2.1 * np.exp(-0.5e-3 / (Rl * 2.1e-6))
+        v = r.value('Cc.v', 'end')
+        print('small_resistor R2 %.3e Rl %g: v_Cc(T) %.12f, closed form %.12f, relative error %.1e, '
+              'reported bound %.1e' % (r2, Rl, v, V, abs(v - V) / V, r.info['stiffness']))
 
 
-def _clamp(k2, delta, be):
+def _clamp(k2, delta):
     r1 = 2.0 ** -30
     pk = float(circuits.dip2_peak(r1, r1 * k2)[0])
     el, g, T = circuits.dip2(r1, r1 * k2, pk * (1 - delta), r1)
@@ -72,21 +69,19 @@ def _clamp(k2, delta, be):
 
 
 def short_clamp():
-    for be in BACKENDS:
-        o, ref = _clamp(4.0, 1e-3, be)
-        if 'error' in o:
-            print('short_clamp %-6s: %s' % (be, o['error'][:150]))
-            continue
-        print('short_clamp %-6s: clamp charge %.4e C (reference %.4e), worst state error %.1e, reported bound %.1e'
-              % (be, o['charge']['Dcl'], ref['charge']['Dcl'], _worst_state(o, ref), o['stiffness']))
+    o, ref = _clamp(4.0, 1e-3)
+    if 'error' in o:
+        print('short_clamp: %s' % o['error'][:150])
+        return
+    print('short_clamp: clamp charge %.4e C (reference %.4e), worst state error %.1e, reported bound %.1e'
+          % (o['charge']['Dcl'], ref['charge']['Dcl'], _worst_state(o, ref), o['stiffness']))
 
 
 def clamp():
     for delta in (0.03, 0.003):
-        for be in BACKENDS:
-            o, ref = _clamp(1.0, delta, be)
-            what = o['error'][:150] if 'error' in o else 'clamp charge %.4e C' % o['charge']['Dcl']
-            print('clamp %-6s %g below the peak: %s (reference %.4e)' % (be, delta, what, ref['charge']['Dcl']))
+        o, ref = _clamp(1.0, delta)
+        what = o['error'][:150] if 'error' in o else 'clamp charge %.4e C' % o['charge']['Dcl']
+        print('clamp %g below the peak: %s (reference %.4e)' % (delta, what, ref['charge']['Dcl']))
 
 
 def pump_reference(elements, gates, period):
@@ -107,30 +102,28 @@ def pump_reference(elements, gates, period):
 def pump(r=1e-9):
     el, gates, T = circuits.pump(r)
     _, reference = pump_reference(el, gates, T)
-    for be in BACKENDS:
-        sim = P.Simulator(mp_reference.to_pwlsim(P, el, 'pump'), T, gates)
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            try:
-                o = sim.steady_state()
-                print('pump %-6s: steady state, avg v(c1) %.10f (reference %.10f)' %
-                      (be, o.avg('v(c1)'), reference))
-            except Exception as e:
-                print('pump %-6s: %s: %s' % (be, type(e).__name__, str(e)[:200]))
+    sim = P.Simulator(mp_reference.to_pwlsim(P, el, 'pump'), T, gates)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        try:
+            o = sim.steady_state()
+            print('pump: steady state, avg v(c1) %.10f (reference %.10f)' %
+                  (o.avg('v(c1)'), reference))
+        except Exception as e:
+            print('pump: %s: %s' % (type(e).__name__, str(e)[:200]))
 
 
 def threshold():
     el, g, T = circuits.share2d(1e-6)
     ref = runner.ref_run(el, g, T)
     for tol in (1e-11, 1.5e-11, 2e-11, 5e-11, 1e-10):
-        for be in BACKENDS:
-            o = runner.run_engine(P, el, g, T, tol_event=tol)
-            if 'error' in o:
-                print('threshold %-6s tol_event %.1e: %s' % (be, tol, o['error'][:150]))
-                continue
-            print('threshold %-6s tol_event %.1e: v_Cc2(T) %.10f (reference %.10f), worst state error %.1e, '
-                  'reported bound %.1e' % (be, tol, o['state']['Cc2'], ref['state']['Cc2'], _worst_state(o, ref),
-                                           o['stiffness']))
+        o = runner.run_engine(P, el, g, T, tol_event=tol)
+        if 'error' in o:
+            print('threshold tol_event %.1e: %s' % (tol, o['error'][:150]))
+            continue
+        print('threshold tol_event %.1e: v_Cc2(T) %.10f (reference %.10f), worst state error %.1e, '
+              'reported bound %.1e' % (tol, o['state']['Cc2'], ref['state']['Cc2'], _worst_state(o, ref),
+                                       o['stiffness']))
 
 
 def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
@@ -139,21 +132,20 @@ def floquet(rs=(1e-4, 1e-5, 1e-6, 1e-7, 1e-8)):
     to that of the R = 0 orbit)."""
     d = FX.load('doubler_jump_0p4171')
 
-    def mu(R, be):
+    def mu(R):
         e = FX.with_esr(d, 'C1', R) if R > 0 else d
         sim = P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']), h=e['h'], **dict(e['kw']))
         with warnings.catch_warnings():
             warnings.simplefilter('ignore')
             return sim.steady_state(tol=1e-9).info['floquet']['mu_max']
 
-    for be in BACKENDS:
-        m0 = mu(0.0, be)
-        b = np.mean([(mu(R, be) - m0) / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)])
-        for R in rs:
-            print('floquet %-6s R %.0e: mu_max - mu(0) - b R = %+.1e (mu(0) %.13f)' % (be, R, mu(R, be) - m0 - b * R, m0))
+    m0 = mu(0.0)
+    b = np.mean([(mu(R) - m0) / R for R in (2e-1, 1e-1, 5e-2, 2.5e-2)])
+    for R in rs:
+        print('floquet R %.0e: mu_max - mu(0) - b R = %+.1e (mu(0) %.13f)' % (R, mu(R) - m0 - b * R, m0))
 
 
-def _perturbed(label, make, t_end, x0, be, count=4, factor=4.0):
+def _perturbed(label, make, t_end, x0, count=4, factor=4.0):
     """The switching sequence of a run from x0 against runs from x0 moved by `factor` times the error the run reports
     (info['stiffness'], relative per base step) in every state, with random signs: the discrete outcome must not hang
     on noise at the level of the arithmetic's own error."""
@@ -168,37 +160,36 @@ def _perturbed(label, make, t_end, x0, be, count=4, factor=4.0):
         for _ in range(count):
             moved = {k: v + factor * sigma * max(abs(v), floor) * rng.choice((-1.0, 1.0)) for k, v in x0.items()}
             changed += events_signature(make().transient(t_end, x0=moved, nsamp=4)) != ref
-    print('noise %-6s %-26s %3d events, start moved by %g x %.1e: %d of %d sequences differ'
-          % (be, label, len(ref), factor, sigma, changed, count))
+    print('noise %-26s %3d events, start moved by %g x %.1e: %d of %d sequences differ'
+          % (label, len(ref), factor, sigma, changed, count))
     return changed
 
 
 def noise(rs=(0.0, 1e-2, 1e-4, 1e-6, 1e-7, 1e-8)):
     """Discrete outcomes against starts moved by a few units of the reported error: the near-ideal circuits of this
     file and of tests/core/test_near_ideal_finite, and the P1 doubler orbit (start from its steady state) at the ESR
-    values of the P1 table, both backends."""
+    values of the P1 table."""
     d = FX.load('doubler_jump_0p4171')
     cases = [('share2d %g' % r, circuits.share2d(r)) for r in (1e-6, 1e-9, 1e-12)]
     cases += [('pump 1e-9', circuits.pump(1e-9)), ('three_diode_loop 1e-9', circuits.three_diode_loop(1e-9))]
     failed = 0
-    for be in BACKENDS:
-        for label, (elements, gates, period) in cases:
-            def make(e=elements, g=gates, p=period):
-                return P.Simulator(mp_reference.to_pwlsim(P, e), p, g)
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                x0 = make().transient(period, nsamp=2).state('start')
-            failed += _perturbed(label, make, period, x0, be)
-        for R in rs:
-            e = FX.with_esr(d, 'C1', R) if R > 0 else d
+    for label, (elements, gates, period) in cases:
+        def make(e=elements, g=gates, p=period):
+            return P.Simulator(mp_reference.to_pwlsim(P, e), p, g)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            x0 = make().transient(period, nsamp=2).state('start')
+        failed += _perturbed(label, make, period, x0)
+    for R in rs:
+        e = FX.with_esr(d, 'C1', R) if R > 0 else d
 
-            def make(e=e):
-                return P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']),
-                                   h=e['h'], **dict(e['kw']))
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')
-                x0 = make().steady_state(tol=1e-9).state('start')
-            failed += _perturbed('P1 R %.0e' % R, make, e['T'], x0, be)
+        def make(e=e):
+            return P.Simulator(FX.load_circuit(e['circuit'], P), e['T'], FX.load_gates(e['gates']),
+                               h=e['h'], **dict(e['kw']))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            x0 = make().steady_state(tol=1e-9).state('start')
+        failed += _perturbed('P1 R %.0e' % R, make, e['T'], x0)
     print('noise: %d perturbed runs changed their switching sequence' % failed)
     return failed
 

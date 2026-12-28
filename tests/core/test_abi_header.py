@@ -2,7 +2,7 @@
 
 Compared: every exported function (argument count and types, return type), every struct (fields, their order, types
 and array lengths) and every status number (its name and value in pwlsim._core.Status, and the exception class the
-backend raises for it).  The declarations are collected by running the binding code of pwlsim._core, and of
+engine raises for it).  The declarations are collected by running the binding code of pwlsim._core, and of
 tests/support/core_kernels.py for the kernels only tests call, on an object that records what is set; the library is not
 loaded.  Every difference is printed."""
 from __future__ import annotations
@@ -103,7 +103,7 @@ def bound():
 
 
 def raised(number):
-    """the class of the exception the backend raises for a status number"""
+    """the class of the exception the engine raises for a status number"""
     lib = types.SimpleNamespace(pwl_engine_error_details_json=lambda eng: json.dumps(
         dict(status=number, message='text')).encode())
     try:

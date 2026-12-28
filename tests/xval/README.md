@@ -1,6 +1,6 @@
 # External simulator cross-validation
 
-The runner drives ngspice and standalone SIMPLIS serially. Each run imports the requested engine in one Python process and launches at most one external solver at a time. Numerical disagreements and convergence failures are recorded for each circuit. The judged three-way tables of the current tree are in [tests/elements/RESULTS.md](../../../../elements/RESULTS.md).
+The runner drives ngspice and standalone SIMPLIS serially. Each run imports the requested engine in one Python process and launches at most one external solver at a time. Numerical disagreements and convergence failures are recorded for each circuit. The judged three-way tables of the current tree are in [tests/elements/RESULTS.md](../elements/RESULTS.md).
 
 ## Run
 
@@ -41,7 +41,7 @@ The open-loop FX buck uses a moving trailing PWM edge. E's closed-loop type-III 
 
 ## Rebuild the published tables
 
-Run `python -B -m tests.xval.findings.triage_replay [--engine <source tree>] --results <run-directory>` for each engine to append F's unmodified verdicts. `report.py --tagged <tagged-run> --merged <merged-run> --out <directory>` then writes the tables and numeric ledgers without launching a simulator. The optional `--tagged-rechecks` and `--merged-rechecks` replace complete named case records from focused reruns. The published set rechecks the six cases with pulse/charge/flux threshold readouts after handling an exact equality as the observed crossing. The supplemental four-element and raw-writer reductions can be included using `--tagged-moments`, `--merged-moments` and `--writer-replay`.
+Run `python -B -m tests.xval.findings.triage_replay [--engine <source tree>] --results <run-directory>` for each source tree to append F's unmodified verdicts. `report.py --tagged <tagged-run> --merged <merged-run> --out <directory>` then writes the tables and numeric ledgers without launching a simulator. The optional `--tagged-rechecks` and `--merged-rechecks` replace complete named case records from focused reruns. The published set rechecks the six cases with pulse/charge/flux threshold readouts after handling an exact equality as the observed crossing. The supplemental four-element and raw-writer reductions can be included using `--tagged-moments`, `--merged-moments` and `--writer-replay`.
 
 ## Acceptance rule and error bars
 

@@ -6,8 +6,8 @@ same duty with 20 mV hysteresis (relay chattering, every tool on its own ladder)
 20 mV.  Every quantity (end state, window means and peak of a 5 ms transient from rest; the engine's steady state
 against the tools' window means) passes the acceptance rule (tests.xval.metrics.three_way_verdict: IN / NEAR, bars
 from each tool's own refinement; for hysteresis 0 each tool's value is the first-order Richardson limit h -> 0 of
-its hysteresis ladder, its bar the change of that limit).  The engine's second route (precision='full') agrees to 1e-9.  A tool is left out only
-when it is absent (pwlx.toolpaths, PLECS unconfigured); with none the test is skipped, with one the engine
+its hysteresis ladder, its bar the change of that limit).  The engine's second route (precision='full') agrees to 1e-9.  A tool is left out
+only when it is absent (pwlx.toolpaths, PLECS unconfigured); with none the test is skipped, with one the engine
 must lie within that tool's own bar (d_ref: the IN band).  A failed engine steady state is a failed row.  The
 ladder's estimator (Richardson limit for a bias smooth in h, last level for alternating levels) is checked on
 synthetic ladders without a tool.  About 22

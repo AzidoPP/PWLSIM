@@ -23,7 +23,7 @@ from tests.support import core_kernels
 from tests.support import frozen as FX
 
 
-def simulator(backend):
+def simulator():
     st = FX.load('src_xf_vf1e-04')['states']
     period = 2 * math.pi / st['F']
     t_on = 1.02 * st['th_fw']
@@ -42,7 +42,7 @@ def shoot_through_key(net):
 
 
 def test_pivot_bound():
-    sim = simulator('cpp')
+    sim = simulator()
     G, _, _ = mna.configuration_matrices(sim.net, shoot_through_key(sim.net))
     n = len(G)
     row = np.abs(G).max(axis=1)
@@ -58,7 +58,7 @@ def test_pivot_bound():
 
 
 def test_reduced():
-    sim = simulator('cpp')
+    sim = simulator()
     a = sim.configuration(shoot_through_key(sim.net))
     size = float(np.abs(a.M).sum(axis=0).max())
     print('  %d constraint row(s), |M|_1 %.2e' % (len(a.constraint_kinds), size))

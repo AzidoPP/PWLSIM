@@ -14,14 +14,14 @@ import numpy as np
 
 from tests.support import bars
 from . import _harness as H
-from ._harness import BE, INF, P, check, quiet
+from ._harness import INF, P, check, quiet
 
 mp.mp.dps = 40
 
 KNOWN_DEFECTS = {}
 
 
-def _buck(be, ron=0.05, rd=0.02):
+def _buck(ron=0.05, rd=0.02):
     T = 1e-5
     c = P.Circuit()
     c.V('Vin', 'in', '0', 24.0)
@@ -35,12 +35,12 @@ def _buck(be, ron=0.05, rd=0.02):
 
 
 def long_run():
-    """20000 periods (cpp; 3000 on the slower Python backend) of a stable buck from rest: the end state equals the
+    """20000 periods of a stable buck from rest: the end state equals the
     periodic orbit (contraction per period about 0.97: the start error decays below 1e-12), the energy balance of the
     whole run closes"""
-    sim = _buck(BE)
+    sim = _buck()
     T = sim.T
-    n_per = 20000 if BE == 'cpp' else 3000
+    n_per = 20000
     t0 = time.perf_counter()
     r = sim.transient(n_per * T, nsamp=1)
     dt = time.perf_counter() - t0
@@ -88,12 +88,12 @@ def restart_determinism():
     """the same transient twice (same simulator, fresh simulator), split at 7 arbitrary instants and at event instants
     and continued from the final state / configuration / gates: the same event count, states and event instants within
     bars.TOOL_RESOLUTION of the scale (tests/support/bars.py; T for the instants)"""
-    sim = _buck(BE)
+    sim = _buck()
     T = sim.T
     t_end = 40 * T
     r1 = sim.transient(t_end, nsamp=4)
     r2 = sim.transient(t_end, nsamp=4)
-    r3 = _buck(BE).transient(t_end, nsamp=4)
+    r3 = _buck().transient(t_end, nsamp=4)
     x1 = np.asarray(r1.x1)
     sc = float(np.max(np.abs(x1)))
     # repeated runs (warm and fresh caches): two computations, bars.TOOL_RESOLUTION (tests/support/bars.py)
@@ -121,7 +121,7 @@ def steady_tolerance_sweep():
     (no plateau: |x(tol) - x(1e-13)| <= 10 x tol)"""
     xs, out = {}, []
     for tol in (1e-6, 1e-8, 1e-10, 1e-12, 1e-13):
-        sim = _buck(BE)
+        sim = _buck()
         r = sim.steady_state(tol=tol)
         x0 = np.asarray(r.x0, float)
         sc = float(np.max(np.abs(x0)))

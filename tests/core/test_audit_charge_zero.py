@@ -4,7 +4,7 @@ Case (data/resonant_bridge_orbit.json): a full bridge with series C_r + L_r, a t
 junction charges (CQ), 18 V input, 250 V output, at f = 74642.0034918608 Hz and a periodic state of it.  At t = 7.265 ns the body diodes Q2.bd and Q3.bd turn on
 together; right after it Q3.bd carries -0.0215 A for a few femtoseconds (stiff mode; its stored charge q rises at
 once: 4e-14 C after 0.1 ps) and its q at the piece start is zero up to round-off (-2.7e-29 C in the stored state,
-+1.8e-33 C in the Python backend's state, same orbit to 1e-9 of the state scales).  The audit (result.py / result.cpp)
++1.8e-33 C in another state of the same orbit, equal to 1e-9 of the state scales).  The audit (result.py / result.cpp)
 counts q as zero within the floor of the engine's own q = 0 guard (CIRCUIT_SCALE_FLOOR x charge scale), and a
 conducting charge-controlled diode with q in that band is charge-controlled: both states pass.
 
@@ -27,7 +27,7 @@ def _case():
     return F.load_case(DATA, P)
 
 
-def _record(be, x0):
+def _record(x0):
     d = _case()
     sim = P.Simulator(d['ckt'], d['T'], d['gates'])
     r = sim.transient(d['T'], x0=x0, key0=d['key0'], record=True, nsamp=d['nsamp'], gv0=d['gv0'])
@@ -35,23 +35,20 @@ def _record(be, x0):
 
 
 def test_recorded_orbit():
-    """one period recorded from the returned state: the audit passes on both backends, same event count"""
+    """one period recorded from the returned state: the audit passes"""
     d = _case()
-    runs = {}
-    for be in ('cpp',):
-        sim, r = _record(be, d['x0'])
-        au = r.audit()
-        assert au['ok'], '%s: audit %r' % (be, au)
-        runs[be] = r
-        # the case is the one the test is about: Q3.bd turns on with zero stored charge inside the period
-        assert any(ch[:3] == ('Q3.bd', 0, 1) for ev in r.events for ch in ev['changes']), \
-            '%s: Q3.bd does not turn on in the period' % be
-    print('[PASS] recorded orbit audits ok on both backends (%d events)' % len(runs['cpp'].events))
+    sim, r = _record(d['x0'])
+    au = r.audit()
+    assert au['ok'], 'audit %r' % au
+    # the case is the one the test is about: Q3.bd turns on with zero stored charge inside the period
+    assert any(ch[:3] == ('Q3.bd', 0, 1) for ev in r.events for ch in ev['changes']), \
+        'Q3.bd does not turn on in the period'
+    print('[PASS] recorded orbit audits ok (%d events)' % len(r.events))
 
 
 def test_sign_symmetric():
     """every stored charge that is zero up to round-off (|q| < 1e-20 C) set to +1e-29 C or -1e-29 C: the same
-    verdict (ok) on both backends"""
+    verdict (ok)"""
     d = _case()
     sim0 = P.Simulator(d['ckt'], d['T'], d['gates'])
     names = list(sim0.state_names)
@@ -64,10 +61,9 @@ def test_sign_symmetric():
         x = np.array(d['x0'], float)
         for i in zero_q:
             x[i] = sgn * 1e-29
-        for be in ('cpp',):
-            _, r = _record(be, x)
-            au = r.audit()
-            verdicts[(be, sgn)] = (au['ok'], au['i_diode'])
+        _, r = _record(x)
+        au = r.audit()
+        verdicts[sgn] = (au['ok'], au['i_diode'])
     oks = {k: v[0] for k, v in verdicts.items()}
     assert all(oks.values()), verdicts
     print('[PASS] audit verdict independent of the sign of round-off charges: %r' % verdicts)

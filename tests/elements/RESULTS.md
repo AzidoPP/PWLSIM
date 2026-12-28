@@ -6,7 +6,7 @@ separately; OUT / ROUTE-OUT / ENGINE-ERROR fail; SINGLE (one usable reference to
 no second engine route), NOREF (no tool value) and UNRESOLVED (the tools disagree on a discrete outcome)
 are neither passed nor failed. Error bars: tests/xval/README.md, section Acceptance rule.
 
-Engine `pwlsim 0.9.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3); ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
+Engine `pwlsim 0.9.0` (Python 3.12.14, numpy 1.26.4, scipy 1.16.3); ngspice `ngspice-46 : Circuit level simulation program`; SIMPLIS `simplis (SIMetrix 8.40)`; PLECS `PLECS 5.0.6`.
 
 ## Steps
 
@@ -19,12 +19,12 @@ Engine `pwlsim 0.9.0` (backend cpp; Python 3.12.14, numpy 1.26.4, scipy 1.16.3);
 | xval-writer | 0 | 0.2 |  |
 | xval-smallsignal | 0 | 19.2 |  |
 | xval-general | 0 | 10.5 |  |
-| route-corpus | 0 | 0.1 | engine only, Python backend |
-| route-analytic | 0 | 0.1 | engine only, Python backend |
-| route-periodic | 0 | 0.1 | engine only, Python backend |
-| route-device | 0 | 0.0 | engine only, Python backend |
-| route-writer | 0 | 0.0 | engine only, Python backend |
-| route-general | 0 | 2.4 | engine only, Python backend |
+| route-corpus | 0 | 0.1 | engine only |
+| route-analytic | 0 | 0.1 | engine only |
+| route-periodic | 0 | 0.1 | engine only |
+| route-device | 0 | 0.0 | engine only |
+| route-writer | 0 | 0.0 | engine only |
+| route-general | 0 | 2.4 | engine only |
 | threeway | 0 | 5.1 | exit 1 = a case not passed |
 | element-tests | 0 | 0.0 | engine-only closed forms |
 | acceptance-test | 0 | 0.0 | the verdict function on hand-made cases |
@@ -161,7 +161,7 @@ Deviations relative to the largest |trace| of the signal (complex quantities: dB
 | case | SINGLE | NO-ROUTE | NOREF | tools without a value | reason as far as known |
 |---|---|---|---|---|---|
 | smallsignal/closed-type-III | 30 | 9 | 0 | ngspice: N/A requested SIMPLIS-FX | SINGLE at the SIMPLIS-FX frequencies without a PLECS point; the PLECS model of the loop (xval/plecs_fx.closed_type3: physical buck, compensator, reset ramp, C-Script latch with a zero-crossing guard) runs at the coherent frequencies 50 / 500 / 5000 Hz |
-| smallsignal/open-PWM | 30 | 9 | 0 | ngspice: N/A requested SIMPLIS-FX | SINGLE at the SIMPLIS-FX frequencies (PLECS FRA runs only at 50 / 500 / 5000 Hz, ngspice has no FX); NO-ROUTE at the 3 PLECS frequencies: the runner has no second engine route for small-signal (the Python-backend route covers the compare() groups only; the FRA second method is G7 work) |
+| smallsignal/open-PWM | 30 | 9 | 0 | ngspice: N/A requested SIMPLIS-FX | SINGLE at the SIMPLIS-FX frequencies (PLECS FRA runs only at 50 / 500 / 5000 Hz, ngspice has no FX); NO-ROUTE at the 3 PLECS frequencies: the runner has no second engine route for small-signal (the second route covers the compare() groups only; the FRA second method is G7 work) |
 | general/ac-capacitor-loop | 2 | 0 | 0 | plecs: UnsupportedModel | not analysed |
 
 ## References outside their own bar from the closed form (left out of d_ref)

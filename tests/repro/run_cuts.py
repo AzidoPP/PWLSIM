@@ -1,4 +1,4 @@
-"""Runs cut at an instant and continued from their end_state that differ from the uncut run.  Prints, per backend, the events of
+"""Runs cut at an instant and continued from their end_state that differ from the uncut run.  Prints the events of
 both; the two lines of a case should agree.
 
 touching_trigger: a source comes down to the threshold of a rising and a falling trigger exactly at a corner and rises again.  The
@@ -21,7 +21,7 @@ T = 1e-3
 INF = float("inf")
 
 
-def touching_trigger(be):
+def touching_trigger():
     c = P.Circuit("trigger at a corner")
     c.V("v", "s", "0", P.PWL([0.0, 3 * T / 10, 4 * T / 10, T], [2.0, 1.0, 0.0, 5.0]))
     c.SW("sw", "s", "n", 0.0, INF, "g")
@@ -32,7 +32,7 @@ def touching_trigger(be):
     return sim, 3 * T / 10, 4 * T / 10
 
 
-def beside_threshold(be):
+def beside_threshold():
     c = P.Circuit("diode beside its threshold")
     c.V("v", "s", "0", P.PWL([0.0, 3 * T / 8, T / 2, 7 * T / 8, T], [4.0, 1.0, 4.0, 3.0, 4.0]))
     c.R("rs", "s", "a", 1e-9)
@@ -46,14 +46,13 @@ def beside_threshold(be):
 
 def main():
     for case in (touching_trigger, beside_threshold):
-        for be in ("cpp",):
-            sim, cut, corner = case(be)
-            whole = sim.transient(T, nsamp=2)
-            first = sim.transient(cut, nsamp=2)
-            for name, runs in (("uncut", (whole,)), ("cut", (first, sim.transient(T, start=first.end_state, nsamp=2)))):
-                seen = ["%.2g %s" % ((e["t"] - corner) / T, "/".join(n for _, n in e["triggered"]) or e["changes"])
-                        for r in runs for e in r.events if abs(e["t"] - corner) < 1e-3 * T]
-                print("%-17s %-6s %-6s %s" % (case.__name__, be, name, ", ".join(seen) or "nothing"))
+        sim, cut, corner = case()
+        whole = sim.transient(T, nsamp=2)
+        first = sim.transient(cut, nsamp=2)
+        for name, runs in (("uncut", (whole,)), ("cut", (first, sim.transient(T, start=first.end_state, nsamp=2)))):
+            seen = ["%.2g %s" % ((e["t"] - corner) / T, "/".join(n for _, n in e["triggered"]) or e["changes"])
+                    for r in runs for e in r.events if abs(e["t"] - corner) < 1e-3 * T]
+            print("%-17s %-6s %s" % (case.__name__, name, ", ".join(seen) or "nothing"))
 
 
 if __name__ == "__main__":

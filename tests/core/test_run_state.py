@@ -20,8 +20,8 @@ def near(got, want, bar, what):
 
 
 def check(name, build, periods, bar, jacobian=False):
-    """build(backend) -> simulator"""
-    sim = build('cpp')
+    """build() -> simulator"""
+    sim = build()
     recorded, run = sim.transient(periods * sim.T), sim.transient(periods * sim.T, record=False)
     near(run['x'], recorded.x1, bar, name + ' end state')
     near(run['x_start'], recorded.x0, bar, name + ' start state')
@@ -44,21 +44,21 @@ def check(name, build, periods, bar, jacobian=False):
     print('[PASS] %s: %d periods%s' % (name, periods, ' and the Jacobian of one' if jacobian else ''))
 
 
-def multiplier(be):
+def multiplier():
     ckt, gates, T, _ = greinacher(stages=2)
     return P.Simulator(ckt, T, gates, steps=64)
 
 
-def full_bridge(be):
+def full_bridge():
     ckt, gates, T, _ = lcc_fb()
     return P.Simulator(ckt, T, gates, steps=80)
 
 
-def coupled(be):
+def coupled():
     return P.Simulator(coupled_charge(), 1e-5, {}, steps=50)
 
 
-def start_jump(be):
+def start_jump():
     """C2 starts 10 V across an ideal diode that clamps at 0.7 V"""
     ckt = P.Circuit('StartJump')
     ckt.V('V1', 'p', '0', 10.0)

@@ -16,7 +16,7 @@ Tool locations (ngspice, SIMPLIS, the PLECS XML-RPC URL and PLECS_server.exe) co
 variables, tools.local.json (template tools.local.example.json), PATH. -Plecs overrides the URL; a tool that is not
 found is a named SKIP in the step logs, not a failure.
 
-Run from a source tree whose C++ core is built (build.ps1).  Steps: xval runner per group (ngspice, SIMPLIS, PLECS), the
+Run from a source tree whose core is built (build.ps1).  Steps: xval runner per group (ngspice, SIMPLIS, PLECS), the
 second engine route (precision='full', engine only), the element three-way table, the engine-only element tests, the
 judge (tests.xval.crosscheck), the tables and the diff (tests.elements.baseline).
 

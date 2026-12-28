@@ -13,7 +13,7 @@ import numpy as np
 from scipy.linalg import expm
 
 from . import _harness as H
-from ._harness import BE, INF, P, check, expect_error, quiet
+from ._harness import INF, P, check, expect_error, quiet
 
 KNOWN_DEFECTS = {}
 
@@ -36,7 +36,7 @@ def closure(sim, r, nper=1, scale=None):
     return float(np.max(np.abs(x1 - x0))) / sc
 
 
-def _pcm(be, D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
+def _pcm(D, Ipk=5.0, Vin=10.0, L=10e-6, T=1e-5):
     c = P.Circuit()
     c.V('Vin', 'in', '0', Vin)
     c.SW('S1', 'in', 'sw', 0.0, INF, 'q')
@@ -120,7 +120,7 @@ def pcm_above_half_duty():
     for D, want in plain.items():
         f, a, b = _pcm_map(D)
         iv = Ipk - a * D
-        sim = _pcm(BE, D)
+        sim = _pcm(D)
         r = sim.steady_state(tol=1e-11, orbit='any', n_init=0, x0={'L1.i': iv - 0.05})
         il = H.state(sim, r.x0, 'L1.i')
         # to the event-location resolution of the comparator instant (bisect_rtol 1e-10)
@@ -161,7 +161,7 @@ def pcm_above_half_duty():
     return '; '.join(out)
 
 
-def _pcm_rc(be, hyst):
+def _pcm_rc(hyst):
     """buck 12 V -> R 4 Ohm || C 100 uF, L 22 uH, 100 kHz clock with a 50 % pulse setting a reset-dominant latch,
     comparator i_L = 2.8 A (hysteresis hyst) resetting it"""
     c = P.Circuit()
@@ -185,10 +185,10 @@ def pcm_wide_set_pulse():
     comparator resets, the latch sets again at once): the transient runs through Filippov sliding segments (events
     'sliding', lam in [0, 1]) and the plain steady state returns the period-2 attractor (one segment per two
     periods), stable (tests/core/test_sliding.py checks the segments against an independent reference)."""
-    sim = _pcm_rc(BE, 0.02)
+    sim = _pcm_rc(0.02)
     err = expect_error('hysteresis 20 mV, plain solve', (P.UnstableOrbitError,), sim.steady_state, max_transient=500)
     assert err.attractor == 'aperiodic' and 'closest k-period repetition' in str(err), err
-    sim = _pcm_rc(BE, 0.0)
+    sim = _pcm_rc(0.0)
     tr = sim.transient(5e-4, nsamp=10)
     sl = [e for e in tr.events if e.get('kind') == 'sliding']
     assert sl and all(0.0 <= e['lam_min'][0] <= e['lam_max'][0] <= 1.0 for e in sl), sl
@@ -207,7 +207,7 @@ def pcm_period_two():
     # x: i at the start of the reaching period; rises to Ipk at t = (Ipk - x) / m1, falls to y = Ipk - m2 (T - t);
     # the next period does not reach: x = y + m1 T  ->  x = Ipk - m2 T + m2 (Ipk - x) / m1 + m1 T
     x = (Ipk - m2 * T + m2 * Ipk / m1 + m1 * T) / (1 + m2 / m1)
-    sim = _pcm(BE, D)
+    sim = _pcm(D)
     r = sim.steady_state(tol=1e-11, nper=2, orbit='any')
     il = H.state(sim, r.x0, 'L1.i')
     lo = x - m1 * T
@@ -221,7 +221,7 @@ def pcm_period_two():
     return 'period-2 orbit through %.6f A (closed form %.6f / %.6f, %.1e), closure %.1e' % (il, x, lo, e1, e2)
 
 
-def _boundary(be, Vo, i0):
+def _boundary(Vo, i0):
     Vin, D, L, T = 10.0, 0.4, 10e-6, 1e-5
     c = P.Circuit()
     c.V('Vin', 'in', '0', Vin)
@@ -238,16 +238,16 @@ def ccm_dcm_boundary():
     below: the current grows by a fixed amount per period, no orbit (ConvergenceError); above: DCM, i(0) = 0"""
     out = []
     for i0 in (0.0, 1.0):
-        sim = _boundary(BE, 4.0, i0)
+        sim = _boundary(4.0, i0)
         r = sim.steady_state(tol=1e-10)
         il = H.state(sim, r.x0, 'L1.i')
         assert il >= -1e-12, il
         e = closure(sim, r, scale=max(1.0, il))
         assert e <= 1e-12, e
         out.append('boundary from %g A: orbit through %.3g A, closure %.1e' % (i0, il, e))
-    sim = _boundary(BE, 4.0 - 1e-3, 0.0)
+    sim = _boundary(4.0 - 1e-3, 0.0)
     expect_error('below the boundary', (P.ConvergenceError,), sim.steady_state, tol=1e-10)
-    sim = _boundary(BE, 4.0 + 0.1, 1.0)
+    sim = _boundary(4.0 + 0.1, 1.0)
     r = sim.steady_state(tol=1e-10)
     check('DCM start', [H.state(sim, r.x0, 'L1.i')], [0.0], scale=1.0)
     return '; '.join(out) + '; below: ConvergenceError; above (0.1 V): DCM'
@@ -260,7 +260,7 @@ def drift_to_dcm():
     map has a direction of multiplier 1: plain periods follow the drift)"""
     out = []
     for dv, i0 in ((1e-2, 1.0), (1e-3, 0.05), (1e-3, 1.0)):
-        sim = _boundary(BE, 4.0 + dv, i0)
+        sim = _boundary(4.0 + dv, i0)
         tr = sim.transient(1100 * sim.T, nsamp=2)
         assert tr.value('L1.i', 'end') == 0.0, tr.value('L1.i', 'end')
         r = sim.steady_state(tol=1e-10)
@@ -269,7 +269,7 @@ def drift_to_dcm():
     return 'converged: ' + ', '.join(out)
 
 
-def _tank(be, ratio):
+def _tank(ratio):
     T = 1e-3
     w0 = 2 * math.pi * ratio / T
     L = 1e-3
@@ -283,7 +283,7 @@ def _tank(be, ratio):
     return P.Simulator(c, T, {'g': [(0, T / 2)], 'gn': [(T / 2, T)]}), L, C, T
 
 
-def _tiny_injection(be, Rinj, T=5e-6):
+def _tiny_injection(Rinj, T=5e-6):
     c = P.Circuit()
     c.V('V1', 'a', '0', 4.0)
     c.R('R1', 'a', 'n1', 2.0)
@@ -304,7 +304,7 @@ def tiny_excursion_state():
     DC-driven circuit whose capacitor sits across an inductor (orbit v_C = 0)"""
     out = []
     for Rinj in (4e5, 4e7, 4e9):
-        sim = _tiny_injection(BE, Rinj)
+        sim = _tiny_injection(Rinj)
         r = sim.steady_state()
         e1 = closure(sim, r, scale=2.0)
         assert e1 <= 1e-12, e1
@@ -335,7 +335,7 @@ def lossless_tank_orbit():
     """an undamped LC tank (natural frequency 2.5 / T) driven by a square wave: multipliers on the unit circle but
     not 1, one periodic orbit, by the exact two-piece map; PLECS steady-state analysis (same circuit, ideal switches):
     i(0) = -0.0318309886 A, v(0) = 0.5 V, the closed form"""
-    sim, L, C, T = _tank(BE, 2.5)
+    sim, L, C, T = _tank(2.5)
     r = sim.steady_state(tol=1e-11)
     A = np.array([[0, -1 / L], [1 / C, 0]])
     E = expm(A * T / 2)
@@ -353,7 +353,7 @@ def resonant_lossless_tank_refused():
     state grows by (0, -2 V) every period and no periodic orbit exists: ConvergenceError, from the default start and
     from x0 = 0 without initial periods (J - I is zero to rounding: no Newton step along it, the drift is reported).
     PLECS steady-state analysis on the same circuit: 'failed to converge after 100 iterations'."""
-    sim, L, C, T = _tank(BE, 3.0)
+    sim, L, C, T = _tank(3.0)
     tr = sim.transient(T, nsamp=4)
     check('growth per period', [tr.value('C.v', 'end'), tr.value('L.i', 'end')], [-2.0, 0.0], scale=2.0, rtol=1e-12)
     expect_error('resonant tank, default start', (P.ConvergenceError,), sim.steady_state, tol=1e-9)
@@ -386,8 +386,8 @@ def relaxation_oscillator():
         errs.append(err)
         avg = r.avg('C.v')
         check('mean of the orbit', [avg], [0.5], rtol=1e-6 + 10 * br)
-        # the autonomous solve reports the stability of its Poincare map on both backends (one state, pinned at the
-        # section by the threshold: multiplier 0)
+        # the autonomous solve reports the stability of its Poincare map (one state, pinned at the section by the
+        # threshold: multiplier 0)
         fl = r.info['floquet']
         assert isinstance(fl, dict) and fl['stability'] == 'stable' and abs(fl['mu_max']) <= 1e-9, fl
     assert errs[-1] <= 1e-13, errs
@@ -434,7 +434,7 @@ def burst_orbit():
     return 'burst of period %d T: closure %.1e, charge balance %.1e, energy balance %.1e' % (K, e1, e2, b['rel'])
 
 
-def _hardening_tank(be, amp=0.05, R=0.02, tiny=False):
+def _hardening_tank(amp=0.05, R=0.02, tiny=False):
     """a series L - R into a hardening PWL capacitor (q = v up to |v| = 1, slope 1/4 beyond) driven by a sine at
     1.3 x its small-signal resonance (period 2 pi / 1.3 s); tiny: 1 uF behind 1 GOhm from the tank node"""
     f = 1.3 / (2 * math.pi)
@@ -511,7 +511,7 @@ def coexisting_orbits():
     also the large or the unstable orbit where the transient settles to the small one; warm-up periods change the
     answer without making it the transient's.  Failures are rows with orbit 'none' and the tool's message."""
     import warnings
-    sim = _hardening_tank(BE)
+    sim = _hardening_tank()
     out = []
     ru = sim.steady_state(x0={'L1.i': -1.362188, 'Cq.q': -1.143213}, n_init=0, orbit='any', tol=1e-11)
     fu = ru.info['floquet']
@@ -550,7 +550,7 @@ def coexisting_orbits():
     return '; '.join(out)
 
 
-def _hardening_bridge(be):
+def _hardening_bridge():
     """a half bridge (ideal switches, +-Vdc, 50 % duty) driving the series L - R into the hardening PWL capacitor of
     _hardening_tank at 1.3 x its small-signal resonance; Vdc is the parameter walked"""
     w = 1.3
@@ -576,7 +576,7 @@ def hysteretic_walk():
       jumps to the large branch (> 4 V) within the next steps; walking down, the large branch holds far below that
       (to Vdc 0.055) and drops back to the linear small branch: a hysteresis of about 0.5 V of Vdc, with the jump
       points of the two directions where the branch the walk is on stops existing."""
-    c, sim = _hardening_bridge(BE)
+    c, sim = _hardening_bridge()
     T = sim.T
     A = np.array([[-0.02, -1.0], [1.0, 0.0]])            # x = [i, q]: L di/dt = u - R i - q, dq/dt = i (L = C = 1)
     E = expm(A * T / 2)
@@ -638,7 +638,7 @@ def globalisation_floor_independence():
     tiny_excursion_state circuit at R_inj = 4e9 (a capacitor voltage of 1e-10 of the circuit scale) does not
     converge -- its residual is judged against its own rounding-level swing."""
     def sim_():
-        return _hardening_tank(BE, tiny=True)
+        return _hardening_tank(tiny=True)
     old = P._SHOOT_FLOOR
     runs = {}
     try:
@@ -648,7 +648,7 @@ def globalisation_floor_independence():
             runs[fl] = (list(r.info['modes']), np.asarray(r.x0, float))
         P._SHOOT_FLOOR = 0.0
         # the period residual of that capacitor carries ~1e-17 V of rounding against its 1e-10 V swing
-        e = expect_error('floor 0', (P.ConvergenceError,), _tiny_injection(BE, 4e9).steady_state, max_iter=60,
+        e = expect_error('floor 0', (P.ConvergenceError,), _tiny_injection(4e9).steady_state, max_iter=60,
                          max_transient=200)
     finally:
         P._SHOOT_FLOOR = old

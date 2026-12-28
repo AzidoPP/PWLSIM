@@ -12,7 +12,6 @@ import pwlsim as P
 from tests.support import bars
 
 T = 1e-3
-BACKENDS = ('cpp',)
 
 
 def test_charge_segment_left_at_the_start():
@@ -22,10 +21,9 @@ def test_charge_segment_left_at_the_start():
     c.CQ('C', 'a', 0, [(-10., -10e-9), (0., 0.), (5., 10e-9), (20., 100e-9)], v0=0.0)
     c.R('R', 'a', 0, resistance)
     expected = capacitance * current * resistance * math.expm1(-T / (resistance * capacitance))
-    for backend in BACKENDS:
-        r = P.Simulator(c, T, {}).transient(T, nsamp=8)
-        assert len(r.events) == 0, (backend, r.events)
-        bars.assert_agree(r.x1[0], expected, backend + ' charge', scale=abs(expected))
+    r = P.Simulator(c, T, {}).transient(T, nsamp=8)
+    assert len(r.events) == 0, r.events
+    bars.assert_agree(r.x1[0], expected, 'charge', scale=abs(expected))
     print('[PASS] a charge breakpoint is left at the start without an event')
 
 
@@ -38,13 +36,12 @@ def test_required_jump_is_named_beside_parallel_diodes():
     c.D('D1', 'b', 'a', 0.0, 0.0, P.INF)
     c.D('D2', 'b', 'a', 0.0, 0.0, P.INF)
     c.SW('S', 'c', 0, 0.0, P.INF, 'g')
-    for backend in BACKENDS:
-        try:
-            P.Simulator(c, T, {'g': [(.3 * T, .6 * T)]}).transient(T, nsamp=8)
-        except P.SingularConfigError as err:
-            assert 'requires a state jump' in str(err), (backend, str(err))
-        else:
-            raise AssertionError(backend + ': an ideal switch closed onto a charged capacitor was not refused')
+    try:
+        P.Simulator(c, T, {'g': [(.3 * T, .6 * T)]}).transient(T, nsamp=8)
+    except P.SingularConfigError as err:
+        assert 'requires a state jump' in str(err), str(err)
+    else:
+        raise AssertionError('an ideal switch closed onto a charged capacitor was not refused')
     print('[PASS] the required jump is named beside parallel ideal diodes')
 
 

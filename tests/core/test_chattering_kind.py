@@ -24,7 +24,7 @@ import math
 import pwlsim as P  # noqa: E402
 
 
-def _run(be):
+def _run():
     c = P.Circuit('slide17')
     c.V('V1', 'in', '0', 10.0)
     c.R('R1', 'in', 'a', 1e3)
@@ -39,24 +39,23 @@ def _run(be):
 
 
 def test_sliding_segment():
-    for be in ('cpp',):
-        r = _run(be)
-        sl = [e for e in r.events if e.get('kind') == 'sliding']
-        assert len(sl) == 1 and 0.0 < sl[0]['t'] < 1e-5 and abs(sl[0]['t_end'] - 1e-5) <= 1e-15, (be, sl)
-        # on the segment v(a) = 1 V: R1 carries (V1 - 1) / R1 = 9 mA, the path S1 + R2 carries lam x 1 V / 11 ohm
-        lam = 9e-3 * (1.0 + 10.0) / 1.0
-        # lam is the share of the side the rising trigger 'up' switches to: the discharge path on
-        for v_ in (sl[0]['lam_min'][0], sl[0]['lam_max'][0]):
-            assert abs(v_ - lam) <= 1e-6 * lam, (be, sl, lam)
-        va = r.value('v(a)', 'end')
-        assert abs(va - 1.0) <= 1e-12, (be, va)
-        # before it C1 charges through R1 beside the open path, to final with tau
-        G, Goff = 1e-3, 1.0 / (1e9 + 10.0)
-        final, tau = 10.0 * G / (G + Goff), 1e-9 / (G + Goff)
-        t1 = tau * math.log(final / (final - 1.0))
-        assert abs(sl[0]['t'] - t1) <= 1e-12 * 1e-5, (be, sl[0]['t'], t1)
-        mean = (final * t1 - tau * 1.0 + (1e-5 - t1) * 1.0) / 1e-5
-        assert abs(r.avg('v(a)') - mean) <= 1e-12, (be, r.avg('v(a)'), mean)
+    r = _run()
+    sl = [e for e in r.events if e.get('kind') == 'sliding']
+    assert len(sl) == 1 and 0.0 < sl[0]['t'] < 1e-5 and abs(sl[0]['t_end'] - 1e-5) <= 1e-15, sl
+    # on the segment v(a) = 1 V: R1 carries (V1 - 1) / R1 = 9 mA, the path S1 + R2 carries lam x 1 V / 11 ohm
+    lam = 9e-3 * (1.0 + 10.0) / 1.0
+    # lam is the share of the side the rising trigger 'up' switches to: the discharge path on
+    for v_ in (sl[0]['lam_min'][0], sl[0]['lam_max'][0]):
+        assert abs(v_ - lam) <= 1e-6 * lam, (sl, lam)
+    va = r.value('v(a)', 'end')
+    assert abs(va - 1.0) <= 1e-12, va
+    # before it C1 charges through R1 beside the open path, to final with tau
+    G, Goff = 1e-3, 1.0 / (1e9 + 10.0)
+    final, tau = 10.0 * G / (G + Goff), 1e-9 / (G + Goff)
+    t1 = tau * math.log(final / (final - 1.0))
+    assert abs(sl[0]['t'] - t1) <= 1e-12 * 1e-5, (sl[0]['t'], t1)
+    mean = (final * t1 - tau * 1.0 + (1e-5 - t1) * 1.0) / 1e-5
+    assert abs(r.avg('v(a)') - mean) <= 1e-12, (r.avg('v(a)'), mean)
     print('[PASS] sliding comparator: one segment from t = %.6g s, v(a) = 1 V, lam = %.6g' % (t1, lam))
 
 

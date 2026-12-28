@@ -89,20 +89,19 @@ def precise_pieces(result):
 
 def test_corner_in_precise_flow():
     v_end = reference()
-    for backend in ('cpp',):
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            result = P.Simulator(circuit(), PERIOD, {}).transient(PERIOD, nsamp=8)
-        events, count = result.events, len(precise_pieces(result))
-        assert count == 4, (backend, 'the precise flow does not continue through the instants', count)
-        crossing = T1 - CLAMP_BELOW / (V / T1), T1 - CLAMP_BELOW / FALL
-        switched = [(e['t'], c[0], c[2]) for e in events for c in e['changes']]
-        assert [(name, new) for _, name, new in switched] == [('D2', 1), ('D2', 0)], (backend, events)
-        for (t, name, new), target in zip(switched, crossing):
-            assert abs(t - target) <= 4 * math.ulp(PERIOD), (backend, name, new, t, target)
-        value = result.value('C1.v', 'end')
-        bound = 256 * math.ulp(V)
-        assert abs(value - float(v_end)) <= bound, (backend, value, float(v_end), bound)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        result = P.Simulator(circuit(), PERIOD, {}).transient(PERIOD, nsamp=8)
+    events, count = result.events, len(precise_pieces(result))
+    assert count == 4, ('the precise flow does not continue through the instants', count)
+    crossing = T1 - CLAMP_BELOW / (V / T1), T1 - CLAMP_BELOW / FALL
+    switched = [(e['t'], c[0], c[2]) for e in events for c in e['changes']]
+    assert [(name, new) for _, name, new in switched] == [('D2', 1), ('D2', 0)], events
+    for (t, name, new), target in zip(switched, crossing):
+        assert abs(t - target) <= 4 * math.ulp(PERIOD), (name, new, t, target)
+    value = result.value('C1.v', 'end')
+    bound = 256 * math.ulp(V)
+    assert abs(value - float(v_end)) <= bound, (value, float(v_end), bound)
     print('[PASS] source corner inside the precise flow: D2 on at the clamp, off where the source is back at it, C1 %.15f V '
           '(closed form %.15f)' % (value, float(v_end)))
 
@@ -111,20 +110,19 @@ def test_touch_at_the_corner():
     touch = 2.0 ** -48
     cases = (('pair state', circuit(1e-12, touch), (1, 0)), ('exact stamps', joined_capacitors(touch), (0,)))
     for name, ckt, conducting in cases:
-        for backend in ('cpp',):
-            sim = P.Simulator(ckt, PERIOD, {})
-            r = sim.transient(T1, nsamp=2)
-            # the touch and the corner are one instant, the first of a run that goes on
-            assert not r.events and r.end_state.crossing, (name, backend, r.events, r.end_state)
-            assert tuple(r.final_key) == conducting, (name, backend, r.final_key)
-            rest = sim.transient(PERIOD, start=r.end_state, nsamp=2)
-            assert not any(e['changes'] for e in rest.events) and tuple(rest.final_key) == conducting, (name, backend, rest.events)
-            on = sim.transient(PERIOD, nsamp=2)
-            assert not any(e['changes'] for e in on.events) and tuple(on.final_key) == conducting, (name, backend, on.events)
-            if name == 'pair state':
-                assert abs(on.value('C1.v', 'end') - float(reference(1e-12))) <= 256 * math.ulp(V), (backend, on.value('C1.v', 'end'))
-            if name == 'exact stamps':
-                assert {p.kind for p in on.pieces} == {'stepped'}, on.pieces
+        sim = P.Simulator(ckt, PERIOD, {})
+        r = sim.transient(T1, nsamp=2)
+        # the touch and the corner are one instant, the first of a run that goes on
+        assert not r.events and r.end_state.crossing, (name, r.events, r.end_state)
+        assert tuple(r.final_key) == conducting, (name, r.final_key)
+        rest = sim.transient(PERIOD, start=r.end_state, nsamp=2)
+        assert not any(e['changes'] for e in rest.events) and tuple(rest.final_key) == conducting, (name, rest.events)
+        on = sim.transient(PERIOD, nsamp=2)
+        assert not any(e['changes'] for e in on.events) and tuple(on.final_key) == conducting, (name, on.events)
+        if name == 'pair state':
+            assert abs(on.value('C1.v', 'end') - float(reference(1e-12))) <= 256 * math.ulp(V), (on.value('C1.v', 'end'))
+        if name == 'exact stamps':
+            assert {p.kind for p in on.pieces} == {'stepped'}, on.pieces
     print('[PASS] a source that touches a clamp at its corner, at the end of a run and inside it: no switching, on the pair '
           'state and on tables from the exact stamps')
 
@@ -140,15 +138,14 @@ def test_two_crossings_within_the_time_resolution():
     c.D('D2', 's', 'k', 0.0, 1e-6, INF)
     c.SW('S', 's', 'n', 0.0, INF, 'g')
     c.R('Rn', 'n', '0', 1.0)
-    for backend in ('cpp',):
-        sim = P.Simulator(c, span, {'g': 0})
-        sim.add_trigger('level', 'v(s)', 'g', 1, const=-2.0)
-        r = sim.transient(0.5 * span, nsamp=2)
-        assert len(precise_pieces(r)) >= 3, backend
-        events = [(e['t'], change) for e in r.events for change in e['changes'] if change[0] in ('S', 'D2')]
-        assert [change for _, change in events] == [('S', 0, 1), ('D2', 0, 1)], (backend, events)
-        for (t, _), target, late in zip(events, (2.0 / slope, (2.0 + left) / slope), (0.0, 1.1e-10)):
-            assert -1e-15 <= t - target <= late + 1e-15, (backend, t, target)
+    sim = P.Simulator(c, span, {'g': 0})
+    sim.add_trigger('level', 'v(s)', 'g', 1, const=-2.0)
+    r = sim.transient(0.5 * span, nsamp=2)
+    assert len(precise_pieces(r)) >= 3
+    events = [(e['t'], change) for e in r.events for change in e['changes'] if change[0] in ('S', 'D2')]
+    assert [change for _, change in events] == [('S', 0, 1), ('D2', 0, 1)], events
+    for (t, _), target, late in zip(events, (2.0 / slope, (2.0 + left) / slope), (0.0, 1.1e-10)):
+        assert -1e-15 <= t - target <= late + 1e-15, (t, target)
     print('[PASS] a diode reaches its threshold within the time resolution after another event: two instants')
 
 

@@ -1,5 +1,5 @@
 """An LC tank whose voltage peak touches an ideal clamp: the diode must never conduct (closed form: v = V0 cos(w t)
-reaches the clamp V0 with zero slope and turns back, i_D = 0).  Prints, per backend, the (L, C, periods) whose run
+reaches the clamp V0 with zero slope and turns back, i_D = 0).  Prints the (L, C, periods) whose run
 turns the diode on at a touch, and the end state's deviation from V0 per period of the plain tank (the rounding of the
 propagation decides on which side of the clamp a touch lands).
 
@@ -19,7 +19,7 @@ CAPACITANCES = (1e-6, 1.5e-6, 2.2e-6, 4.7e-7, 1e-7)
 PERIODS = (1, 2, 3, 5)
 
 
-def tank(L, C, be, clamp=True):
+def tank(L, C, clamp=True):
     ck = P.Circuit("graze")
     ck.C("C1", "a", "0", C, v0=V0)
     ck.L("L1", "a", "0", L)
@@ -31,21 +31,20 @@ def tank(L, C, be, clamp=True):
 
 def main():
     warnings.simplefilter("ignore")
-    for be in ("cpp",):
-        fired, drift = [], []
-        for L in INDUCTANCES:
-            for C in CAPACITANCES:
-                T = 2 * math.pi * math.sqrt(L * C)
-                for k in PERIODS:
-                    r = tank(L, C, be).transient(k * T, nsamp=40)
-                    on = [e["t"] / T for e in r.events for c in e["changes"] if c[0] == "D1"]
-                    if on:
-                        fired.append((L, C, k, round(on[0], 6)))
-                plain = tank(L, C, be, clamp=False).transient(5 * T, nsamp=4)
-                drift.append((plain.value("C1.v", "end") - V0) / 5)
-        print("%s: the diode conducts at a touch in %d of %d runs, e.g. %s" % (
-            be, len(fired), len(INDUCTANCES) * len(CAPACITANCES) * len(PERIODS), fired[:3]))
-        print("%s: end state - V0 per period of the plain tank: %.2e .. %.2e" % (be, min(drift), max(drift)))
+    fired, drift = [], []
+    for L in INDUCTANCES:
+        for C in CAPACITANCES:
+            T = 2 * math.pi * math.sqrt(L * C)
+            for k in PERIODS:
+                r = tank(L, C).transient(k * T, nsamp=40)
+                on = [e["t"] / T for e in r.events for c in e["changes"] if c[0] == "D1"]
+                if on:
+                    fired.append((L, C, k, round(on[0], 6)))
+            plain = tank(L, C, clamp=False).transient(5 * T, nsamp=4)
+            drift.append((plain.value("C1.v", "end") - V0) / 5)
+    print("the diode conducts at a touch in %d of %d runs, e.g. %s" % (
+        len(fired), len(INDUCTANCES) * len(CAPACITANCES) * len(PERIODS), fired[:3]))
+    print("end state - V0 per period of the plain tank: %.2e .. %.2e" % (min(drift), max(drift)))
 
 
 if __name__ == "__main__":

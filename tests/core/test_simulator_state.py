@@ -14,10 +14,9 @@ from pwlsim._core import cpp_timers
 from tests.support.bars import assert_agree
 from tests.support.outcomes import assert_same_outcome
 
-BACKENDS = ('cpp',)
 
 
-def ringing_buck(backend, precision, **settings):
+def ringing_buck(precision, **settings):
     """a buck converter with a 160 MHz ring at its switch node (the coarse interval grid applies once the ring has
     decayed) and 1 nF behind 1 nOhm across its output, so that the precision setting decides whether a coarse grid
     keeps binary64 tables"""
@@ -48,38 +47,36 @@ def period(sim):
 def test_settings_change():
     """precision and base step changed on one simulator: the grids and the period map of a fresh one"""
     warnings.simplefilter('ignore')
-    for backend in BACKENDS:
-        sim = ringing_buck(backend, 'fast')
-        seen = {}
-        for precision, h in (('fast', None), ('required', None), ('fast', None), ('fast', 1e-10), ('required', 1e-10)):
-            sim.precision = precision
-            if h is not None:
-                sim.h_base = h
-            fresh = ringing_buck(backend, precision, **({} if h is None else {'h': h}))
-            (x, grids), (y, expected) = period(sim), period(fresh)
-            what = '%s, precision %s, h %s' % (backend, precision, h)
-            assert grids == expected, (what, grids, expected)
-            assert_agree(x, y, what)
-            seen[precision, h] = grids
-        assert seen['fast', None] != seen['required', None], (backend, 'the settings do not differ in their grids')
-        print('[PASS] %s: grids after a change of precision and base step equal those of a fresh simulator' % backend)
+    sim = ringing_buck('fast')
+    seen = {}
+    for precision, h in (('fast', None), ('required', None), ('fast', None), ('fast', 1e-10), ('required', 1e-10)):
+        sim.precision = precision
+        if h is not None:
+            sim.h_base = h
+        fresh = ringing_buck(precision, **({} if h is None else {'h': h}))
+        (x, grids), (y, expected) = period(sim), period(fresh)
+        what = 'precision %s, h %s' % (precision, h)
+        assert grids == expected, (what, grids, expected)
+        assert_agree(x, y, what)
+        seen[precision, h] = grids
+    assert seen['fast', None] != seen['required', None], ('the settings do not differ in their grids')
+    print('[PASS] grids after a change of precision and base step equal those of a fresh simulator')
 
 
 def test_pickle_after_a_run():
     warnings.simplefilter('ignore')
-    for backend in BACKENDS:
-        for precision in ('required', 'fast', 'full'):
-            sim = ringing_buck(backend, precision)
-            a = sim.transient(2e-5, nsamp=5)
-            b = pickle.loads(pickle.dumps(sim)).transient(2e-5, nsamp=5)
-            assert_same_outcome(a, b, '%s %s: pickled after a run' % (backend, precision))
-        print('[PASS] %s: a simulator pickled after a run gives the same run' % backend)
+    for precision in ('required', 'fast', 'full'):
+        sim = ringing_buck(precision)
+        a = sim.transient(2e-5, nsamp=5)
+        b = pickle.loads(pickle.dumps(sim)).transient(2e-5, nsamp=5)
+        assert_same_outcome(a, b, '%s: pickled after a run' % precision)
+    print('[PASS] a simulator pickled after a run gives the same run')
 
 
 COPIES = {'pickle': lambda sim: pickle.loads(pickle.dumps(sim)), 'deepcopy': copy.deepcopy, 'copy': copy.copy}
 
 
-def divider(backend):
+def divider():
     c = P.Circuit()
     c.V('v', 'a', 0, 1.0)
     c.R('R1', 'a', 'b', 100.0)
@@ -94,19 +91,18 @@ def test_copy_after_a_sweep_point():
     def mean(sim, point):
         with P.SweepPool(lambda: sim, workers=1, measure=lambda res, _: res.avg('c.v')) as pool:
             return pool.map([point])[0]
-    for backend in BACKENDS:
-        for name, copied in COPIES.items():
-            sim = divider(backend)
-            assert_agree(mean(sim, {'R2': 300.0}), 0.75, '%s: swept divider' % backend)
-            assert_agree(mean(copied(sim), {}), 0.5, '%s, %s: divider as built' % (backend, name))
-            assert_agree(mean(sim, {}), 0.5, '%s, %s: the simulator itself' % (backend, name))
-    print('[PASS] pickle, deepcopy and copy keep the build values of a sweep, both backends')
+    for name, copied in COPIES.items():
+        sim = divider()
+        assert_agree(mean(sim, {'R2': 300.0}), 0.75, 'swept divider')
+        assert_agree(mean(copied(sim), {}), 0.5, '%s: divider as built' % name)
+        assert_agree(mean(sim, {}), 0.5, '%s: the simulator itself' % name)
+    print('[PASS] pickle, deepcopy and copy keep the build values of a sweep')
 
 
 def test_settings_after_a_copy():
     """a setting assigned after a copy applies to the simulator it is assigned to and to no other"""
     for name, copied in COPIES.items():
-        sim = ringing_buck('cpp', 'fast')
+        sim = ringing_buck('fast')
         other = copied(sim)
         sim.precision = 'full'
         for owner, precision in ((sim, 'full'), (other, 'fast')):
@@ -116,52 +112,49 @@ def test_settings_after_a_copy():
 
 def test_circuit_edit_after_a_copy():
     """copy.copy shares the circuit: an edit reaches both simulators; deepcopy and pickle have a circuit of their own"""
-    for backend in BACKENDS:
-        for name, copied in COPIES.items():
-            sim = divider(backend)
-            assert_agree(sim.steady_state().avg('c.v'), 0.5, '%s: divider as built' % backend)
-            other = copied(sim)
-            assert (other.ckt is sim.ckt) == (name == 'copy'), name
-            sim.ckt.set('R2', 300.0)
-            for owner, value in ((other, 0.75 if name == 'copy' else 0.5), (sim, 0.75)):
-                assert_agree(owner.steady_state().avg('c.v'), value, '%s, %s: after the edit' % (backend, name))
-    print('[PASS] an edit of the circuit reaches the simulators that share it, both backends')
+    for name, copied in COPIES.items():
+        sim = divider()
+        assert_agree(sim.steady_state().avg('c.v'), 0.5, 'divider as built')
+        other = copied(sim)
+        assert (other.ckt is sim.ckt) == (name == 'copy'), name
+        sim.ckt.set('R2', 300.0)
+        for owner, value in ((other, 0.75 if name == 'copy' else 0.5), (sim, 0.75)):
+            assert_agree(owner.steady_state().avg('c.v'), value, '%s: after the edit' % name)
+    print('[PASS] an edit of the circuit reaches the simulators that share it')
 
 
 def test_refusal_belongs_to_its_reduction_policy():
     """two inductors in series from a source: without reduction their common node has no equation of its own (refused), with
     reduction they are one inductor, i(t) = V t / (L1 + L2); the refusal does not outlive the change of the policy"""
-    for backend in BACKENDS:
-        c = P.Circuit()
-        c.V('v', 'a', 0, 1.0)
-        c.L('l1', 'a', 'b', 1.0)
-        c.L('l2', 'b', 0, 3.0)
-        sim = P.Simulator(c, 1.0, reduce=False)
-        try:
-            sim.transient(1.0)
-        except P.SingularConfigError:
-            pass
-        else:
-            raise AssertionError('%s: not refused without reduction' % backend)
-        sim.reduce = True
-        assert_agree(sim.transient(1.0).value('l1.i', 'end'), 0.25, '%s: current with reduction' % backend)
-    print('[PASS] a singular configuration is refused only under the reduction policy it was found with, both backends')
+    c = P.Circuit()
+    c.V('v', 'a', 0, 1.0)
+    c.L('l1', 'a', 'b', 1.0)
+    c.L('l2', 'b', 0, 3.0)
+    sim = P.Simulator(c, 1.0, reduce=False)
+    try:
+        sim.transient(1.0)
+    except P.SingularConfigError:
+        pass
+    else:
+        raise AssertionError('not refused without reduction')
+    sim.reduce = True
+    assert_agree(sim.transient(1.0).value('l1.i', 'end'), 0.25, 'current with reduction')
+    print('[PASS] a singular configuration is refused only under the reduction policy it was found with')
 
 
 def test_start_gates():
-    for backend in BACKENDS:
-        sim = ringing_buck(backend, 'required')
-        x0 = np.zeros(len(sim.state_names))
-        a, b = (sim.replay(x0, 5e-6, 9e-6, gv0=gates)['x'] for gates in ({'g': 1}, [1]))
-        assert_agree(a, b, '%s: replay from a gate mapping and from a gate vector' % backend)
-        assert abs(a[sim.state_names.index('l.i')]) > 1.0, 'the switch did not conduct'
-    print('[PASS] replay takes the start gates as a mapping or a vector, both backends')
+    sim = ringing_buck('required')
+    x0 = np.zeros(len(sim.state_names))
+    a, b = (sim.replay(x0, 5e-6, 9e-6, gv0=gates)['x'] for gates in ({'g': 1}, [1]))
+    assert_agree(a, b, 'replay from a gate mapping and from a gate vector')
+    assert abs(a[sim.state_names.index('l.i')]) > 1.0, 'the switch did not conduct'
+    print('[PASS] replay takes the start gates as a mapping or a vector')
 
 
 def test_sliding_piece_key():
     """a sliding piece names its two configurations, that on which the comparator has the switch off first, and gives both"""
     from tests.core import test_sliding
-    r = test_sliding.buck('cpp').transient(7.29e-5, nsamp=2)
+    r = test_sliding.buck().transient(7.29e-5, nsamp=2)
     pieces = [p for p in r.pieces if p.sliding]
     assert pieces and all(len(p.keys) == 1 for p in r.pieces if not p.sliding)
     for p in pieces:
