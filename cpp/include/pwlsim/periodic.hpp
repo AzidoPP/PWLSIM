@@ -72,8 +72,7 @@ struct PeriodicInfo {
     int32_t iterations = 0;
     double residual = 0.0;
     std::vector<double> history;
-    double error_estimate = 0.0;
-    bool has_error_estimate = false;
+    double error_estimate = 0.0;     // nan: none
     std::vector<double> error_history;
     std::vector<std::string> modes;
 
@@ -105,20 +104,13 @@ struct PeriodicInfo {
 
     bool symmetry = false;
     int32_t nper = 1;
-    bool has_sym_metrics = false;
+    struct SymmetryCheck { double error, residual; };
+    std::optional<SymmetryCheck> symmetry_check;       // of the half-wave symmetry over the whole period
+    struct SymmetryFallback { double error, residual; int32_t iterations; double cpu_s; };
+    std::optional<SymmetryFallback> symmetry_fallback; // the solve with the symmetry before this one
     std::optional<Floquet> floquet;
-    // the orbit search (info['orbit_search']): the unstable orbits left (mu_max, mu_top, x0 at the shooting
-    // origin, iterations of the Newton run that reached it), unstable orbits met by the evolution, displacement side
-    bool has_search = false;
-    struct LeftOrbit {
-        double mu_max = 0.0;
-        std::vector<double> mu_top;
-        double origin = 0.0;
-        std::vector<double> x0;
-        int32_t iterations = 0;
-        std::string stability;
-    };
-    std::vector<LeftOrbit> search_left;
+    // the orbit search (info['orbit_search']): the unstable orbits left, those met by the evolution, displacement side
+    std::vector<UnstableOrbit> search_left;
     int32_t search_met = 0;
     int32_t search_grazing = 0;                 // of the orbits met: grazing ones with a growing side
     std::vector<std::vector<double>> search_grazing_orbits;   // the distinct ones: one-sided largest multipliers
@@ -129,17 +121,9 @@ struct PeriodicInfo {
     int64_t search_classify_runs = 0;      // runs of the stability classification (border-log run, probes)
     int64_t search_border_candidates = 0;  // border candidates from the orbit's record ...
     int64_t search_border_screened = 0;    // ... and those no probe can reach (screen_border_candidates)
-    double symmetry_residual = 0.0;
-    double symmetry_error = 0.0;
-    bool has_sym_fallback = false;
-    double sym_fb_error = 0.0;
-    double sym_fb_residual = 0.0;
-    int32_t sym_fb_iters = 0;
-    double sym_fb_cpu_s = 0.0;
 
     double origin = 0.0;
     OriginStateSnapshot origin_state;
-    bool has_origin_state = false;
 
     double period = 0.0; // autonomous period Tp
     double period_residual = 0.0;
@@ -150,36 +134,18 @@ struct PeriodicInfo {
     double cpu_total_s = 0.0;
 
     std::string n_init_retry;
-    bool has_complementarity = false;
-    AuditResult complementarity;
+    std::optional<AuditResult> complementarity;         // of the recorded period
     std::optional<RunState> start_state, end_state;     // of the recorded period
     std::vector<WarningItem> warnings;
 };
 
 struct PeriodicOutput {
-    std::shared_ptr<SimResult> result;   // null: not recorded
+    std::shared_ptr<SimResult> result{};   // null: not recorded
     std::vector<double> x0;
     ConfigKey key;
     double period = 0.0; // of an autonomous orbit
-    PeriodicInfo info;
+    PeriodicInfo info{};
 };
-
-std::vector<double> sample_times(double period, double t0, double t1, double nsamp, double T_override = 0.0);
-
-std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period);
-
-// products > 0 (the Newton step): singular values of the scaled system below
-// products x eps x max |J_s| are directions of multiplier 1 to the rounding of J; the step has no component along
-// them and *drift (when given) receives the largest component of the scaled residual along them (0 without any)
-std::vector<double> newton_correction(
-    ConfigurationCache& cache,
-    const Matrix& J, const std::vector<double>& F,
-    const ConfigKey& key_start, bool has_delta, double delta,
-    const std::vector<double>& sc, const HeldRows& held, int32_t products = 0,
-    double* drift = nullptr, std::vector<double>* drift_components = nullptr);
-
-void check_half_schedule(const GateTiming& timing, const std::vector<std::string>& gate_names,
-                         const SymmetrySpec& sym);
 
 double check_half_trajectory(
     const RunContext& run, const SymmetrySpec& sym,

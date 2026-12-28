@@ -543,6 +543,26 @@ void write_json_nums(std::ostringstream& os, const std::vector<double>& values) 
     write_json_list(os, values, [&](double v) { write_json_num(os, v); });
 }
 
+void write_unstable_orbit(std::ostringstream& os, const pwlsim::UnstableOrbit& orbit) {
+    auto number = [&](double v) { write_json_num(os, v); };
+    os << "{\"mu_max\":";
+    number(orbit.mu_max);
+    os << ",\"mu_top\":";
+    write_json_list(os, orbit.mu_top, number);
+    os << ",\"x0\":";
+    write_json_list(os, orbit.x0, number);
+    if (orbit.period) {
+        os << ",\"period\":";
+        number(*orbit.period);
+    } else {
+        os << ",\"origin\":";
+        number(orbit.origin);
+        os << ",\"iterations\":" << orbit.iterations << ",\"stability\":";
+        write_json_str(os, orbit.stability);
+    }
+    os << "}";
+}
+
 std::string serialize_error_info_json(const pwlsim::ErrorInfo& err) {
     std::ostringstream os;
     os << "{\"status\":" << static_cast<int32_t>(err.status) << ",\"message\":";
@@ -572,7 +592,9 @@ std::string serialize_error_info_json(const pwlsim::ErrorInfo& err) {
     if (!err.last_engine_error.empty()) write_json_str(os, err.last_engine_error); else os << "null";
     os << ",\"n_init_retry_error\":";
     if (!err.n_init_retry_error.empty()) write_json_str(os, err.n_init_retry_error); else os << "null";
-    os << ",\"unstable\":" << (err.unstable_json.empty() ? "null" : err.unstable_json);
+    os << ",\"unstable\":";
+    if (err.unstable) write_json_list(os, *err.unstable, [&](const auto& orbit) { write_unstable_orbit(os, orbit); });
+    else os << "null";
     os << ",\"attractor\":";
     if (!err.attractor.empty()) write_json_str(os, err.attractor); else os << "null";
     os << ",\"ev_count\":" << err.ev_count;
@@ -2114,7 +2136,7 @@ std::string serialize_periodic_info_json(
         write_json_num(os, info.history[i]);
     }
     os << "],\"error_estimate\":";
-    write_json_num(os, info.has_error_estimate ? info.error_estimate : std::numeric_limits<double>::quiet_NaN());
+    write_json_num(os, info.error_estimate);
     os << ",\"error_history\":[";
     for (size_t i = 0; i < info.error_history.size(); ++i) {
         if (i > 0) os << ",";
@@ -2213,99 +2235,67 @@ std::string serialize_periodic_info_json(
         os << ",\"transient_periods\":" << info.transient_periods;
         os << ",\"events_per_period\":" << info.events_per_period;
         os << ",\"symmetry\":" << (info.symmetry ? "true" : "false");
-        if (info.has_search) {
-            // info['orbit_search'] (route / orbit added by the binding)
-            os << ",\"orbit_search\":{\"left\":[";
-            for (size_t q = 0; q < info.search_left.size(); ++q) {
-                const auto& L = info.search_left[q];
-                if (q > 0) os << ",";
-                os << "{\"mu_max\":";
-                write_json_num(os, L.mu_max);
-                os << ",\"mu_top\":[";
-                for (size_t i = 0; i < L.mu_top.size(); ++i) {
-                    if (i > 0) os << ",";
-                    write_json_num(os, L.mu_top[i]);
-                }
-                os << "],\"origin\":";
-                write_json_num(os, L.origin);
-                os << ",\"x0\":[";
-                for (size_t i = 0; i < L.x0.size(); ++i) {
-                    if (i > 0) os << ",";
-                    write_json_num(os, L.x0[i]);
-                }
-                os << "],\"iterations\":" << L.iterations << ",\"stability\":";
-                write_json_str(os, L.stability);
-                os << "}";
-            }
-            os << "],\"met\":" << info.search_met << ",\"grazing\":" << info.search_grazing << ",\"grazing_orbits\":[";
-            for (size_t q = 0; q < info.search_grazing_orbits.size(); ++q) {
-                if (q > 0) os << ",";
-                os << "[";
-                for (size_t i = 0; i < info.search_grazing_orbits[q].size(); ++i) {
-                    if (i > 0) os << ",";
-                    write_json_num(os, info.search_grazing_orbits[q][i]);
-                }
-                os << "]";
-            }
-            os << "],\"side\":" << info.search_side
-               << ",\"evolve_periods\":" << info.search_evolve_periods
-               << ",\"local_attempts\":" << info.search_local_attempts
-               << ",\"local_steps\":" << info.search_local_steps
-               << ",\"classify_runs\":" << info.search_classify_runs
-               << ",\"border_candidates\":" << info.search_border_candidates
-               << ",\"border_screened\":" << info.search_border_screened << "}";
-        }
-        if (info.has_sym_metrics) {
+        // info['orbit_search'] (route / orbit added by the binding)
+        os << ",\"orbit_search\":{\"left\":";
+        write_json_list(os, info.search_left, [&](const auto& orbit) { write_unstable_orbit(os, orbit); });
+        os << ",\"met\":" << info.search_met << ",\"grazing\":" << info.search_grazing << ",\"grazing_orbits\":";
+        write_json_list(os, info.search_grazing_orbits, [&](const std::vector<double>& sides) {
+            write_json_list(os, sides, [&](double v) { write_json_num(os, v); });
+        });
+        os << ",\"side\":" << info.search_side
+           << ",\"evolve_periods\":" << info.search_evolve_periods
+           << ",\"local_attempts\":" << info.search_local_attempts
+           << ",\"local_steps\":" << info.search_local_steps
+           << ",\"classify_runs\":" << info.search_classify_runs
+           << ",\"border_candidates\":" << info.search_border_candidates
+           << ",\"border_screened\":" << info.search_border_screened << "}";
+        if (info.symmetry_check) {
             os << ",\"symmetry_residual\":";
-            write_json_num(os, info.symmetry_residual);
+            write_json_num(os, info.symmetry_check->residual);
             os << ",\"symmetry_error\":";
-            write_json_num(os, info.symmetry_error);
+            write_json_num(os, info.symmetry_check->error);
         }
-        if (info.has_sym_fallback) {
+        if (info.symmetry_fallback) {
             os << ",\"symmetry_fallback\":{\"symmetry_error\":";
-            write_json_num(os, info.sym_fb_error);
+            write_json_num(os, info.symmetry_fallback->error);
             os << ",\"symmetry_residual\":";
-            write_json_num(os, info.sym_fb_residual);
-            os << ",\"iterations\":" << info.sym_fb_iters;
+            write_json_num(os, info.symmetry_fallback->residual);
+            os << ",\"iterations\":" << info.symmetry_fallback->iterations;
             os << ",\"cpu_s\":";
-            write_json_num(os, info.sym_fb_cpu_s);
+            write_json_num(os, info.symmetry_fallback->cpu_s);
             os << "}";
         }
-        if (info.has_origin_state) {
-            os << ",\"origin\":";
-            write_json_num(os, info.origin);
-            os << ",\"origin_state\":{\"x0\":[";
-            for (size_t i = 0; i < info.origin_state.x0.size(); ++i) {
-                if (i > 0) os << ",";
-                write_json_num(os, info.origin_state.x0[i]);
-            }
-            os << "],\"key0\":[";
-            for (size_t i = 0; i < info.origin_state.key0.vals.size(); ++i) {
-                if (i > 0) os << ",";
-                os << info.origin_state.key0.vals[i];
-            }
-            os << "],\"gv0\":";
-            write_gv_dict(os, net.gate_names, info.origin_state.gv0);
-            os << ",\"pending0\":";
-            write_pending_list(os, net.gate_names, info.origin_state.pending0);
-            os << ",\"suppress0\":";
-            write_suppress_names(os, triggers, info.origin_state.suppress_trig_indices);
-            os << "}";
+        os << ",\"origin\":";
+        write_json_num(os, info.origin);
+        os << ",\"origin_state\":{\"x0\":[";
+        for (size_t i = 0; i < info.origin_state.x0.size(); ++i) {
+            if (i > 0) os << ",";
+            write_json_num(os, info.origin_state.x0[i]);
         }
+        os << "],\"key0\":[";
+        for (size_t i = 0; i < info.origin_state.key0.vals.size(); ++i) {
+            if (i > 0) os << ",";
+            os << info.origin_state.key0.vals[i];
+        }
+        os << "],\"gv0\":";
+        write_gv_dict(os, net.gate_names, info.origin_state.gv0);
+        os << ",\"pending0\":";
+        write_pending_list(os, net.gate_names, info.origin_state.pending0);
+        os << ",\"suppress0\":";
+        write_suppress_names(os, triggers, info.origin_state.suppress_trig_indices);
+        os << "}";
         if (info.origin != 0.0) {
             os << ",\"cpu_transfer_s\":";
             write_json_num(os, info.cpu_transfer_s);
         }
-        if (info.cpu_record_s > 0.0 || info.has_complementarity) {
+        if (info.complementarity) {
             os << ",\"cpu_record_s\":";
             write_json_num(os, info.cpu_record_s);
             os << ",\"cpu_total_s\":";
             write_json_num(os, info.cpu_total_s);
             os << ",\"period_residual\":";
             write_json_num(os, info.period_residual);
-        }
-        if (info.has_complementarity) {
-            const auto& au = info.complementarity;
+            const auto& au = *info.complementarity;
             auto diode = [&](int32_t j) {
                 if (j >= 0) write_json_str(os, net.d_names[static_cast<size_t>(j)]); else os << "null";
             };

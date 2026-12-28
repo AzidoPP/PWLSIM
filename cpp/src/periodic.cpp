@@ -23,8 +23,6 @@
 
 namespace pwlsim {
 
-void register_residual(std::vector<double>& F, const std::vector<double>& rr, int32_t n);
-
 namespace {
 
 // keeps a grazing orbit met by the search for the report of a refusal
@@ -103,18 +101,6 @@ inline double wrap_mod(double x, double period) noexcept {
     double r = std::fmod(x, period);
     if (r < 0.0) r += period;
     return r;
-}
-
-std::string fmt_e(double v, int prec = 2) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.*e", prec, v);
-    return buf;
-}
-
-std::string fmt_g(double v, int prec = 6) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.*g", prec, v);
-    return buf;
 }
 
 void write_json_s(std::ostringstream& os, const std::string& s) {
@@ -303,12 +289,12 @@ void build_audit_warning(const CompiledNet& net, const AuditResult& au, std::vec
     auto diode = [&](int32_t j) { return j >= 0 ? net.d_names[static_cast<size_t>(j)] : std::string("None"); };
     std::ostringstream os;
     os << "steady state: diode complementarity violated on the recorded period ("
-       << diode(au.v_diode) << " v_ak - vf = " << fmt_g(au.v_excess, 3) << " V at t = ";
+       << diode(au.v_diode) << " v_ak - vf = " << pyfmt::g(au.v_excess, 3) << " V at t = ";
     if (au.v_diode >= 0) os << au.v_t; else os << "None";
-    os << "; " << diode(au.i_diode) << " i = " << fmt_g(-au.i_negative, 3) << " A at t = ";
+    os << "; " << diode(au.i_diode) << " i = " << pyfmt::g(-au.i_negative, 3) << " A at t = ";
     if (au.i_diode >= 0) os << au.i_t; else os << "None";
     if (au.reverse_charge > 1e-6) {
-        os << "; " << diode(au.reverse_diode) << " conducts " << fmt_e(au.reverse_charge, 2)
+        os << "; " << diode(au.reverse_diode) << " conducts " << pyfmt::e(au.reverse_charge, 2)
            << " of its forward charge in the reverse direction";
     }
     os << ") -- a state event was missed";
@@ -319,12 +305,12 @@ void build_audit_warning(const CompiledNet& net, const AuditResult& au, std::vec
 void build_stiff_warning(const char* what, double s, int32_t precision, std::vector<WarningItem>& out) {
     std::ostringstream os;
     if (precision == PRECISION_FAST && s > EVENT_RELATIVE_TOLERANCE) {
-        os << what << ": stiff configurations, propagation error per base step = " << fmt_e(s, 1)
-           << " in binary64 (precision='fast'), above the event tolerance " << fmt_e(EVENT_RELATIVE_TOLERANCE, 0)
+        os << what << ": stiff configurations, propagation error per base step = " << pyfmt::e(s, 1)
+           << " in binary64 (precision='fast'), above the event tolerance " << pyfmt::e(EVENT_RELATIVE_TOLERANCE, 0)
            << ": event times and the switching sequence may be wrong; precision='required' propagates these "
               "configurations in the arithmetic they need (docs/reference.md, info['stiffness'])";
     } else if (s > STIFFNESS_WARNING_THRESHOLD) {
-        os << what << ": stiff configurations, propagation error per base step = " << fmt_e(s, 1)
+        os << what << ": stiff configurations, propagation error per base step = " << pyfmt::e(s, 1)
            << ": the relative error of the propagated state per base step in the arithmetic used ("
               "binary64 tables, tables from the exact resistor stamps or the precise flow; docs/reference.md, "
               "info['stiffness'])";
@@ -337,6 +323,266 @@ void build_stiff_warning(const char* what, double s, int32_t precision, std::vec
 // ============================================================================
 // Driven Orbit Internal State
 // ============================================================================
+// the running maximum of each state floored at 1e-3 of the circuit scale of its
+// class (viq: V for capacitor voltages and generator states, A for inductor currents, C for charges; the signal
+// scale for block states and registers)
+std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period) {
+    const int32_t n = net.n;
+    std::vector<double> sc(n, 0.0);
+    if (n == 0) return sc;
+
+    std::array<double, 7> kind_max{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int32_t i = 0; i < n; ++i) {
+        double xm = (i < static_cast<int32_t>(scales.maximum.size())) ? scales.maximum[i] : 0.0;
+        int32_t kc = net.x_kind_code[i];
+        kind_max[kc] = std::max(kind_max[kc], xm);
+    }
+    const int32_t k_viq[4] = {0, 2, 1, 2};
+    for (int32_t i = 0; i < n; ++i) {
+        double xm = (i < static_cast<int32_t>(scales.maximum.size())) ? scales.maximum[i] : 0.0;
+        int32_t kc = net.x_kind_code[i];
+        double fl;
+        if (!scales.has_viq) {
+            fl = SHOOTING_SCALE_FLOOR * kind_max[kc];
+        } else {
+            fl = SHOOTING_SCALE_FLOOR *
+                 ((kc == 4 || kc == 5) ? scales.signal : (kc == 6 ? scales.viq[0] : scales.viq[k_viq[kc]]));
+        }
+        sc[i] = std::max(xm, std::max(fl, 1e-300));
+    }
+    if (scales.has_viq && scales.viq[0] > 0.0) {
+        for (int32_t i = 0; i < n; ++i) {
+            if (net.x_kind_code[i] == 2 && net.w_diag[i] > 0.0) {
+                sc[i] = std::max(sc[i], 1e-6 * scales.viq[0] * period / net.w_diag[i]);
+            }
+        }
+    }
+    return sc;
+}
+
+// the entries of the registers whose period residual is within the arithmetic
+// rounding of their own map set to 0 (a held register is a fixed point of its discrete map to that rounding)
+void register_residual(std::vector<double>& F, const std::vector<double>& rr, int32_t n) {
+    const size_t k = std::min({F.size(), rr.size(), static_cast<size_t>(n)});
+    for (size_t i = 0; i < k; ++i) {
+        if (rr[i] > 0.0 && std::abs(F[i]) <= rr[i]) F[i] = 0.0;
+    }
+}
+
+// A Newton step, the largest component of the scaled residual along the directions of multiplier 1 and that residual
+struct NewtonStep {
+    std::vector<double> dx{};
+    double drift = 0.0;
+    std::vector<double> along{};
+};
+
+// The solution of (J - I) dx = -F, of ((1 / delta) I - (J - I)) dx = F with a pseudo-transient delta, that keeps the constraints
+// of the configuration key_start and moves the held quantities by their distance.  products > 0: singular values of the scaled
+// system below products x eps x max |J_s| are directions of multiplier 1 to the rounding of J, along which the step has no
+// component
+NewtonStep newton_correction(ConfigurationCache& cache, const Matrix& J, const std::vector<double>& F, const ConfigKey& key_start,
+                             const std::vector<double>& sc, const HeldRows& held, int32_t products = 0,
+                             std::optional<double> delta = {}) {
+    const int32_t N_ = static_cast<int32_t>(F.size());
+    if (N_ == 0) return {};
+    if (!J.all_finite()) {
+        throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: non-finite Jacobian or residual");
+    }
+    for (double f : F) {
+        if (!std::isfinite(f)) throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: non-finite Jacobian or residual");
+    }
+    // held conserved quantities: bordered system [[A, w], [w^T, 0]] [y; mu] = [b; g], w = (C sc)^T
+    const int32_t p = held.C.rows;
+    const int32_t M_ = N_ + p;
+
+    Matrix Am(N_, N_);
+    std::vector<double> b(N_);
+    if (!delta) {
+        for (int32_t i = 0; i < N_; ++i) {
+            const double* jr = J.row(i);
+            double* ar = Am.row(i);
+            for (int32_t j = 0; j < N_; ++j) ar[j] = jr[j] - ((i == j) ? 1.0 : 0.0);
+            b[i] = -F[i];
+        }
+    } else {
+        const double inv_d = 1.0 / *delta;
+        for (int32_t i = 0; i < N_; ++i) {
+            const double* jr = J.row(i);
+            double* ar = Am.row(i);
+            for (int32_t j = 0; j < N_; ++j) ar[j] = ((i == j) ? inv_d : 0.0) - (jr[j] - ((i == j) ? 1.0 : 0.0));
+            b[i] = F[i];
+        }
+    }
+
+    Matrix As(M_, M_, 0.0);
+    Matrix bs(M_, 1, 0.0);
+    for (int32_t i = 0; i < N_; ++i) {
+        double si = sc[i];
+        const double* ar = Am.row(i);
+        double* asr = As.row(i);
+        for (int32_t j = 0; j < N_; ++j) {
+            double sj = sc[j];
+            asr[j] = ar[j] * (sj / si);
+        }
+        bs(i, 0) = b[i] / si;
+    }
+    // each border row normalised, w_k = C_k sc / |C_k sc|, g_k / |C_k sc|: the same equations; C_k sc
+    // is a charge / flux in circuit units (1e-8 C) against the O(1) scaled A, and the solve traded the held row away
+    for (int32_t q = 0; q < p; ++q) {
+        const double* cr = held.C.row(q);
+        double nw2 = 0.0;
+        for (int32_t j = 0; j < held.C.cols; ++j) {
+            const double w = cr[j] * sc[j];
+            nw2 += w * w;
+        }
+        double nw = std::sqrt(nw2);
+        if (nw == 0.0) nw = 1.0;
+        for (int32_t j = 0; j < held.C.cols; ++j) {
+            double w = cr[j] * sc[j] / nw;
+            As(N_ + q, j) = w;
+            As(j, N_ + q) = w;
+        }
+        bs(N_ + q, 0) = held.g[q] / nw;
+    }
+
+    const auto& bl = BlasLapack::instance();
+    auto a = cache.lookup(key_start);
+    const bool cons = a->cons.any();
+    Matrix Nn, AN;
+    int32_t nul = M_;
+    if (cons) {
+        const int32_t r = a->cons.x.rows;
+        Matrix Cs_T(M_, r, 0.0);
+        for (int32_t i = 0; i < r; ++i) {
+            const double* cx = a->cons.x.row(i);
+            for (int32_t j = 0; j < a->cons.x.cols; ++j) {
+                double sj = sc[j];
+                Cs_T(j, i) = cx[j] * sj;
+            }
+        }
+        Matrix Q, R;
+        if (!bl.qr_full(Cs_T, Q, R)) {
+            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: QR null-space failed");
+        }
+        nul = std::max<int32_t>(0, M_ - r);
+        if (nul == 0) return {std::vector<double>(N_, 0.0)};
+        Nn.resize(M_, nul);
+        for (int32_t i = 0; i < M_; ++i) {
+            std::memcpy(Nn.row(i), Q.row(i) + r, static_cast<size_t>(nul) * sizeof(double));
+        }
+        AN.resize(M_, nul);
+        bl.gemm(false, false, M_, nul, M_, 1.0, As.ptr(), M_, Nn.ptr(), nul, 0.0, AN.ptr(), nul);
+    }
+    if (products > 0) {
+        // neutral directions: singular values below the rounding floor of J
+        const Matrix& A_ = cons ? AN : As;
+        double jmax = 1.0;
+        for (int32_t i = 0; i < N_; ++i) {
+            for (int32_t j = 0; j < N_; ++j) jmax = std::max(jmax, std::abs(As(i, j) + ((i == j) ? 1.0 : 0.0)));
+        }
+        const double floor_ = static_cast<double>(products) * std::numeric_limits<double>::epsilon() * jmax;
+        Matrix U, Vt;
+        std::vector<double> sv;
+        if (!bl.svd(A_, true, false, &U, &sv, &Vt)) {
+            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: SVD failed");
+        }
+        const int32_t kk = static_cast<int32_t>(sv.size());
+        bool weak_any = false;
+        for (double v : sv) if (v <= floor_) { weak_any = true; break; }
+        if (weak_any) {
+            std::vector<double> c(kk, 0.0);
+            for (int32_t q = 0; q < kk; ++q) {
+                double acc = 0.0;
+                for (int32_t i = 0; i < M_; ++i) acc += U(i, q) * bs(i, 0);
+                c[q] = acc;
+            }
+            std::vector<double> y(cons ? nul : M_, 0.0);
+            double dmax = 0.0;
+            std::vector<double> dvec(N_, 0.0);
+            for (int32_t q = 0; q < kk; ++q) {
+                if (sv[q] > floor_) {
+                    const double w = c[q] / sv[q];
+                    for (size_t j = 0; j < y.size(); ++j) y[j] += Vt(q, static_cast<int32_t>(j)) * w;
+                } else {
+                    for (int32_t i = 0; i < N_; ++i) dvec[i] += U(i, q) * c[q];
+                }
+            }
+            for (int32_t i = 0; i < N_; ++i) dmax = std::max(dmax, std::abs(dvec[i]));
+            std::vector<double> out(N_, 0.0);
+            if (cons) {
+                std::vector<double> full(M_, 0.0);
+                bl.gemv(false, M_, nul, 1.0, Nn.ptr(), y.data(), 0.0, full.data());
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * full[i];
+            } else {
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y[i];
+            }
+            return {std::move(out), dmax, std::move(dvec)};
+        }
+    }
+    if (cons) {
+        Matrix u_sol;
+        if (!bl.lstsq(AN, bs, u_sol)) {
+            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: least-squares solve failed");
+        }
+        std::vector<double> y(M_, 0.0);
+        bl.gemv(false, M_, nul, 1.0, Nn.ptr(), u_sol.ptr(), 0.0, y.data());
+        y.resize(N_);
+        for (int32_t i = 0; i < N_; ++i) y[i] *= sc[i];
+        return {std::move(y)};
+    }
+
+    // Try direct LU solve (matching numpy.linalg.solve), falling back to
+    // minimum-norm lstsq only if LU fails or produces non-finite entries.
+    // Line search's baseline-scale guard (r_base) rejects inflated null-space steps
+    // so singular problems transition cleanly into pseudo-transient continuation.
+    {
+        std::vector<double> colA(static_cast<size_t>(M_) * M_);
+        for (int32_t j = 0; j < M_; ++j) {
+            for (int32_t i = 0; i < M_; ++i) {
+                colA[static_cast<size_t>(j) * M_ + i] = As(i, j);
+            }
+        }
+        std::vector<double> colB(M_);
+        for (int32_t i = 0; i < M_; ++i) colB[i] = bs(i, 0);
+        std::vector<int64_t> ipiv;
+        if (bl.dgetrf_col(M_, M_, colA.data(), M_, ipiv) == 0 &&
+            bl.dgetrs_col('N', M_, 1, colA.data(), M_, ipiv, colB.data(), M_) == 0) {
+            bool ok_lu = true;
+            for (int32_t i = 0; i < M_; ++i) {
+                if (!std::isfinite(colB[i])) { ok_lu = false; break; }
+            }
+            if (ok_lu) {
+                std::vector<double> out(N_);
+                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * colB[i];
+                return {std::move(out)};
+            }
+        }
+    }
+    Matrix y;
+    if (!bl.lstsq(As, bs, y)) {
+        throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: least-squares solve failed");
+    }
+    std::vector<double> out(N_);
+    for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y(i, 0);
+    return {std::move(out)};
+}
+
+
+// k dt of [t0, t1), dt = period / count
+std::vector<double> sample_times(double period, double t0, double t1, double nsamp) {
+    if (nsamp <= 0.0 || t1 <= t0 || period <= 0.0) return {};
+    double dt = period / nsamp;
+    int64_t k0 = static_cast<int64_t>(std::ceil(t0 / dt - 1e-9));
+    int64_t k1 = static_cast<int64_t>(std::ceil(t1 / dt - 1e-9));
+    std::vector<double> ts;
+    if (k1 > k0) ts.reserve(static_cast<size_t>(k1 - k0));
+    for (int64_t k = k0; k < k1; ++k) {
+        double t = static_cast<double>(k) * dt;
+        if (t >= t0 && t < t1) ts.push_back(t);
+    }
+    return ts;
+}
+
 // ============================================================================
 // The map from one start state of an orbit to the next
 // ============================================================================
@@ -389,6 +635,11 @@ struct Evaluation : MapStep {
 
     // the start x in the discrete state of this evaluation
     OrbitState from(std::vector<double> x) const { return {std::move(x), image.key, start.discrete}; }
+    OrbitState displaced(const std::vector<double>& dx, double lambda = 1.0) const {
+        OrbitState s = from(start.x);
+        for (size_t i = 0; i < dx.size(); ++i) s.x[i] += lambda * dx[i];
+        return s;
+    }
 };
 
 // What the two routes do differently on purpose
@@ -886,7 +1137,7 @@ struct DrivenMap final : ReturnMap {
 
     ErrorInfo unsettled(const std::vector<DiscreteState>& seen) const override {
         ErrorInfo err = make_structure_error(net, run.triggers, "at the end of the period",
-                                             "the shooting origin s = " + fmt_g(origin / timing.period, 6) + " T", seen);
+                                             "the shooting origin s = " + pyfmt::g(origin / timing.period, 6) + " T", seen);
         if (!symmetry && err.cycle >= 2) {
             err.subharmonic = err.cycle * options.nper;
             err.message += "; the attracting period-" + std::to_string(err.subharmonic) +
@@ -1013,7 +1264,7 @@ struct SectionMap final : ReturnMap {
         const RunRequest request{.jac = jac, .section = section, .nsec = options.nper, .border_log = log};
         RunOutput oo = run_from(from, 0.0, limit, request);      // applies the section's own action
         if (!oo.has_sec_hit)
-            throw PwlException(PWL_ERR_PWL, "section trigger '" + name + "' did not fire within t_max = " + fmt_g(limit, 6) + " s");
+            throw PwlException(PWL_ERR_PWL, "section trigger '" + name + "' did not fire within t_max = " + pyfmt::g(limit, 6) + " s");
         const double t = oo.t;
         MapStep m = taken(from, std::move(oo), t);
         for (int32_t i = 0; i < n; ++i) m.raw[i] = m.image.x[i] - m.start.x[i];
@@ -1022,124 +1273,739 @@ struct SectionMap final : ReturnMap {
     }
 };
 
-struct DrivenCtx {
-    const RunContext& run;
-    const CompiledNet& net;
-    ConfigurationCache& cache;
-    const std::vector<TriggerDef>& triggers;
-    const GateTiming& timing;
+// ============================================================================
+// One solve
+// ============================================================================
+// While it lives, the runs record the largest values of the states (StateScales)
+struct TrackedMaxima {
     StateScales& scales;
-    IntegrateStats& stats;
-    const PeriodicOptions& popts;
-    DrivenMap map;
-    const SymmetrySpec* const sym;
-    const int32_t n;
-    const double T;
+    explicit TrackedMaxima(StateScales& s) : scales(s) { scales.tracking = true; }
+    ~TrackedMaxima() { scales.tracking = false; }
+    TrackedMaxima(const TrackedMaxima&) = delete;
+    TrackedMaxima& operator=(const TrackedMaxima&) = delete;
+};
 
-    DrivenCtx(const RunContext& run_, const PeriodicOptions& options, const SymmetrySpec* symmetry)
-        : run(run_), net(run_.net), cache(*run_.cache), triggers(run_.triggers), timing(run_.timing), scales(run_.scales),
-          stats(run_.stats), popts(options), map(run_, options, symmetry), sym(symmetry), n(run_.net.n),
-          T(run_.timing.period) {
-        map.conserved.emplace(net, options.has_x0 ? options.x0 : net.x0_default, symmetry ? &symmetry->S : nullptr);
-    }
+constexpr double NONE = std::numeric_limits<double>::quiet_NaN();
 
-    int32_t cnt_ptc = 0;
-    int32_t cnt_picard = 0;
-    int32_t cnt_newton = 0;
-    int32_t cnt_newton_fail = 0;
-    int32_t cnt_transient = 0;
+// A Newton correction and its largest entry in the scales of the iterate
+struct Correction : NewtonStep {
+    double size = 0.0;
+};
+
+// What the solves of both routes have: the iterate, its history and the report
+template <class Map>
+struct OrbitSolve {
+    Map& map;
+    const char* const what;
+    const RunContext& run = map.run;
+    const PeriodicOptions& options = map.options;
+    PeriodicInfo& info = map.info;
+    const int32_t n = map.n;
+    const double tol = options.tol;
+    const double started = now_s();
+    const int64_t start_jumps = run.stats.start_jumps;
 
     TrialFailures failures{};
+    Evaluation o{}, best{};              // the iterate, that with the smallest residual
+    double e = NONE;                     // the size of the iterate's Newton correction
+    int32_t it = 0;
+    int32_t refine = 0, weak = 0;        // accepted steps from a residual within tol, and in a row with a damping below 1/4
 
-    // the period residual in the globalisation measure (scales s), held components
-    // removed: RMS, or the largest distance of a held quantity if larger
-    double global_residual(const Evaluation& ev, const std::vector<double>& s) {
-        if (ev.F.empty()) return 0.0;
-        const HeldProjection parts = held_projection(cache, ev.run.key_start, ev.F, s, ev.held);
+    OrbitSolve(Map& map_, const char* what_) : map(map_), what(what_) {}
+
+    Correction correction(Evaluation& at, const std::vector<double>& F, const HeldRows& held) {
+        const Matrix& J = map.jacobian(at);
+        Correction c{newton_correction(*run.cache, J, F, at.run.key_start, at.sc, held,
+                                       map.rules.neutral_directions ? map.products : 0)};
+        for (size_t i = 0; i < c.dx.size(); ++i) c.size = std::max(c.size, std::abs(c.dx[i]) / at.sc[i]);
+        return c;
+    }
+
+    // the evaluation of a trial at + lambda dx, refused where its pending actions are not those of at
+    Evaluation trial(const Evaluation& at, const std::vector<double>& dx, double lambda, const Pattern* along) {
+        Evaluation t = map.evaluate(at.displaced(dx, lambda), along);
+        if (t.F.size() != at.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
+        return t;
+    }
+
+    void note(double r, double size) {
+        info.history.push_back(r);
+        info.error_history.push_back(size);
+    }
+
+    // the refusal of an orbit that is not stable; orbits: those left or reached
+    PwlException unstable(std::string message, std::vector<UnstableOrbit> orbits) const {
+        ErrorInfo err;
+        err.status = PWL_ERR_CONVERGENCE;
+        err.message = std::move(message);
+        err.unstable = std::move(orbits);
+        err.engine_errors = failures.count;
+        err.last_engine_error = failures.last;
+        return PwlException(std::move(err));
+    }
+
+    // the info that both routes give of the converged iterate; held: what is held at it
+    void report(const HeldRows& held, const char* map_name) {
+        info.iterations = static_cast<int32_t>(info.history.size()) - 1;
+        info.residual = info.history.back();
+        info.error_estimate = e;
+        info.tol_event_core = run.timing.tolerance;
+        info.bisect_rtol = run.opts.bisect_rtol;
+        info.conserved.assign(held.values.begin(), held.values.end());
+        info.conserved_residual = o.r_held;
+        info.conserved_rounding = o.run.stiffness_span;
+        check_conserved_residual(o.r_held, info.conserved_rounding, tol, held, what);
+        info.start_jumps = run.stats.start_jumps - start_jumps;
+        info.cpu_s = now_s() - started;
+        info.configs = static_cast<int64_t>(run.cache->config_count());
+        info.pending = map.actions(o.start, 0.0);
+        info.nper = options.nper;
+        info.stiffness = o.run.stiffness;
+        if (e > std::max(1e3 * tol, 1e-6))
+            info.warnings.push_back({"UserWarning", std::string(what) + ": residual " + pyfmt::e(info.residual, 2) +
+                                                        " converged but the Newton error estimate is " + pyfmt::e(e, 2) +
+                                                        " (non-smooth " + map_name + ")"});
+    }
+
+    // the recorded run of the orbit from its state at t = 0
+    RunOutput recorded_run(Recorder& rec, const OrbitState& begin, double t_end, RunRequest more) {
+        more.rec = &rec;
+        RunOutput oo = map.run_from(begin, 0.0, t_end, more);
+        rec.set_audit_info({run.scales.viq.begin(), run.scales.viq.end()}, run.scales.has_viq, run.opts.near_ideal);
+        info.stiffness = oo.stiffness;
+        build_stiff_warning(what, info.stiffness, run.cache->options().precision, info.warnings);
+        info.end_state = oo.end_state;
+        info.start_state = {0.0, states(begin), *begin.key, begin.discrete.gates, info.pending, oo.end_state.fired};
+        return oo;
+    }
+
+    std::vector<double> states(const OrbitState& s) const { return {s.x.begin(), s.x.begin() + n}; }
+
+    static std::vector<int32_t> elements(const std::vector<EventId>& events) {
+        std::vector<int32_t> out;
+        for (const auto& f : events) out.push_back(f.el);
+        return out;
+    }
+
+    // the text of a pattern that the plain maps of a failed solve approach
+    static std::string approached(const Subharmonic& s, const char* of, const char* residual, const char* maps) {
+        const std::string k = std::to_string(s.periods);
+        return "the transient approaches a period-" + k + " pattern" + of + " (" + k + residual + pyfmt::e(s.residual, 1) +
+               " after " + std::to_string(s.maps) + maps;
+    }
+};
+
+// ============================================================================
+// Driven orbits
+// ============================================================================
+struct DrivenSolve : OrbitSolve<DrivenMap> {
+    enum class Mode { Newton, Ptc, Picard, Transient };
+    static const char* name(Mode mode) {
+        switch (mode) {
+            case Mode::Newton: return "newton";
+            case Mode::Ptc: return "ptc";
+            case Mode::Picard: return "picard";
+            default: return "transient";
+        }
+    }
+
+    // Newton from a settled switching pattern (options.steady_start), until a settling phase ends without a repeat
+    bool follows_pattern = options.steady_start;
+    std::optional<Pattern> settled{};        // the settled pattern, whose quantities are held
+    std::optional<Pattern> previous{};       // that of the iterate before
+
+    // the globalised iteration: Newton, and what follows when no damped step is accepted
+    Mode mode = Mode::Newton, fallback = Mode::Ptc;
+    double best_residual = INF, best_size = INF;      // in the globalisation measure ...
+    int32_t best_it = 0;                              // ... and when one of them was halved last
+    double last_drift = 0.0;                          // the neutral drift of the last iterate with a Newton correction
+    struct Step {
+        std::vector<double> dx, simplified;           // the correction, the simplified one at its end
+        double lambda;
+    };
+    std::optional<Step> last_step{};                  // the Newton step accepted before this pass
+    int32_t transient_left = options.max_transient;
+    bool transient_failed = false;
+    double retry = INF;                               // the residual at which a fallback hands back to Newton
+    double delta = 1.0, ptc_best = INF;               // pseudo-transient continuation
+    int32_t ptc_stall = 0;
+    std::vector<std::pair<std::vector<double>, std::vector<double>>> picard{};     // the last (x, F) of the Picard iteration
+    double picard_best = INF;
+    int32_t picard_stall = 0;
+
+    explicit DrivenSolve(DrivenMap& m) : OrbitSolve(m, "steady state") {
+        map.conserved.emplace(map.net, options.has_x0 ? options.x0 : map.net.x0_default, map.symmetry ? &map.symmetry->S : nullptr);
+    }
+
+    const Pattern* along() const { return settled ? &*settled : nullptr; }
+
+    // ---- the measure of the iteration
+    // the period residual in the scales s, held components removed: RMS, or the largest distance of a held quantity if larger
+    double global_residual(const Evaluation& at, const std::vector<double>& s) const {
+        if (at.F.empty()) return 0.0;
+        const HeldProjection parts = held_projection(*run.cache, at.run.key_start, at.F, s, at.held);
         double acc = 0.0;
         for (double v : parts.rest) acc += v * v;
         return std::max(std::sqrt(acc / static_cast<double>(parts.rest.size())), parts.distance);
     }
 
-    // Newton from a settled switching pattern
-    bool settle_mode = false;        // popts.steady_start
-    bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
-    std::optional<Pattern> settled{};    // the settled pattern, whose quantities are held
-    int32_t cnt_settle = 0, cnt_resettle = 0;
+    // T max_config |M| max_t |z| measures the drive of each continuous state over the period
+    std::vector<double> motion_scales(const Evaluation& at) const {
+        auto sc = at.sc;
+        std::vector<double> peak(at.run.z), drive(n, 0.0);
+        for (auto& x : peak) x = std::abs(x);
+        for (int32_t i = 0; i < n; ++i) peak[i] = std::max(peak[i], at.maximum[i]);
+        for (const auto& key : at.run.pattern) {
+            const auto a = run.cache->lookup(key);
+            for (int32_t i = 0; i < n; ++i) {
+                double rate = 0.0;
+                for (int32_t k = 0; k < map.net.N; ++k) rate += std::abs(a->M_top(i, k)) * peak[k];
+                drive[i] = std::max(drive[i], rate);
+            }
+        }
+        for (int32_t i = 0; i < n; ++i)
+            if (drive[i] > 0.0) sc[i] = std::min(sc[i], map.span * drive[i]);
+        return sc;
+    }
 
-    const Pattern* along() const { return settled ? &*settled : nullptr; }
+    bool motion_closed(const Evaluation& at) const {
+        return held_residual(*run.cache, at.run.key_start, at.F, motion_scales(at), at.held).first <= tol;
+    }
 
-    // plain maps until two consecutive ones have the same signature (prev: that of the map that ended in XX), at least
-    // at_least, at most max(n_settle, at_least) and budget; returns the maps run
-    int32_t settle(OrbitState& state, const Pattern* prev_in, int32_t at_least, int32_t budget) {
-        int32_t limit = std::max(popts.n_settle, at_least);
-        if (budget >= 0) limit = std::min(limit, budget);
-        std::optional<Pattern> prev;
-        if (prev_in) prev = *prev_in;
+    // the residual along directions of multiplier 1 in the scales of the states or, if larger, of their motion; 0 within rounding.
+    // Beyond it there is no orbit within the pattern of the evaluation, whatever r says against the states' own scale
+    double neutral_drift(const Evaluation& at, const Correction& c) const {
+        double drift = c.drift;
+        if (drift > 0.0) {
+            const auto scale = motion_scales(at);
+            for (size_t i = 0; i < c.along.size(); ++i) drift = std::max(drift, std::abs(c.along[i]) * (at.sc[i] / scale[i]));
+        }
+        const double bound = std::max(HELD_ROUNDING_FACTOR * at.run.stiffness_span, map.products * MACHINE_EPSILON);
+        return drift > bound ? drift : 0.0;
+    }
+
+    // ---- the settled pattern
+    // plain maps until two consecutive ones have the same pattern (before: that of the map that ended in the state), at least
+    // at_least, at most limit and n_settle (or at_least); returns the maps run
+    int32_t settle(OrbitState& state, std::optional<Pattern> before, int32_t at_least, int32_t limit) {
+        limit = std::min(limit, std::max(options.n_settle, at_least));
         int32_t k = 0;
         while (k < limit) {
             MapStep m = map.step(state, false);
-            ++cnt_settle;
+            ++info.settle_periods;
             ++k;
-            Pattern sg = pattern_of(m);
+            Pattern now = pattern_of(m);
             state = std::move(m.image);
-            if (prev && sg == *prev && k >= at_least) {
-                settled = std::move(sg);
+            if (before && now == *before && k >= at_least) {
+                settled = std::move(now);
                 break;
             }
-            prev = std::move(sg);
+            before = std::move(now);
         }
         return k;
     }
 
-    // T max_config |M| max_t |z| measures the drive of each continuous state over the period.
-    std::vector<double> motion_scales(const Evaluation& ev) const {
-        auto sc = ev.sc;
-        std::vector<double> peak(ev.run.z), drive(n, 0.0);
-        for (auto& x : peak) x = std::abs(x);
-        for (int i = 0; i < n; ++i) peak[i] = std::max(peak[i], ev.maximum[i]);
-        for (const auto& key : ev.run.pattern) {
-            auto a = cache.lookup(key);
-            for (int i = 0; i < n; ++i) {
-                double rate = 0.;
-                for (int k = 0; k < net.N; ++k) rate += std::abs(a->M_top(i,k)) * peak[k];
-                drive[i] = std::max(drive[i], rate);
+    // the pattern of the iterate against that of the one before: the same settles it; a changed one is followed by plain maps
+    // until it repeats
+    void compare_pattern() {
+        Pattern now = pattern_of(o);
+        if (previous && !(now == *previous)) {
+            settled.reset();
+            ++info.pattern_changes;
+            follows_pattern = transient_left > 0;
+            if (follows_pattern) {
+                try {
+                    OrbitState from = o.image;
+                    transient_left -= settle(from, now, 0, transient_left);
+                    follows_pattern = settled.has_value();
+                    o = map.evaluate(std::move(from), along());
+                    now = pattern_of(o);
+                    if (settled && !(now == *settled)) settled.reset();
+                } catch (const PwlException& err) {
+                    failures.add(err);
+                    settled.reset();
+                    follows_pattern = false;
+                }
             }
+        } else if (!settled) {
+            settled = now;
         }
-        for (int i = 0; i < n; ++i)
-            if (drive[i] > 0.) sc[i] = std::min(sc[i], map.span * drive[i]);
-        return sc;
+        map.hold(o, along());
+        previous = std::move(now);
     }
 
-    bool motion_closed(const Evaluation& ev) const {
-        return held_residual(cache, ev.run.key_start, ev.F, motion_scales(ev), ev.held).first <= popts.tol;
+    // ---- Newton steps
+    struct Trial {
+        double lambda = 1.0;
+        std::optional<Evaluation> accepted{};
+        std::vector<double> simplified{};
+    };
+
+    // one Newton step with affine covariant damping (restricted monotonicity theta <= 1 - lambda / 4 of the simplified
+    // correction in the measure s; lambda -> min(lambda / 2, 1 / h)); local: the full step only, theta <= 1/2
+    Trial newton_trial(Evaluation& at, const std::vector<double>& dx, const std::vector<double>& s, double lambda, bool local,
+                       const Pattern* along) {
+        Trial out;
+        const double size = wnorm(dx, s);
+        // a null correction (J - I singular with the residual outside its range) cannot reduce the residual
+        if (!(size > 0.0)) return out;
+        out.lambda = local ? 1.0 : std::max(std::min(1.0, lambda), NEWTON_LAMBDA_MIN);
+        for (int32_t k = 0; k < (local ? 1 : NEWTON_TRIALS) && out.lambda >= NEWTON_LAMBDA_MIN; ++k) {
+            const double lam = out.lambda;
+            Evaluation t;
+            try {
+                t = trial(at, dx, lam, along);
+            } catch (const PwlException& err) {
+                failures.add(err);
+                out.lambda = 0.5 * lam;
+                continue;
+            }
+            out.simplified = correction(at, t.F, t.held).dx;
+            if (wnorm(out.simplified, s) / size <= (local ? LOCAL_CONTRACTION : 1.0 - 0.25 * lam)) {
+                out.accepted = std::move(t);
+                return out;
+            }
+            const double h = 2.0 * wnorm_diff(out.simplified, 1.0, dx, -(1.0 - lam), s) / (lam * lam * size);
+            out.lambda = h > 0.0 ? std::min(0.5 * lam, 1.0 / h) : 0.5 * lam;
+        }
+        return out;
     }
 
-    // at: the trial whose residual F is (simplified correction of the line search): its conserved values
-    // the neutral drift of oo's own residual (at null) beyond rounding goes to *drift_out
-    std::pair<std::vector<double>, double> correction(const Evaluation& oo, const Matrix& J, const std::vector<double>& F,
-                                                      const Evaluation* at = nullptr, double* drift_out = nullptr) const {
+    // one more full Newton step from a converged iterate when the correction is above 1e-3 tol: taken when the new iterate passes
+    // the convergence test and its correction is not larger in the measure (scales s); along a settled pattern not when its
+    // switching pattern differs from that of the iterate it polishes
+    void polish(Evaluation& at, double& size, const Correction& newton, const std::vector<double>& s, const Pattern* along) {
+        if (!(size > 1e-3 * tol)) return;
+        const KeptLog kept(map, at);              // a rejected trial leaves the iterate its log
+        try {
+            Evaluation t = map.evaluate(at.displaced(newton.dx), along);
+            const Correction c = correction(t, t.F, t.held);
+            const double drift = neutral_drift(t, c);
+            if (t.F.size() == at.F.size() && t.r <= tol && c.size <= tol && !(drift > 0.0) &&
+                wnorm(c.dx, s) <= wnorm(newton.dx, s) && (!along || pattern_of(t) == pattern_of(at))) {
+                at = std::move(t);
+                size = c.size;
+                note(at.r, size);
+                info.modes.push_back("polish");
+            }
+        } catch (const PwlException& err) {
+            failures.add(err);
+        }
+    }
+
+    // ---- the globalised iteration
+    void iterate(OrbitState state) {
+        previous = settled;                       // by the initial periods
+        o = map.evaluate(std::move(state), along());
+        best = o;
+        while (pass()) {}
+    }
+
+    // one pass from the iterate; false: it is the orbit
+    bool pass() {
+        if (follows_pattern && mode != Mode::Transient) compare_pattern();
+        const bool small = o.r <= tol;
+        std::optional<Correction> newton;
         double drift = 0.0;
-        std::vector<double> components;
-        auto dxn = newton_correction(cache, J, F, oo.run.key_start, false, 0.0, oo.sc, (at ? at : &oo)->held, map.products, &drift, &components);
-        if (drift_out) {
-            if (drift > 0.) {
-                const auto scale = motion_scales(oo);
-                for (size_t i = 0; i < components.size(); ++i)
-                    drift = std::max(drift, std::abs(components[i]) * (oo.sc[i] / scale[i]));
-            }
-            const double bound = std::max(HELD_ROUNDING_FACTOR * oo.run.stiffness_span,
-                                          static_cast<double>(map.products) * std::numeric_limits<double>::epsilon());
-            *drift_out = drift > bound ? drift : 0.0;
+        if (!o.F.empty() && (mode == Mode::Newton || small)) {
+            newton = correction(o, o.F, o.held);
+            last_drift = drift = neutral_drift(o, *newton);
         }
-        double mx = 0.0;
-        for (size_t i = 0; i < dxn.size(); ++i) mx = std::max(mx, std::abs(dxn[i]) / oo.sc[i]);
-        return {std::move(dxn), mx};
+        e = newton ? newton->size : NONE;
+        note(o.r, e);
+        info.modes.push_back(name(mode));
+
+        const std::vector<double> s = measure_scales(o.ms, o.F);
+        const std::vector<double> s_newton = newton ? measure_scales(o.ms, newton->dx) : std::vector<double>();
+        const double g = global_residual(o, s), size = newton ? wnorm(newton->dx, s_newton) : INF;
+        if (g < 0.5 * best_residual || size < 0.5 * best_size) best_it = it;
+        if (g < best_residual) best = o;
+        best_residual = std::min(best_residual, g);
+        best_size = std::min(best_size, size);
+
+        const bool drifting = drift > 0.0;
+        if (small && (!newton || e <= tol) && !drifting) {
+            if (newton && refine < 8) polish(o, e, *newton, s_newton, along());
+            return false;
+        }
+        if (small && refine >= 6 && !drifting && motion_closed(o)) return false;
+
+        // stagnation: no halving of the residual or the correction in 60 iterations.  The plain periods of the transient, which
+        // follow a constant drift per period to the orbit it ends in, are bounded by max_transient instead.  A drift along a
+        // neutral direction goes there at once: Newton has no step along it and a pseudo-transient step would extrapolate it
+        bool stagnant = it - best_it > 60 && fallback != Mode::Transient;
+        if ((stagnant || (drifting && mode != Mode::Transient)) && fallback != Mode::Transient && options.max_transient > 0) {
+            fallback = mode = Mode::Transient;
+            best_it = it;
+            stagnant = false;
+        }
+        if (drifting && fallback == Mode::Transient && transient_left > 0) mode = Mode::Transient;
+        if (it >= options.max_iter || stagnant || (mode == Mode::Transient && transient_left <= 0)) throw not_converged(stagnant);
+
+        ++it;
+        if (mode == Mode::Transient) {
+            transient_block();
+        } else if (mode == Mode::Newton) {
+            return newton_step(*newton, s_newton, drifting);
+        } else {
+            last_step.reset();
+            if (mode == Mode::Picard) picard_step(s, g);
+            else ptc_step(s, g);
+        }
+        return true;
     }
 
-    // the period-end states of an evolution block advance by one increment per period
-    // (every scaled increment within 1/10 of the last one's largest component, same gates, at least two increments)
-    bool steady_drift(const std::vector<OrbitState>& seq, const std::vector<double>& sc_) const {
+    void enter(Mode next, double g) {
+        mode = next;
+        delta = 1.0;
+        ptc_best = g;
+        ptc_stall = 0;
+    }
+
+    // false: no step reduces the correction of an iterate within tol, which is the orbit to the resolution of the map
+    bool newton_step(const Correction& newton, const std::vector<double>& s, bool drifting) {
+        const bool small = o.r <= tol;
+        // first damping factor: Deuflhard's predictor from the previous accepted step
+        double lambda = 1.0;
+        if (last_step && last_step->dx.size() == newton.dx.size()) {
+            const double den = wnorm_diff(last_step->simplified, 1.0, newton.dx, -1.0, s) * wnorm(newton.dx, s);
+            if (den > 0.0)
+                lambda = std::min(1.0, last_step->lambda * wnorm(last_step->dx, s) * wnorm(last_step->simplified, s) / den);
+        }
+        Trial t = newton_trial(o, newton.dx, s, lambda, false, along());
+        if (t.accepted) {
+            ++info.newton_steps;
+            last_step = Step{newton.dx, std::move(t.simplified), t.lambda};
+            weak = t.lambda < 0.25 ? weak + 1 : 0;
+            if (small) ++refine;
+            o = std::move(*t.accepted);
+            if (weak < 3) return true;
+        }
+        last_step.reset();
+        if (small && !t.accepted && !drifting && motion_closed(o)) return false;
+        ++info.newton_failures;
+        weak = 0;
+        const double g = global_residual(o, measure_scales(o.ms, o.F));
+        retry = 0.1 * g;
+        enter(fallback, g);
+        return true;
+    }
+
+    // 25 plain periods, then Newton again
+    void transient_block() {
+        const int32_t block = std::min(25, transient_left);
+        try {
+            OrbitState from = o.image;
+            for (int32_t j = 0; j < block; ++j) {
+                from = map.step(from, false).image;
+                ++info.transient_periods;
+            }
+            transient_left -= block;
+            o = map.evaluate(std::move(from), along());
+        } catch (const PwlException& err) {
+            failures.add(err);
+            transient_left = 0;
+            transient_failed = true;
+            return;
+        }
+        mode = Mode::Newton;
+        previous.reset();                         // the pattern is compared from this iterate on
+    }
+
+    // the plain map with Anderson extrapolation over the last six iterates; g: the residual of the iterate in the scales s
+    void picard_step(const std::vector<double>& s, double g) {
+        ++info.picard_steps;
+        const std::vector<double>& x = o.start.x;
+        if (!picard.empty() && picard.back().first.size() != x.size()) picard.clear();
+        picard.emplace_back(x, o.F);
+        if (picard.size() > 6) picard.erase(picard.begin());
+        const int32_t N_ = static_cast<int32_t>(x.size()), columns = static_cast<int32_t>(picard.size()) - 1;
+        std::optional<Evaluation> next;
+        auto attempt = [&](OrbitState from, bool any) {
+            try {
+                Evaluation t = map.evaluate(std::move(from), along());
+                if (any || global_residual(t, s) < 2.0 * picard_best) next = std::move(t);
+            } catch (const PwlException& err) {
+                failures.add(err);
+            }
+        };
+        if (columns >= 1 && N_ > 0) {
+            Matrix dF(N_, columns), rhs(N_, 1), gamma;
+            for (int32_t i = 0; i < N_; ++i) {
+                const double scale = s[i] > 0.0 ? s[i] : 1.0;
+                rhs(i, 0) = o.F[i] / scale;
+                for (int32_t j = 0; j < columns; ++j) dF(i, j) = (picard[j + 1].second[i] - picard[j].second[i]) / scale;
+            }
+            if (BlasLapack::instance().lstsq(dF, rhs, gamma)) {
+                std::vector<double> extrapolated(N_);
+                for (int32_t i = 0; i < N_; ++i) {
+                    extrapolated[i] = x[i] + o.F[i];
+                    for (int32_t j = 0; j < columns; ++j)
+                        extrapolated[i] -= ((picard[j + 1].first[i] + picard[j + 1].second[i]) -
+                                            (picard[j].first[i] + picard[j].second[i])) * gamma(j, 0);
+                }
+                attempt(o.from(std::move(extrapolated)), false);
+            }
+        }
+        if (!next) attempt(o.image, true);
+        if (!next) {
+            enter(Mode::Ptc, g);
+            return;
+        }
+        o = std::move(*next);
+        const double reached = global_residual(o, s);
+        if (reached < 0.9 * picard_best) {
+            picard_best = reached;
+            picard_stall = 0;
+        } else {
+            ++picard_stall;
+        }
+        if (reached <= retry || o.r <= tol) mode = Mode::Newton;
+        else if (picard_stall >= 15) enter(Mode::Ptc, reached);
+    }
+
+    // a pseudo-transient step, whose delta follows the ratio of the residuals in the scales s (g: that of the iterate)
+    void ptc_step(const std::vector<double>& s, double g) {
+        ++info.ptc_steps;
+        const std::vector<double> dx =
+            newton_correction(*run.cache, map.jacobian(o), o.F, o.run.key_start, o.sc, o.held, 0, delta).dx;
+        std::optional<Evaluation> t;
+        try {
+            t = trial(o, dx, 1.0, along());
+        } catch (const PwlException& err) {
+            failures.add(err);
+        }
+        bool to_picard = false;
+        const double reached = t ? global_residual(*t, s) : INF;
+        if (!t || (reached > 2.0 * g && delta > 1e-3)) {
+            delta *= 0.25;
+            to_picard = delta < 1e-3;
+        } else {
+            const double q = g / std::max(reached, 1e-300);
+            delta = std::clamp(delta * (q >= 1.0 ? std::clamp(q, 2.0, 10.0) : std::max(q, 0.5)), 1e-2, 1e15);
+            o = std::move(*t);
+            if (reached < 0.9 * ptc_best) {
+                ptc_best = reached;
+                ptc_stall = 0;
+            } else {
+                ++ptc_stall;
+            }
+            if (delta > 1e8 || reached <= retry) mode = Mode::Newton;
+            to_picard = ptc_stall >= 20;
+        }
+        if (to_picard) {
+            mode = Mode::Picard;
+            picard_best = global_residual(o, s);
+            picard_stall = 0;
+            retry = std::min(retry, 0.1 * picard_best);
+        }
+    }
+
+    // the last 15 of a list as text
+    template <class Item>
+    static std::string tail(const std::vector<Item>& items, const char* between, std::string (*text)(const Item&)) {
+        std::string out;
+        for (size_t k = items.size() > 15 ? items.size() - 15 : 0; k < items.size(); ++k)
+            out += (out.empty() ? "" : between) + text(items[k]);
+        return out;
+    }
+
+    PwlException not_converged(bool stagnant) {
+        std::vector<SearchStart> starts = map.starts_from({&best, &o});
+        starts.push_back(from_rest());
+        const Subharmonic pattern = map.find_pattern(std::move(starts));
+        const char* reason = stagnant ? "stagnation"
+                             : it >= options.max_iter ? "iteration limit"
+                             : transient_failed ? "engine error in the transient fallback" : "transient budget";
+        std::ostringstream os;
+        os << "steady state not converged after " << it << " iterations and " << info.transient_periods << " transient periods ("
+           << reason << "), residual history ["
+           << tail<double>(info.history, ", ", [](const double& r) { return "'" + pyfmt::e(r, 2) + "'"; })
+           << "]; largest scaled residuals: " << largest(o.F, o.sc, true) << "; modes "
+           << tail<std::string>(info.modes, " ", [](const std::string& m) { return m; })
+           << " -- far from the orbit with very slow modes (e.g. a voltage multiplier at very light load from rest): "
+           << "start from a nearby solution, e.g. continuation(sim, <load element>, <value>) / sim.steady_state_continuation(...), "
+           << "or steady_state(x0=res.x0, key0=res.key_start)";
+        if (failures.count > 0) os << "; " << failures.count << " trial runs raised engine errors, last: " << failures.last;
+        if (pattern.found) {
+            os << "; " << approached(pattern, "", "-period residual ", " periods): no period-1 orbit attracts here -- its period-")
+               << pattern.periods << " orbit: steady_state(nper=" << pattern.periods << ")";
+        }
+        if (last_drift > 0.0) {
+            os << "; the period map has a direction of multiplier 1 (J - I singular to rounding) along which the "
+               << "state drifts by " << pyfmt::e(last_drift, 2)
+               << " of its scale per period: no periodic orbit within this switching pattern";
+        }
+        ErrorInfo err;
+        err.status = PWL_ERR_CONVERGENCE;
+        err.message = os.str();
+        err.engine_errors = failures.count;
+        err.last_engine_error = failures.last;
+        err.subharmonic = pattern.found ? pattern.periods : -1;
+        return PwlException(std::move(err));
+    }
+
+    // the four states with the largest |v_i| / sc_i and that number (absolute: without its sign)
+    std::string largest(const std::vector<double>& v, const std::vector<double>& sc, bool absolute) const {
+        std::vector<int32_t> order(n);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int32_t a, int32_t b) { return std::abs(v[a]) / sc[a] > std::abs(v[b]) / sc[b]; });
+        std::string out;
+        for (size_t k = 0; k < std::min<size_t>(order.size(), 4); ++k) {
+            const int32_t i = order[k];
+            out += (k ? ", " : "") + map.net.x_names[i] + " " + pyfmt::e((absolute ? std::abs(v[i]) : v[i]) / sc[i], 2);
+        }
+        return out;
+    }
+
+    // ---- the time evolution
+    // Newton from an evaluated iterate with full steps only, each contracting the correction by LOCAL_CONTRACTION; the
+    // convergence test and polish of the main iteration.  None when a step does not contract, raises, changes the structure, or
+    // the residual drifts along a neutral direction.  The orbit and the size of its correction
+    std::optional<std::pair<Evaluation, double>> local_newton(Evaluation at, const Pattern* along) {
+        ++info.search_local_attempts;
+        timers::Scoped timer(timers::SS_LOCAL);
+        for (int32_t k = 0; k < std::max(1, options.max_iter); ++k) {
+            const Correction newton = correction(at, at.F, at.held);
+            const double drift = neutral_drift(at, newton);
+            double size = newton.size;
+            note(at.r, size);
+            info.modes.push_back("local");
+            if (drift > 0.0) return std::nullopt;
+            const auto s = measure_scales(at.ms, newton.dx);
+            if (at.r <= tol && size <= tol) {
+                polish(at, size, newton, s, along);
+                return std::pair{std::move(at), size};
+            }
+            Trial t = newton_trial(at, newton.dx, s, 1.0, true, along);
+            if (!t.accepted) {
+                // the residual meets tol and the full step no longer contracts: the iterate is the orbit to the resolution of
+                // the map
+                if (at.r <= tol && motion_closed(at)) return std::pair{std::move(at), size};
+                return std::nullopt;
+            }
+            ++info.search_local_steps;
+            at = std::move(*t.accepted);
+        }
+        return std::nullopt;
+    }
+
+    // plain periods from the state, a local Newton attempt before each block of EVOLVE_BLOCK (attempt: also before the first);
+    // the first stable or neutral orbit (any orbit with orbit='any') is the result, an unstable one met is passed by; the budget
+    // spent or a period-k pattern (k >= 2) settled: UnstableOrbitError
+    void evolve(OrbitState state, int32_t budget, bool attempt) {
+        int32_t used = 0;
+        std::optional<Evaluation> last;
+        std::vector<OrbitState> seen;
+        for (;; attempt = true) {
+            std::optional<Evaluation> at;
+            if (attempt) {
+                try {
+                    at = map.evaluate(state, along());
+                } catch (const PwlException& err) {
+                    failures.add(err);
+                }
+            }
+            if (at) {
+                ++used;
+                // the attempt holds the quantities conserved along the evaluated period's switching pattern at the iterate's
+                // value (the time evolution keeps them), whatever the start mode
+                const Pattern own = pattern_of(*at);
+                map.hold(*at, &own);
+                last = std::move(at);
+                if (auto orbit = local_newton(*last, &own)) {
+                    const Floquet& f = map.stability(orbit->first);
+                    if (options.orbit_any || orbit_acceptable(f)) {
+                        info.search_evolve_periods += used;
+                        std::tie(o, e) = std::move(*orbit);
+                        return;
+                    }
+                    ++info.search_met;
+                    if (f.stability == "grazing") {
+                        ++info.search_grazing;
+                        note_grazing(info.search_grazing_orbits, f);
+                    }
+                }
+                state = last->image;
+            }
+            Subharmonic pattern;
+            if (seen.size() >= 16)
+                pattern = map.period_pattern(seen, last ? std::vector(last->sc.begin(), last->sc.begin() + n) : map.shooting(), true);
+            if (used >= budget || pattern.found) {
+                info.search_evolve_periods += used;
+                if (!pattern.found) pattern = map.find_pattern(last ? map.starts_from({&*last}) : std::vector{from_rest()});
+                throw no_stable_orbit(used, pattern, seen, last);
+            }
+            seen.clear();
+            for (const int32_t end = used + std::min(EVOLVE_BLOCK, budget - used); used < end; ++used) {
+                try {
+                    state = map.step(state, false).image;
+                } catch (const PwlException& err) {
+                    failures.add(err);
+                    // the circuit's own transient from the start fails: its error
+                    if (info.search_left.empty()) throw;
+                    PwlException refusal = unstable("steady state: no stable or neutral orbit reached: the time evolution " +
+                                                        evolved_from() + " raised " + status_type_name(err.info.status) + " after " +
+                                                        std::to_string(used) + " periods: " + err.info.message,
+                                                    info.search_left);
+                    refusal.info.periods = used;
+                    throw refusal;
+                }
+                seen.push_back(map.observed(state));
+            }
+            info.modes.push_back("evolve");
+        }
+    }
+
+    std::string evolved_from() const {
+        if (info.search_left.empty()) return "from the start state";
+        return "from the unstable orbit left along its unstable direction (largest multiplier " +
+               pyfmt::g(info.search_left[0].mu_max, 6) + ")";
+    }
+
+    // seen: the states of the last block, last: the last evaluation
+    PwlException no_stable_orbit(int32_t used, const Subharmonic& pattern, const std::vector<OrbitState>& seen,
+                                 const std::optional<Evaluation>& last) const {
+        std::ostringstream os;
+        os << "steady state: no stable or neutral orbit reached by " << used << " periods of time evolution " << evolved_from();
+        if (info.search_met > 0) {
+            os << "; unstable orbits met on the way: " << info.search_met;
+            if (info.search_grazing > 0) {
+                os << " (" << info.search_grazing
+                   << " of them grazing: on a border of the period map with a growing or undetermined side; "
+                   << "one-sided largest multipliers of the distinct ones: ";
+                auto listed = info.search_grazing_orbits;
+                std::sort(listed.begin(), listed.end());
+                for (size_t q = 0; q < listed.size(); ++q) {
+                    os << (q ? "; " : "");
+                    for (size_t k = 0; k < listed[q].size(); ++k) os << (k ? " / " : "") << pyfmt::g(listed[q][k], 6);
+                }
+                os << ")";
+            }
+        }
+        os << " -- steady_state(orbit='any') returns the orbit Newton reaches whatever its stability";
+        std::string attractor;
+        if (pattern.found) {
+            os << "; " << approached(pattern, "", "-period residual ", " periods): steady_state(nper=") << pattern.periods << ")";
+        } else {
+            attractor = "aperiodic";
+            if (seen.size() >= 4 && last && n > 0) {
+                const bool drifts = steady_drift(seen, last->sc);
+                if (drifts) attractor = "drift";
+                os << (drifts ? drift_text(seen, last->sc) : spread_text(seen, last->sc));
+            }
+        }
+        PwlException refusal = unstable(os.str(), info.search_left);
+        refusal.info.periods = used;
+        refusal.info.subharmonic = pattern.found ? pattern.periods : -1;
+        refusal.info.attractor = attractor;
+        return refusal;
+    }
+
+    // the states of an evolution block advance by one increment per period (every scaled increment within 1/10 of the last one's
+    // largest component, same gates, at least two increments)
+    static bool steady_drift(const std::vector<OrbitState>& seq, const std::vector<double>& sc_) {
         if (seq.size() < 3) return false;
         for (const auto& s : seq) {
             if (s.discrete.gates != seq.back().discrete.gates) return false;
@@ -1159,145 +2025,53 @@ struct DrivenCtx {
         }
         return true;
     }
+    std::string drift_text(const std::vector<OrbitState>& seen, const std::vector<double>& sc) const {
+        std::vector<double> increment(n);
+        for (int32_t i = 0; i < n; ++i) increment[i] = seen.back().x[i] - seen[seen.size() - 2].x[i];
+        return "; nearly constant drift over the final block, largest scaled increments: " + largest(increment, sc, false);
+    }
+
+    std::string spread_text(const std::vector<OrbitState>& seen, const std::vector<double>& sc) const {
+        const size_t L = seen.size();
+        double spread = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            double lo = INF, hi = -INF;
+            for (const auto& s : seen) {
+                lo = std::min(lo, s.x[i] / sc[i]);
+                hi = std::max(hi, s.x[i] / sc[i]);
+            }
+            spread = std::max(spread, hi - lo);
+        }
+        int32_t kb = 1;
+        double db = INF, d1 = INF;
+        for (int32_t k = 1; k <= 8 && static_cast<size_t>(2 * k) <= L; ++k) {
+            double d = 0.0;
+            for (size_t j = static_cast<size_t>(k); j < L; ++j) {
+                for (int32_t i = 0; i < n; ++i) d = std::max(d, std::abs(seen[j].x[i] - seen[j - k].x[i]) / sc[i]);
+            }
+            if (k == 1) d1 = d;
+            if (d < db) {
+                db = d;
+                kb = k;
+            }
+        }
+        std::ostringstream os;
+        os << "; no periodic pattern: the period-end states of the last " << L << " periods spread over "
+           << pyfmt::e(spread, 2) << " of their scale, the closest k-period repetition is k = " << kb << " with "
+           << pyfmt::e(db, 2) << " (k = 1: " << pyfmt::e(d1, 2) << "), none within the pattern tolerance for k = 2..8 (a "
+           << "non-periodic attractor, a periodic one beyond 8 periods, or an approach slower than the budget): "
+              "transient() shows it";
+        return os.str();
+    }
 
     // the start of the solve without a state given
-    SearchStart from_rest() const { return {map.asked(net.x0_default, map.first_gates())}; }
+    SearchStart from_rest() const { return {map.asked(map.net.x0_default, map.first_gates())}; }
 
-    // ---- the orbit search: damped Newton trials, polishing, local Newton, the escape from an unstable orbit, the time
-    // evolution
-    int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
-    int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
-    std::vector<std::vector<double>> search_grazing_orbits{};
-
-    struct TrialOut {
-        double lam = 1.0;
-        bool ok = false;
-        Evaluation acc;
-        std::vector<double> dxbar;
-    };
-
-    // one Newton step with affine covariant damping (restricted monotonicity theta <= 1 - lam / 4 of the simplified
-    // correction in the measure s; lam -> min(lam / 2, 1 / h)); local: the full step only, theta <= 1/2
-    TrialOut newton_trial(Evaluation& o, const std::vector<double>& X, const std::vector<double>& dxN,
-                          const std::vector<double>& s, double lam0, bool local, const Pattern* along) {
-        TrialOut out;
-        const double nN = wnorm(dxN, s);
-        // a null correction (J - I singular with the residual outside its range) cannot reduce the residual
-        if (!(nN > 0.0)) return out;
-        const Matrix& J = map.jacobian(o);
-        double lam = local ? 1.0 : std::max(std::min(1.0, lam0), NEWTON_LAMBDA_MIN);
-        const int32_t trials = local ? 1 : NEWTON_TRIALS;
-        for (int32_t t = 0; t < trials; ++t) {
-            Evaluation ot;
-            try {
-                auto Xtry = X;
-                for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += lam * dxN[i];
-                ot = map.evaluate(o.from(std::move(Xtry)), along);
-                if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
-            } catch (const PwlException& err) {
-                failures.add(err);
-                lam *= 0.5;
-                if (lam < NEWTON_LAMBDA_MIN) break;
-                continue;
-            }
-            auto cr = correction(o, J, ot.F, &ot);
-            std::vector<double>& dxs = cr.first;
-            const double theta = wnorm(dxs, s) / nN;
-            if (theta <= (local ? LOCAL_CONTRACTION : 1.0 - 0.25 * lam)) {
-                out.lam = lam;
-                out.ok = true;
-                out.acc = std::move(ot);
-                out.dxbar = std::move(dxs);
-                return out;
-            }
-            const double h = 2.0 * wnorm_diff(dxs, 1.0, dxN, -(1.0 - lam), s) / (lam * lam * nN);
-            lam = (h > 0.0) ? std::min(0.5 * lam, 1.0 / h) : 0.5 * lam;
-            if (lam < NEWTON_LAMBDA_MIN) break;
-        }
-        out.lam = lam;
-        return out;
-    }
-
-    // one more full Newton step from a converged iterate when the correction is above 1e-3 tol: taken when the new
-    // iterate passes the convergence test and its correction is not larger in the measure (scales s); with held
-    // pattern quantities not when its switching pattern differs from that of the iterate it polishes
-    void polish_step(std::vector<double>& X, Evaluation& o, const std::vector<double>& dxN, double& eN,
-                     const std::vector<double>& s, std::vector<double>& hist, std::vector<double>& ehist,
-                     std::vector<std::string>& modes, const Pattern* along) {
-        if (!(eN > 1e-3 * popts.tol)) return;
-        const KeptLog kept(map, o);              // a rejected trial leaves the iterate its log
-        try {
-            auto Xtry = X;
-            for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dxN[i];
-            auto ot = map.evaluate(o.from(std::move(Xtry)), along);
-            const Matrix& Jt = map.jacobian(ot);
-            double drift_t = 0.0;
-            auto [dxt, et] = correction(ot, Jt, ot.F, nullptr, &drift_t);
-            const bool same = !along || pattern_of(ot) == pattern_of(o);
-            if (ot.F.size() == o.F.size() && ot.r <= popts.tol && et <= popts.tol && !(drift_t > 0.0) &&
-                wnorm(dxt, s) <= wnorm(dxN, s) && same) {
-                X = ot.start.x;
-                o = std::move(ot);
-                hist.push_back(o.r);
-                ehist.push_back(et);
-                modes.push_back("polish");
-                eN = et;
-            }
-        } catch (const PwlException& err) {
-            failures.add(err);
-        }
-    }
-
-    // Newton from the evaluated iterate with full steps only, each contracting the correction by LOCAL_CONTRACTION;
-    // the convergence test and polish of the main iteration; false when a step does not contract, raises, changes
-    // the structure, or the residual drifts along a neutral direction
-    bool local_newton(Evaluation o, const Pattern* along, std::vector<double>& X_out, Evaluation& o_out, double& eN_out,
-                      std::vector<double>& hist, std::vector<double>& ehist, std::vector<std::string>& modes) {
-        ++cnt_local;
-        timers::Scoped tm_(timers::SS_LOCAL);
-        std::vector<double> X = o.start.x;
-        for (int32_t k = 0; k < std::max(1, popts.max_iter); ++k) {
-            const Matrix& J = map.jacobian(o);
-            double drift = 0.0;
-            auto [dxN, eN] = correction(o, J, o.F, nullptr, &drift);
-            hist.push_back(o.r);
-            ehist.push_back(eN);
-            modes.push_back("local");
-            if (drift > 0.0) return false;
-            const auto s = measure_scales(o.ms, dxN);
-            if (o.r <= popts.tol && eN <= popts.tol) {
-                double e_ = eN;
-                polish_step(X, o, dxN, e_, s, hist, ehist, modes, along);
-                X_out = X;
-                o_out = std::move(o);
-                eN_out = e_;
-                return true;
-            }
-            auto tr = newton_trial(o, X, dxN, s, 1.0, true, along);
-            if (!tr.ok) {
-                // local Newton: the residual meets tol and the full step no longer contracts: the iterate is the
-                // orbit to the resolution of the map
-                if (o.r <= popts.tol && motion_closed(o)) {
-                    X_out = X;
-                    o_out = std::move(o);
-                    eN_out = eN;
-                    return true;
-                }
-                return false;
-            }
-            ++cnt_local_steps;
-            X = tr.acc.start.x;
-            o = std::move(tr.acc);
-        }
-        return false;
-    }
-
-    // the start beside an unstable orbit: X + side ESCAPE_DISPLACEMENT d, d the unstable direction (eigenvector of the
-    // largest multiplier, real part after the phase that makes its largest measure component real positive), unit in
-    // the measure; side towards X_seed (+1 when orthogonal)
-    std::vector<double> escape_start(Evaluation& o, const std::vector<double>& X, const std::vector<double>& X_seed,
-                                     int32_t& side, const Matrix* J_side = nullptr) {
-        const Matrix& J = J_side ? *J_side : map.jacobian(o);
+    // the start beside an unstable orbit o: x + side ESCAPE_DISPLACEMENT d, d the unstable direction (eigenvector of the largest
+    // multiplier of J, real part after the phase that makes its largest measure component real positive), unit in the measure;
+    // side towards seed (+1 when orthogonal)
+    OrbitState escape(const Matrix& J, const std::vector<double>& seed) {
+        const std::vector<double>& X = o.start.x;
         const int32_t N_ = J.rows;
         std::vector<double> s = o.ms;
         for (auto& v : s) if (!(v > 0.0)) v = 1.0;
@@ -1342,498 +2116,367 @@ struct DrivenCtx {
         nrm = std::sqrt(nrm / static_cast<double>(N_));
         for (int32_t i = 0; i < N_; ++i) {
             du[i] /= nrm;
-            dot += (X_seed[i] - X[i]) / s[i] * du[i];
+            dot += (seed[i] - X[i]) / s[i] * du[i];
         }
-        side = (dot < 0.0) ? -1 : 1;
+        info.search_side = dot < 0.0 ? -1 : 1;
         std::vector<double> Xd(X);
-        for (int32_t i = 0; i < N_; ++i) Xd[i] += side * ESCAPE_DISPLACEMENT * s[i] * du[i];
-        return Xd;
+        for (int32_t i = 0; i < N_; ++i) Xd[i] += info.search_side * ESCAPE_DISPLACEMENT * s[i] * du[i];
+        return o.from(std::move(Xd));
     }
 
-    // (kind 'drift' | 'aperiodic', text) the evidence of an evolution that settles on
-    // no periodic pattern within its budget
-    std::pair<std::string, std::string> aperiodic_note(const std::vector<OrbitState>& seq,
-                                                       const Evaluation* last) const {
-        if (seq.size() < 4 || last == nullptr || n == 0) return {"aperiodic", ""};
-        const size_t L = seq.size();
-        if (steady_drift(seq, last->sc)) {
-            std::vector<double> d(n);
-            for (int32_t i = 0; i < n; ++i) d[i] = (seq[L - 1].x[i] - seq[L - 2].x[i]) / last->sc[i];
-            std::vector<int32_t> ord(n);
-            std::iota(ord.begin(), ord.end(), 0);
-            std::stable_sort(ord.begin(), ord.end(),
-                             [&](int32_t a, int32_t b) { return std::abs(d[a]) > std::abs(d[b]); });
-            if (ord.size() > 4) ord.resize(4);
-            std::ostringstream os;
-            os << "; nearly constant drift over the final block, largest scaled increments: ";
-            for (size_t k = 0; k < ord.size(); ++k) os << (k ? ", " : "") << net.x_names[ord[k]] << " " << fmt_e(d[ord[k]], 2);
-            return {"drift", os.str()};
+    // an orbit that Newton reached and that is not acceptable is left along its unstable direction (a grazing one along that of
+    // its worst side) on the side of the start state, seed, and the time evolution goes on from there
+    void leave_unstable(const std::vector<double>& seed) {
+        const Floquet f = map.stability(o);
+        if (orbit_acceptable(f)) return;
+        info.search_left.push_back({.mu_max = f.mu_max, .mu_top = f.mu_top, .x0 = states(o.start), .origin = map.origin,
+                                    .iterations = static_cast<int32_t>(info.history.size()) - 1, .stability = f.stability});
+        settled.reset();
+        evolve(escape(f.growing ? *f.growing : map.jacobian(o), seed), options.max_transient - info.transient_periods, false);
+    }
+
+    // ---- from the start to the result
+    OrbitState start() {
+        OrbitState state = map.asked(options.has_x0 ? options.x0 : map.net.x0_default, map.first_gates());
+        if (!options.has_x0 && options.steady_start) {
+            // the n_init initial periods continue until the switching pattern repeats (n_settle at most)
+            settle(state, std::nullopt, options.n_init, std::numeric_limits<int32_t>::max());
+            follows_pattern = settled.has_value();
+        } else if (!options.has_x0) {
+            for (int32_t i = 0; i < options.n_init; ++i) state = map.step(state, false).image;
         }
-        double spread = 0.0;
+        if (!state.discrete.pending.empty() && map.origin_moves) map.move_origin(state);
+        return state;
+    }
+
+    // The quantities held at the solution.  An orbit reached by the time evolution holds those of its own switching pattern
+    // (info pattern_settled keeps the settling phase's verdict).  A solution reached where the pattern is not compared (a
+    // transient block) may have left the settled one, whose quantities its orbit does not conserve: it holds the structural
+    // ones only and stands if its residual stays within tol
+    void settle_held() {
+        info.pattern_settled = settled.has_value();
+        if (options.route_evolve || !info.search_left.empty()) settled = pattern_of(o);
+        if (!settled || pattern_of(o) == *settled) return;
+        settled.reset();
+        map.hold(o, nullptr);
+        if (o.r > tol)
+            throw PwlException(PWL_ERR_CONVERGENCE, "steady state: the solution left the settled switching pattern and its "
+                                                    "residual without the quantities held along that pattern is " +
+                                                        pyfmt::e(o.r, 2) + " > tol");
+        info.history.back() = std::max(info.history.back(), o.r);
+    }
+
+    PeriodicOutput solve() {
+        {
+            const OrbitState state = start();
+            const TrackedMaxima tracked(run.scales);
+            if (options.route_evolve) {
+                evolve(state, options.max_transient, true);
+            } else {
+                iterate(state);
+                if (!options.orbit_any) leave_unstable(state.x);
+            }
+            settle_held();
+        }
+        const HeldRows held = map.conserved->rows(o.run.x_start, along() ? &settled->configurations : nullptr);
+        report(held, "period map");
+        info.settle_mode = options.steady_start;
+        info.symmetry = map.symmetry != nullptr;
+        info.events_per_period = map.symmetry ? 2 * o.run.n_ev : o.run.n_ev;
+        info.gv0 = map.timing.gates_after(map.origin, o.start.discrete.gates);
+        info.floquet = map.stability(o);
+        return record(held);
+    }
+
+    // the solution at t = 0 and its recorded period
+    PeriodicOutput record(const HeldRows& held) {
+        const double t1 = now_s(), T = map.timing.period;
+        const OrbitState at_origin = o.from(o.start.x);
+        const bool moved = map.origin != 0.0;
+        if (map.symmetry && (!options.record || moved)) {
+            const RunOutput whole = map.run_from(at_origin, map.origin, map.origin + T, {.left = true});
+            if (auto other = symmetry_fallback(whole.dx, held)) return std::move(*other);
+        }
+        info.origin = map.origin;
+        info.origin_state = {states(at_origin), *at_origin.key, info.gv0, info.pending, elements(at_origin.discrete.suppressed)};
+        OrbitState begin = at_origin;
+        if (moved) {
+            begin = map.reached(map.run_from(at_origin, map.origin, map.period, {.left = true}), map.period);
+            info.pending = map.actions(begin, 0.0);
+            info.gv0 = map.timing.gates_after(map.period, begin.discrete.gates);
+            info.cpu_transfer_s = now_s() - t1;
+        }
+        info.suppress_trig_indices = elements(begin.discrete.suppressed);
+        PeriodicOutput out{.x0 = states(begin), .key = *begin.key};
+        if (!options.record) {
+            build_stiff_warning(what, info.stiffness, run.cache->options().precision, info.warnings);
+            out.info = std::move(info);
+            return out;
+        }
+        Recorder rec(run.cache, sample_times(T, 0.0, map.period, options.nsamp));
+        timers::Scoped record_timer(timers::SS_RECORD_RUN);
+        const RunOutput whole = recorded_run(rec, begin, map.period, {.left = true});
+        if (whole.end_state.crossing.empty()) info.start_state->armed = whole.end_state.armed;
+        info.cpu_record_s = now_s() - t1;
+        info.cpu_total_s = now_s() - started;
+        info.period_residual = 0.0;
+        for (int32_t i = 0; i < n; ++i) info.period_residual = std::max(info.period_residual, std::abs(whole.dx[i]) / o.sc[i]);
+        if (map.symmetry && !moved)
+            if (auto other = symmetry_fallback(whole.dx, held)) return std::move(*other);
+        timers::Scoped build_timer(timers::SS_RESULT_BUILD);
+        out.result = std::make_shared<SimResult>(std::move(rec), T);
+        info.complementarity = out.result->audit(1e-6);
+        build_audit_warning(map.net, *info.complementarity, info.warnings);
+        out.info = std::move(info);
+        return out;
+    }
+
+    // The half-wave symmetry judged by the residual F of the whole period from the symmetric solution.  Where it does not hold:
+    // the solve over the whole period from there (symmetry='fallback') or SymmetryError
+    std::optional<PeriodicOutput> symmetry_fallback(const std::vector<double>& F, HeldRows held) {
+        const Matrix& J = map.jacobian(o);
+        Matrix whole(n, n, 0.0);
+        if (n > 0) BlasLapack::instance().gemm(false, false, n, n, n, 1.0, J.ptr(), n, J.ptr(), n, 0.0, whole.ptr(), n);
+        std::fill(held.g.begin(), held.g.end(), 0.0);
+        const std::vector<double> dx = newton_correction(*run.cache, whole, F, o.run.key_start, o.sc, held).dx;
+        double residual = 0.0, error = 0.0;
         for (int32_t i = 0; i < n; ++i) {
-            double lo = INF, hi = -INF;
-            for (const auto& s : seq) {
-                lo = std::min(lo, s.x[i] / last->sc[i]);
-                hi = std::max(hi, s.x[i] / last->sc[i]);
-            }
-            spread = std::max(spread, hi - lo);
+            residual = std::max(residual, std::abs(F[i]) / o.sc[i]);
+            error = std::max(error, std::abs(dx[i]) / o.sc[i]);
         }
-        int32_t kb = 1;
-        double db = INF, d1 = INF;
-        for (int32_t k = 1; k <= 8 && static_cast<size_t>(2 * k) <= L; ++k) {
-            double d = 0.0;
-            for (size_t j = static_cast<size_t>(k); j < L; ++j) {
-                for (int32_t i = 0; i < n; ++i) d = std::max(d, std::abs(seq[j].x[i] - seq[j - k].x[i]) / last->sc[i]);
-            }
-            if (k == 1) d1 = d;
-            if (d < db) {
-                db = d;
-                kb = k;
-            }
+        info.symmetry_check = {error, residual};
+        const std::string distance = pyfmt::e(error, 2) + " of the state scales from the periodic orbit (full-period residual " +
+                                     pyfmt::e(residual, 2) + ")";
+        if (error <= std::max(1e3 * tol, 1e-6)) {
+            if (error > std::max(1e2 * tol, 1e-7))
+                info.warnings.push_back({"UserWarning", "steady state with half-period symmetry: the symmetric solution is " + distance +
+                                                            ": the declared map holds only approximately at this operating point"});
+            return std::nullopt;
         }
-        std::ostringstream os;
-        os << "; no periodic pattern: the period-end states of the last " << L << " periods spread over "
-           << fmt_e(spread, 2) << " of their scale, the closest k-period repetition is k = " << kb << " with "
-           << fmt_e(db, 2) << " (k = 1: " << fmt_e(d1, 2) << "), none within the pattern tolerance for k = 2..8 (a "
-           << "non-periodic attractor, a periodic one beyond 8 periods, or an approach slower than the budget): "
-              "transient() shows it";
-        return {"aperiodic", os.str()};
-    }
-
-    [[noreturn]] void raise_unstable(const PeriodicInfo& search, int32_t used, const Subharmonic& sub,
-                                     const std::pair<std::string, std::string>& note = {}) {
-        std::ostringstream os;
-        os << "steady state: no stable or neutral orbit reached by " << used << " periods of time evolution ";
-        if (!search.search_left.empty()) {
-            os << "from the unstable orbit left along its unstable direction (largest multiplier "
-               << fmt_g(search.search_left[0].mu_max, 6) << ")";
-        } else {
-            os << "from the start state";
-        }
-        if (search_met > 0) {
-            os << "; unstable orbits met on the way: " << search_met;
-            if (search_grazing > 0) {
-                os << " (" << search_grazing << " of them grazing: on a border of the period map with a growing or undetermined side; "
-                   << "one-sided largest multipliers of the distinct ones: ";
-                auto listed = search_grazing_orbits;
-                std::sort(listed.begin(), listed.end());
-                for (size_t q = 0; q < listed.size(); ++q) {
-                    os << (q ? "; " : "");
-                    for (size_t k = 0; k < listed[q].size(); ++k) os << (k ? " / " : "") << fmt_g(listed[q][k], 6);
-                }
-                os << ")";
-            }
-        }
-        os << " -- steady_state(orbit='any') returns the orbit Newton reaches whatever its stability";
-        if (sub.found) {
-            os << "; the transient approaches a period-" << sub.periods << " pattern (" << sub.periods << "-period residual "
-               << fmt_e(sub.residual, 1) << " after " << sub.maps << " periods): steady_state(nper=" << sub.periods << ")";
-        } else {
-            os << note.second;
-        }
-        raise_unstable_msg(search, used, os.str(), sub.found ? sub.periods : -1, sub.found ? "" : note.first);
-    }
-
-    [[noreturn]] void raise_unstable_msg(const PeriodicInfo& search, int32_t used, const std::string& msg,
-                                         int32_t subharmonic = -1, const std::string& attractor = "") {
-        ErrorInfo err;
-        err.attractor = attractor;
-        err.status = PWL_ERR_CONVERGENCE;
-        err.message = msg;
-        std::ostringstream js;
-        // JSON numbers (an unbounded one-sided multiplier of a grazing orbit is inf)
-        auto jnum = [](double v) -> std::string {
-            if (std::isinf(v)) return v > 0 ? "1e309" : "-1e309";
-            if (std::isnan(v)) return "null";
-            return pyfmt::repr(v);
-        };
-        js << "[";
-        for (size_t q = 0; q < search.search_left.size(); ++q) {
-            const auto& L = search.search_left[q];
-            if (q) js << ",";
-            js << "{\"mu_max\":" << jnum(L.mu_max) << ",\"mu_top\":[";
-            for (size_t i = 0; i < L.mu_top.size(); ++i) js << (i ? "," : "") << jnum(L.mu_top[i]);
-            js << "],\"origin\":" << pyfmt::repr(L.origin) << ",\"x0\":[";
-            for (size_t i = 0; i < L.x0.size(); ++i) js << (i ? "," : "") << pyfmt::repr(L.x0[i]);
-            js << "],\"iterations\":" << L.iterations << ",\"stability\":\"" << L.stability << "\"}";
-        }
-        js << "]";
-        err.unstable_json = js.str();
-        err.periods = static_cast<double>(used);
-        err.subharmonic = subharmonic;
-        err.engine_errors = failures.count;
-        err.last_engine_error = failures.last;
-        throw PwlException(std::move(err));
-    }
-
-    // the time evolution: plain periods from the state, a local Newton attempt before each block of
-    // EVOLVE_BLOCK (first_block: after the first block); the first stable or neutral orbit (any orbit with
-    // orbit_any) is the result; an unstable one met is passed by; the budget spent or a period-k pattern (k >= 2)
-    // settled: UnstableOrbitError
-    void evolve(OrbitState state, int32_t budget, bool first_block, const PeriodicInfo& search, std::vector<double>& X_out, Evaluation& o_out,
-                double& eN_out, std::vector<double>& hist, std::vector<double>& ehist,
-                std::vector<std::string>& modes) {
-        int32_t used = 0;
-        bool has_last = false;
-        Evaluation last;
-        std::vector<OrbitState> seq;
-        bool attempt = !first_block;
-        while (true) {
-            if (attempt) {
-                bool ok = false;
-                Evaluation o;
-                try {
-                    o = map.evaluate(state, along());
-                    ok = true;
-                } catch (const PwlException& err) {
-                    failures.add(err);
-                }
-                if (ok) {
-                    ++used;
-                    last = o;
-                    has_last = true;
-                    std::vector<double> Xr;
-                    Evaluation orr;
-                    double er = 0.0;
-                    // the attempt holds the quantities conserved along the evaluated period's
-                    // switching pattern at the iterate's value (the time evolution keeps them), whatever the start
-                    // mode
-                    const Pattern own = pattern_of(o);
-                    map.hold(o, &own);
-                    const bool converged = local_newton(o, &own, Xr, orr, er, hist, ehist, modes);
-                    if (converged) {
-                        const auto fl = map.stability(orr);
-                        if (popts.orbit_any || orbit_acceptable(fl)) {
-                            cnt_evolve += used;
-                            X_out = std::move(Xr);
-                            o_out = std::move(orr);
-                            eN_out = er;
-                            return;
-                        }
-                        ++search_met;
-                        if (fl.stability == "grazing") {
-                            ++search_grazing;
-                            note_grazing(search_grazing_orbits, fl);
-                        }
-                    }
-                    state = o.image;
-                }
-            }
-            attempt = true;
-            Subharmonic sub;
-            if (seq.size() >= 16) {
-                sub = map.period_pattern(seq, has_last ? std::vector<double>(last.sc.begin(), last.sc.begin() + n) : map.shooting(),
-                                         true);
-            }
-            if (used >= budget || sub.found) {
-                cnt_evolve += used;
-                if (!sub.found) sub = map.find_pattern(has_last ? map.starts_from({&last}) : std::vector<SearchStart>{from_rest()});
-                raise_unstable(search, used, sub,
-                               sub.found ? std::pair<std::string, std::string>{}
-                                         : aperiodic_note(seq, has_last ? &last : nullptr));
-            }
-            seq.clear();
-            const int32_t blk = std::min(EVOLVE_BLOCK, budget - used);
-            for (int32_t b = 0; b < blk; ++b) {
-                try {
-                    state = map.step(state, false).image;
-                } catch (const PwlException& err) {
-                    failures.add(err);
-                    cnt_evolve += used;
-                    // the circuit's own transient from the start fails: its error
-                    if (search.search_left.empty()) throw;
-                    std::ostringstream os;
-                    os << "steady state: no stable or neutral orbit reached: the time evolution ";
-                    if (!search.search_left.empty()) {
-                        os << "from the unstable orbit left along its unstable direction (largest multiplier "
-                           << fmt_g(search.search_left[0].mu_max, 6) << ")";
-                    } else {
-                        os << "from the start state";
-                    }
-                    os << " raised " << status_type_name(err.info.status) << " after " << used << " periods: "
-                       << err.info.message;
-                    raise_unstable_msg(search, used, os.str());
-                }
-                ++used;
-                seq.push_back(map.observed(state));
-            }
-            modes.push_back("evolve");
-        }
+        const std::string refusal = "the declared half-period symmetry does not hold at this operating point: the symmetric "
+                                    "solution is " + distance +
+                                    ", e.g. a source or element changed after set_symmetry() or an asymmetric parasitic";
+        if (options.symmetry_mode != 2)
+            throw PwlException(PWL_ERR_SYMMETRY, refusal + "; solve without symmetry or with symmetry='fallback'");
+        PeriodicOptions again = options;
+        again.symmetry_mode = 0;
+        again.has_x0 = again.has_key0 = again.has_gv0 = again.left = true;
+        again.x0 = states(o.start);
+        for (int32_t i = 0; i < n; ++i) again.x0[i] += dx[i];
+        again.key0 = *o.image.key;
+        again.gv0 = o.start.discrete.gates;
+        again.origin_mode = map.origin == 0.0 ? 0 : (map.origin_moves ? 2 : 1);
+        again.origin_s = map.origin;
+        PeriodicOutput out = solve_driven_orbit(run, nullptr, again);
+        out.info.warnings.push_back({"UserWarning", "steady state: " + refusal + " -- solved over the full period"});
+        out.info.symmetry_fallback = {error, residual, info.iterations, info.cpu_s};
+        return out;
     }
 };
 
-} // namespace
-
 // ============================================================================
-// Public Layer 5 Implementations
+// Autonomous orbits
 // ============================================================================
-ConfigKey SymmetrySpec::permute_key(const CompiledNet& net, const ConfigKey& k) const {
-    ConfigKey out = k;
-    const int32_t nsw = net.nsw;
-    const int32_t nd = net.nd;
-    for (int32_t j = 0; j < nsw; ++j) out.vals[sw[j]] = k[j];
-    for (int32_t j = 0; j < nd; ++j) {
-        const bool flip = !d_flip.empty() && d_flip[j] != 0;
-        out.vals[nsw + d[j]] = flip ? 1 - k[nsw + j] : k[nsw + j];
-    }
-    for (int32_t c = 0; c < net.ncq; ++c) out.vals[nsw + nd + cq[c]] = k[nsw + nd + c];
-    return out;
-}
+struct SectionSolve : OrbitSolve<SectionMap> {
+    Evaluation first{};                          // the start of the iteration ...
+    std::optional<Evaluation> transient{};       // ... and the last iterate that the transient from it reached
+    bool moved = false;                          // the iterate is a Newton point, not on that transient
+    int32_t transient_left = options.max_transient, block = 25;
 
-std::vector<double> sample_times(double period, double t0, double t1, double nsamp, double T_override) {
-    if (nsamp <= 0.0 || t1 <= t0) return {};
-    double Tu = (T_override > 0.0) ? T_override : period;
-    if (Tu <= 0.0) return {};
-    double dt = Tu / nsamp;
-    int64_t k0 = static_cast<int64_t>(std::ceil(t0 / dt - 1e-9));
-    int64_t k1 = static_cast<int64_t>(std::ceil(t1 / dt - 1e-9));
-    std::vector<double> ts;
-    if (k1 > k0) ts.reserve(static_cast<size_t>(k1 - k0));
-    for (int64_t k = k0; k < k1; ++k) {
-        double t = static_cast<double>(k) * dt;
-        if (t >= t0 && t < t1) ts.push_back(t);
-    }
-    return ts;
-}
+    explicit SectionSolve(SectionMap& m) : OrbitSolve(m, "autonomous steady state") {}
 
-// the running maximum of each state floored at 1e-3 of the circuit scale of its
-// class (viq: V for capacitor voltages and generator states, A for inductor currents, C for charges; the signal
-// scale for block states and registers)
-std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period) {
-    const int32_t n = net.n;
-    std::vector<double> sc(n, 0.0);
-    if (n == 0) return sc;
-
-    std::array<double, 7> kind_max{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    for (int32_t i = 0; i < n; ++i) {
-        double xm = (i < static_cast<int32_t>(scales.maximum.size())) ? scales.maximum[i] : 0.0;
-        int32_t kc = net.x_kind_code[i];
-        kind_max[kc] = std::max(kind_max[kc], xm);
-    }
-    const int32_t k_viq[4] = {0, 2, 1, 2};
-    for (int32_t i = 0; i < n; ++i) {
-        double xm = (i < static_cast<int32_t>(scales.maximum.size())) ? scales.maximum[i] : 0.0;
-        int32_t kc = net.x_kind_code[i];
-        double fl;
-        if (!scales.has_viq) {
-            fl = SHOOTING_SCALE_FLOOR * kind_max[kc];
-        } else {
-            fl = SHOOTING_SCALE_FLOOR *
-                 ((kc == 4 || kc == 5) ? scales.signal : (kc == 6 ? scales.viq[0] : scales.viq[k_viq[kc]]));
+    PwlException not_converged(const char* reason) {
+        const Subharmonic pattern = map.find_pattern(map.starts_from({transient ? &*transient : nullptr, &best, &o}));
+        std::string more;
+        if (failures.count > 0)
+            more += "; " + std::to_string(failures.count) + " trial runs raised engine errors (attribute last_engine_error)";
+        if (pattern.found) {
+            const std::string k = std::to_string(pattern.periods);
+            more += "; " + approached(pattern, " of the section map", "-map residual ", " maps): no period-") +
+                    std::to_string(options.nper) + " orbit attracts here, its period-" + k +
+                    " orbit: steady_state_autonomous(section, nper=" + k + ")";
         }
-        sc[i] = std::max(xm, std::max(fl, 1e-300));
-    }
-    if (scales.has_viq && scales.viq[0] > 0.0) {
-        for (int32_t i = 0; i < n; ++i) {
-            if (net.x_kind_code[i] == 2 && net.w_diag[i] > 0.0) {
-                sc[i] = std::max(sc[i], 1e-6 * scales.viq[0] * period / net.w_diag[i]);
-            }
-        }
-    }
-    return sc;
-}
-
-// the entries of the registers whose period residual is within the arithmetic
-// rounding of their own map set to 0 (a held register is a fixed point of its discrete map to that rounding)
-void register_residual(std::vector<double>& F, const std::vector<double>& rr, int32_t n) {
-    const size_t k = std::min({F.size(), rr.size(), static_cast<size_t>(n)});
-    for (size_t i = 0; i < k; ++i) {
-        if (rr[i] > 0.0 && std::abs(F[i]) <= rr[i]) F[i] = 0.0;
-    }
-}
-
-std::vector<double> newton_correction(
-    ConfigurationCache& cache,
-    const Matrix& J, const std::vector<double>& F,
-    const ConfigKey& key_start, bool has_delta, double delta,
-    const std::vector<double>& sc, const HeldRows& held, int32_t products, double* drift, std::vector<double>* drift_components) {
-    const int32_t N_ = static_cast<int32_t>(F.size());
-    if (drift) *drift = 0.0;
-    if (N_ == 0) return {};
-    if (!J.all_finite()) {
-        throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: non-finite Jacobian or residual");
-    }
-    for (double f : F) {
-        if (!std::isfinite(f)) throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: non-finite Jacobian or residual");
-    }
-    // held conserved quantities: bordered system [[A, w], [w^T, 0]] [y; mu] = [b; g], w = (C sc)^T
-    // (newton_correction)
-    const int32_t p = held.C.rows;
-    const int32_t M_ = N_ + p;
-
-    Matrix Am(N_, N_);
-    std::vector<double> b(N_);
-    if (!has_delta) {
-        for (int32_t i = 0; i < N_; ++i) {
-            const double* jr = J.row(i);
-            double* ar = Am.row(i);
-            for (int32_t j = 0; j < N_; ++j) ar[j] = jr[j] - ((i == j) ? 1.0 : 0.0);
-            b[i] = -F[i];
-        }
-    } else {
-        const double inv_d = 1.0 / delta;
-        for (int32_t i = 0; i < N_; ++i) {
-            const double* jr = J.row(i);
-            double* ar = Am.row(i);
-            for (int32_t j = 0; j < N_; ++j) ar[j] = ((i == j) ? inv_d : 0.0) - (jr[j] - ((i == j) ? 1.0 : 0.0));
-            b[i] = F[i];
-        }
+        ErrorInfo err;
+        err.status = PWL_ERR_CONVERGENCE;
+        err.message = "autonomous steady state " + (more.empty() ? "" : "(" + (reason + more) + ") ") + "not converged [";
+        for (size_t k = 0; k < info.history.size(); ++k) err.message += (k ? ", " : "") + pyfmt::repr(info.history[k]);
+        err.message += "]";
+        err.engine_errors = failures.count;
+        err.last_engine_error = failures.last;
+        err.subharmonic = pattern.found ? pattern.periods : -1;
+        return PwlException(std::move(err));
     }
 
-    Matrix As(M_, M_, 0.0);
-    Matrix bs(M_, 1, 0.0);
-    for (int32_t i = 0; i < N_; ++i) {
-        double si = sc[i];
-        const double* ar = Am.row(i);
-        double* asr = As.row(i);
-        for (int32_t j = 0; j < N_; ++j) {
-            double sj = sc[j];
-            asr[j] = ar[j] * (sj / si);
+    // one pass from the iterate; false: it is the orbit
+    bool pass() {
+        if (o.r < best.r) best = o;
+        std::optional<Correction> newton;
+        try {
+            newton = correction(o, o.F, o.held);
+        } catch (const PwlException& err) {
+            failures.add(err);
         }
-        bs(i, 0) = b[i] / si;
-    }
-    // each border row normalised, w_k = C_k sc / |C_k sc|, g_k / |C_k sc|: the same equations; C_k sc
-    // is a charge / flux in circuit units (1e-8 C) against the O(1) scaled A, and the solve traded the held row away
-    for (int32_t q = 0; q < p; ++q) {
-        const double* cr = held.C.row(q);
-        double nw2 = 0.0;
-        for (int32_t j = 0; j < held.C.cols; ++j) {
-            const double w = cr[j] * sc[j];
-            nw2 += w * w;
+        e = newton ? newton->size : NONE;
+        note(o.r, e);
+        const bool small = o.r <= tol;
+        if (small && (!newton || e <= tol)) {
+            if (newton && e > 1e-3 * tol && refine < 8) polish(*newton);
+            return false;
         }
-        double nw = std::sqrt(nw2);
-        if (nw == 0.0) nw = 1.0;
-        for (int32_t j = 0; j < held.C.cols; ++j) {
-            double w = cr[j] * sc[j] / nw;
-            As(N_ + q, j) = w;
-            As(j, N_ + q) = w;
-        }
-        bs(N_ + q, 0) = held.g[q] / nw;
-    }
-
-    const auto& bl = BlasLapack::instance();
-    auto a = cache.lookup(key_start);
-    const bool cons = a->cons.any();
-    Matrix Nn, AN;
-    int32_t nul = M_;
-    if (cons) {
-        const int32_t r = a->cons.x.rows;
-        Matrix Cs_T(M_, r, 0.0);
-        for (int32_t i = 0; i < r; ++i) {
-            const double* cx = a->cons.x.row(i);
-            for (int32_t j = 0; j < a->cons.x.cols; ++j) {
-                double sj = sc[j];
-                Cs_T(j, i) = cx[j] * sj;
-            }
-        }
-        Matrix Q, R;
-        if (!bl.qr_full(Cs_T, Q, R)) {
-            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: QR null-space failed");
-        }
-        nul = std::max<int32_t>(0, M_ - r);
-        if (nul == 0) return std::vector<double>(N_, 0.0);
-        Nn.resize(M_, nul);
-        for (int32_t i = 0; i < M_; ++i) {
-            std::memcpy(Nn.row(i), Q.row(i) + r, static_cast<size_t>(nul) * sizeof(double));
-        }
-        AN.resize(M_, nul);
-        bl.gemm(false, false, M_, nul, M_, 1.0, As.ptr(), M_, Nn.ptr(), nul, 0.0, AN.ptr(), nul);
-    }
-    if (products > 0 && !has_delta) {
-        // neutral directions: singular values below the rounding floor of J
-        const Matrix& A_ = cons ? AN : As;
-        double jmax = 1.0;
-        for (int32_t i = 0; i < N_; ++i) {
-            for (int32_t j = 0; j < N_; ++j) jmax = std::max(jmax, std::abs(As(i, j) + ((i == j) ? 1.0 : 0.0)));
-        }
-        const double floor_ = static_cast<double>(products) * std::numeric_limits<double>::epsilon() * jmax;
-        Matrix U, Vt;
-        std::vector<double> sv;
-        if (!bl.svd(A_, true, false, &U, &sv, &Vt)) {
-            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: SVD failed");
-        }
-        const int32_t kk = static_cast<int32_t>(sv.size());
-        bool weak_any = false;
-        for (double v : sv) if (v <= floor_) { weak_any = true; break; }
-        if (weak_any) {
-            std::vector<double> c(kk, 0.0);
-            for (int32_t q = 0; q < kk; ++q) {
-                double acc = 0.0;
-                for (int32_t i = 0; i < M_; ++i) acc += U(i, q) * bs(i, 0);
-                c[q] = acc;
-            }
-            std::vector<double> y(cons ? nul : M_, 0.0);
-            double dmax = 0.0;
-            std::vector<double> dvec(N_, 0.0);
-            for (int32_t q = 0; q < kk; ++q) {
-                if (sv[q] > floor_) {
-                    const double w = c[q] / sv[q];
-                    for (size_t j = 0; j < y.size(); ++j) y[j] += Vt(q, static_cast<int32_t>(j)) * w;
-                } else {
-                    for (int32_t i = 0; i < N_; ++i) dvec[i] += U(i, q) * c[q];
+        if (small && refine >= 6) return false;
+        if (it >= options.max_iter) throw not_converged("iteration limit");
+        ++it;
+        double lambda = 1.0;
+        std::optional<Evaluation> next;
+        if (newton) next = line_search(newton->dx, lambda);
+        if (next) {
+            ++info.newton_steps;
+            weak = lambda < 0.25 ? weak + 1 : 0;
+            if (small) ++refine;
+            o = std::move(*next);
+            moved = true;
+            if (weak < 3) return true;
+            if (o.r <= tol) {
+                try {
+                    e = correction(o, o.F, o.held).size;
+                } catch (const PwlException&) {
+                    e = NONE;
                 }
+                note(o.r, e);
+                return false;
             }
-            for (int32_t i = 0; i < N_; ++i) dmax = std::max(dmax, std::abs(dvec[i]));
-            if (drift) *drift = dmax;
-            if (drift_components) *drift_components = std::move(dvec);
-            std::vector<double> out(N_, 0.0);
-            if (cons) {
-                std::vector<double> full(M_, 0.0);
-                bl.gemv(false, M_, nul, 1.0, Nn.ptr(), y.data(), 0.0, full.data());
-                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * full[i];
-            } else {
-                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y[i];
-            }
-            return out;
+        } else if (small) {
+            return false;
         }
-    }
-    if (cons) {
-        Matrix u_sol;
-        if (!bl.lstsq(AN, bs, u_sol)) {
-            throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: least-squares solve failed");
-        }
-        std::vector<double> y(M_, 0.0);
-        bl.gemv(false, M_, nul, 1.0, Nn.ptr(), u_sol.ptr(), 0.0, y.data());
-        y.resize(N_);
-        for (int32_t i = 0; i < N_; ++i) y[i] *= sc[i];
-        return y;
+        ++info.newton_failures;
+        weak = 0;
+        if (transient_left <= 0) throw not_converged("transient budget");
+        transient_block();
+        return true;
     }
 
-    // Try direct LU solve (matching numpy.linalg.solve), falling back to
-    // minimum-norm lstsq only if LU fails or produces non-finite entries.
-    // Line search's baseline-scale guard (r_base) rejects inflated null-space steps
-    // so singular problems transition cleanly into pseudo-transient continuation.
-    {
-        std::vector<double> colA(static_cast<size_t>(M_) * M_);
-        for (int32_t j = 0; j < M_; ++j) {
-            for (int32_t i = 0; i < M_; ++i) {
-                colA[static_cast<size_t>(j) * M_ + i] = As(i, j);
-            }
-        }
-        std::vector<double> colB(M_);
-        for (int32_t i = 0; i < M_; ++i) colB[i] = bs(i, 0);
-        std::vector<int64_t> ipiv;
-        if (bl.dgetrf_col(M_, M_, colA.data(), M_, ipiv) == 0 &&
-            bl.dgetrs_col('N', M_, 1, colA.data(), M_, ipiv, colB.data(), M_) == 0) {
-            bool ok_lu = true;
-            for (int32_t i = 0; i < M_; ++i) {
-                if (!std::isfinite(colB[i])) { ok_lu = false; break; }
-            }
-            if (ok_lu) {
-                std::vector<double> out(N_);
-                for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * colB[i];
-                return out;
-            }
+    void polish(const Correction& newton) {
+        try {
+            Evaluation t = map.evaluate(o.displaced(newton.dx), nullptr);
+            if (t.F.size() != o.F.size()) return;
+            const double size = correction(t, t.F, t.held).size;
+            if (t.r > o.r || size > e) return;
+            o = std::move(t);
+            e = size;
+            note(o.r, e);
+        } catch (const PwlException& err) {
+            failures.add(err);
         }
     }
-    Matrix y;
-    if (!bl.lstsq(As, bs, y)) {
-        throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: least-squares solve failed");
+
+    // the step lambda dx, lambda = 1, 1/2, ...: the first that reduces the residual or the simplified correction, else the one of
+    // the smallest residual if that is below the iterate's.  A step beyond 10 scales must halve the residual also in the scales
+    // of the iterate
+    std::optional<Evaluation> line_search(const std::vector<double>& dx, double& lambda) {
+        const double r = o.r;
+        std::optional<Evaluation> smallest;
+        double its_lambda = 1.0;
+        for (int32_t k = 0; k < 12; ++k, lambda *= 0.5) {
+            try {
+                Evaluation t = trial(o, dx, lambda, nullptr);
+                const double r_base = held_residual(*run.cache, t.run.key_start, t.F, o.sc, t.held).first;
+                const bool contracts = correction(o, t.F, t.held).size <= (1.0 - 0.25 * lambda) * e;
+                const bool admitted = lambda * e <= 10.0 || (r_base <= 0.5 * r && contracts);
+                if (admitted && (!smallest || t.r < smallest->r)) {
+                    smallest = t;
+                    its_lambda = lambda;
+                }
+                if ((admitted && t.r <= (1.0 - 0.5 * lambda) * r) ||
+                    (contracts && (lambda * e <= 1.0 || (t.r <= 2.0 * r && r_base <= 2.0 * r))))
+                    return t;
+            } catch (const PwlException& err) {
+                failures.add(err);
+            }
+        }
+        if (!smallest || !(smallest->r < r)) return std::nullopt;
+        lambda = its_lambda;
+        return smallest;
     }
-    std::vector<double> out(N_);
-    for (int32_t i = 0; i < N_; ++i) out[i] = sc[i] * y(i, 0);
-    return out;
-}
+
+    // a block of plain periods, twice as long each time
+    void transient_block() {
+        const int32_t periods = std::min(block, transient_left);
+        auto behind = [&](const Evaluation& from) {
+            OrbitState at = from.image;
+            for (int32_t j = 0; j < periods; ++j) {
+                at = map.step(at, false).image;
+                ++info.picard_periods;
+            }
+            return map.evaluate(std::move(at), nullptr);
+        };
+        try {
+            o = behind(o);
+        } catch (const PwlException& err) {
+            if (!moved) throw;
+            // a Newton point from which the circuit does not come back to the section: the transient from the start state goes on
+            // instead
+            failures.add(err);
+            o = behind(transient ? *transient : first);
+        }
+        moved = false;
+        transient_left -= periods;
+        block *= 2;
+        transient = o;
+    }
+
+    PeriodicOutput solve() {
+        OrbitState state = map.asked(options.has_x0 ? options.x0 : map.net.x0_default,
+                                     options.has_gv0 ? options.gv0 : run.timing.initial);
+        for (int32_t i = 0; i < options.n_init; ++i) state = map.step(state, false).image;
+        // held at their value in the user's state after the initial periods, which conserve them
+        map.conserved.emplace(map.net, states(state));
+        {
+            const TrackedMaxima tracked(run.scales);
+            first = best = o = map.evaluate(std::move(state), nullptr);
+            while (pass()) {}
+        }
+        if (!std::isfinite(e)) e = NONE;
+        const double period = info.period = o.run.t;
+        report(o.held, "Poincare map");
+        info.gv0 = o.start.discrete.gates;
+        info.key = *o.image.key;
+        info.suppress_trig_indices = elements(o.start.discrete.suppressed);
+        try {
+            map.jacobian(o);
+        } catch (const PwlException& err) {
+            if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
+        }
+        if (o.J) {
+            // the Poincare map's monodromy (the phase direction is projected out by the section)
+            info.floquet = map.stability(o);
+            if (!options.orbit_any && !orbit_acceptable(*info.floquet)) throw refused(*info.floquet);
+        }
+        const OrbitState begin = o.from(o.start.x);
+        PeriodicOutput out{.x0 = states(begin), .key = *begin.key, .period = period};
+        if (options.record) {
+            Recorder rec(run.cache, sample_times(period, 0.0, period, options.nsamp));
+            out.key = recorded_run(rec, begin, map.limit, {.section = map.section, .nsec = options.nper}).key_start;
+            out.result = std::make_shared<SimResult>(std::move(rec), period);
+        }
+        out.info = std::move(info);
+        return out;
+    }
+
+    // an unstable orbit is refused, carried by the error
+    PwlException refused(const Floquet& f) const {
+        const char* kind = f.stability == "unstable"
+                               ? "unstable" : "grazing (on a border of the Poincare map) with a growing or undetermined side";
+        PwlException refusal = unstable("autonomous steady state: the orbit Newton reached is " + std::string(kind) +
+                            " (largest Floquet multiplier |mu| = " + pyfmt::g(f.mu_max, 6) +
+                            "): a solution of the periodic equations that a transient leaves -- "
+                            "steady_state_autonomous(orbit='any') returns it; a transient from the start state shows where the "
+                            "circuit goes",
+                        {{.mu_max = f.mu_max, .mu_top = f.mu_top, .x0 = states(o.start), .period = o.run.t}});
+        refusal.info.engine_errors = 0;
+        refusal.info.last_engine_error.clear();
+        return refusal;
+    }
+};
 
 void check_half_schedule(const GateTiming& timing, const std::vector<std::string>& gate_names,
                          const SymmetrySpec& sym) {
@@ -1857,7 +2500,7 @@ void check_half_schedule(const GateTiming& timing, const std::vector<std::string
         if (!eq) {
             std::ostringstream os;
             os << "set_symmetry: the gate schedule is not half-period symmetric under the gate map at t = "
-               << fmt_g(tm, 6) << " s (gates {";
+               << pyfmt::g(tm, 6) << " s (gates {";
             for (size_t j = 0; j < gate_names.size(); ++j) {
                 if (j > 0) os << ", ";
                 os << "'" << gate_names[j] << "': " << g1[j];
@@ -1866,6 +2509,21 @@ void check_half_schedule(const GateTiming& timing, const std::vector<std::string
             throw PwlException(PWL_ERR_INPUT, os.str());
         }
     }
+}
+
+} // namespace
+
+ConfigKey SymmetrySpec::permute_key(const CompiledNet& net, const ConfigKey& k) const {
+    ConfigKey out = k;
+    const int32_t nsw = net.nsw;
+    const int32_t nd = net.nd;
+    for (int32_t j = 0; j < nsw; ++j) out.vals[sw[j]] = k[j];
+    for (int32_t j = 0; j < nd; ++j) {
+        const bool flip = !d_flip.empty() && d_flip[j] != 0;
+        out.vals[nsw + d[j]] = flip ? 1 - k[nsw + j] : k[nsw + j];
+    }
+    for (int32_t c = 0; c < net.ncq; ++c) out.vals[nsw + nd + cq[c]] = k[nsw + nd + c];
+    return out;
 }
 
 double check_half_trajectory(
@@ -1915,1030 +2573,50 @@ double check_half_trajectory(
         if (e > max_e) { max_e = e; worst_i = i; }
     }
     std::ostringstream os;
-    os << net.x_names[worst_i] << ": " << fmt_g(o2.x[worst_i], 6)
-       << " (mirrored run) vs " << fmt_g(Sx1[worst_i], 6) << " (S x(T/2))";
+    os << net.x_names[worst_i] << ": " << pyfmt::g(o2.x[worst_i], 6)
+       << " (mirrored run) vs " << pyfmt::g(Sx1[worst_i], 6) << " (S x(T/2))";
     worst_desc_out = os.str();
     return max_e;
 }
 
-// ============================================================================
-// solve_driven_orbit
-// ============================================================================
-PeriodicOutput solve_driven_orbit(
-    const RunContext& run, const SymmetrySpec* sym_or_null, const PeriodicOptions& popts) {
-    const CompiledNet& net = run.net;
-    const std::shared_ptr<ConfigurationCache>& cache = run.cache;
-    const std::vector<TriggerDef>& triggers = run.triggers;
-    const GateTiming& timing = run.timing;
-    const RunOptions& run_opts = run.opts;
-    StateScales& scales = run.scales;
-    IntegrateStats& stats = run.stats;
-    if (popts.nper < 1) {
-        throw PwlException(PWL_ERR_INPUT, "steady_state: nper must be a positive integer");
-    }
-    const SymmetrySpec* sym = (popts.symmetry_mode > 0) ? sym_or_null : nullptr;
-    if (popts.symmetry_mode > 0) {
-        if (!sym || !sym->active) {
+PeriodicOutput solve_driven_orbit(const RunContext& run, const SymmetrySpec* symmetry, const PeriodicOptions& options) {
+    if (options.nper < 1) throw PwlException(PWL_ERR_INPUT, "steady_state: nper must be a positive integer");
+    if (options.symmetry_mode > 0) {
+        if (!symmetry || !symmetry->active)
             throw PwlException(PWL_ERR_INPUT, "steady_state(symmetry=True) needs set_symmetry() first");
-        }
-        if (!triggers.empty()) {
+        if (!run.triggers.empty())
             throw PwlException(PWL_ERR_INPUT, "the half-period symmetry does not support state-triggered gating");
-        }
-        check_half_schedule(timing, net.gate_names, *sym);
-        if (popts.nper > 1) {
-            throw PwlException(PWL_ERR_INPUT, "steady_state: nper > 1 cannot be combined with symmetry");
-        }
+        check_half_schedule(run.timing, run.net.gate_names, *symmetry);
+        if (options.nper > 1) throw PwlException(PWL_ERR_INPUT, "steady_state: nper > 1 cannot be combined with symmetry");
     }
-
-    const int32_t n = net.n;
-    const double T = timing.period;
-    const double t_start = now_s();
-    const int64_t sj0 = stats.start_jumps;
-
-    DrivenCtx ctx(run, popts, sym);
-    OrbitState state = ctx.map.asked(popts.has_x0 ? popts.x0 : net.x0_default, ctx.map.first_gates());
-    ctx.settle_mode = popts.steady_start;
-    if (!popts.has_x0) {
-        if (ctx.settle_mode) {
-            // the n_init initial periods continue until the switching pattern repeats (n_settle at most)
-            ctx.settle(state, nullptr, popts.n_init, -1);
-            ctx.gave_up = !ctx.settled;
-        } else {
-            for (int32_t i = 0; i < popts.n_init; ++i) state = ctx.map.step(state, false).image;
-        }
-    }
-    if (!state.discrete.pending.empty() && ctx.map.origin_moves) ctx.map.move_origin(state);
-    scales.tracking = true;
-    struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
-
-    std::vector<double> hist, ehist;
-    std::vector<std::string> modes;
-    PeriodicInfo search;                 // the orbit search (info['orbit_search'])
-    std::vector<double> X = state.x;
-    const std::vector<double> X_seed = X;
-    Evaluation o;
-    bool has_eN = false;
-    double eN = std::numeric_limits<double>::quiet_NaN();
-    if (popts.route_evolve) {
-        ctx.evolve(state, popts.max_transient, false, search, X, o, eN, hist, ehist, modes);
-        has_eN = true;
-    } else {
-    o = ctx.map.evaluate(state, ctx.along());
-    X = o.start.x;
-
-    std::string mode = "newton";
-    double g_retry = INF;
-    std::vector<std::pair<std::vector<double>, std::vector<double>>> pic;
-    double pic_best = INF;
-    int32_t pic_stall = 0;
-    double ptc_best = INF;
-    int32_t ptc_stall = 0;
-    double delta = 1.0;
-    int32_t weak = 0;
-    int32_t refine = 0;
-    int32_t it = 0;
-    double best_g = INF, best_e = INF;   // in the globalisation measure
-    Evaluation o_best = o;
-    int32_t best_it = 0;
-    double drift_last = 0.0;    // the neutral drift of the last iterate with a Newton correction
-    bool polish = true;
-    std::string fallback = "ptc";
-    int32_t tr_left = popts.max_transient;
-    bool tr_fail = false;
-    // (dx, dxbar, lam) of the last accepted Newton step
-    bool has_pred = false;
-    std::vector<double> pred_dx, pred_dxbar;
-    double pred_lam = 1.0;
-    std::optional<Pattern> prev_sig = ctx.settled;    // settled by the seed periods
-
-    while (true) {
-        if (ctx.settle_mode && !ctx.gave_up && mode != "transient") {
-            // the pattern of the accepted iterate against that of
-            // the one before: the same -> settled (its own conserved quantities held); changed -> plain maps from it
-            // until the pattern repeats (at most n_settle; no repeat ends the pattern control for this solve)
-            Pattern sg = pattern_of(o);
-            if (prev_sig && !(sg == *prev_sig)) {
-                ctx.settled.reset();
-                ++ctx.cnt_resettle;
-                if (tr_left > 0) {
-                    OrbitState from = o.image;
-                    try {
-                        const int32_t k = ctx.settle(from, &sg, 0, tr_left);
-                        tr_left -= k;
-                        if (!ctx.settled) ctx.gave_up = true;
-                        o = ctx.map.evaluate(from, ctx.along());
-                        X = o.start.x;
-                        sg = pattern_of(o);
-                        if (ctx.settled && !(sg == *ctx.settled)) ctx.settled.reset();
-                    } catch (const PwlException& err) {
-                        ctx.failures.add(err);
-                        ctx.settled.reset();
-                        ctx.gave_up = true;
-                    }
-                } else {
-                    ctx.gave_up = true;
-                }
-            } else if (!ctx.settled) {
-                ctx.settled = sg;
-            }
-            ctx.map.hold(o, ctx.along());
-            prev_sig = std::move(sg);
-        }
-        double r = o.r;
-        std::vector<double> dxN;
-        // a residual along a direction of multiplier 1 (newton_correction) beyond rounding: no orbit within the
-        // current pattern, whatever r says against the state's own scale
-        double drift = 0.0;
-        if (!X.empty() && (mode == "newton" || r <= popts.tol)) {
-            const Matrix& J = ctx.map.jacobian(o);
-            auto [dx, ee] = ctx.correction(o, J, o.F, nullptr, &drift);
-            dxN = std::move(dx);
-            eN = ee;
-            has_eN = true;
-            drift_last = drift;
-        } else {
-            has_eN = false;
-            eN = std::numeric_limits<double>::quiet_NaN();
-        }
-        hist.push_back(r);
-        ehist.push_back(eN);
-        modes.push_back(mode);
-
-        // the iterate in the globalisation measure: residual g, correction eW
-        std::vector<double> s_g = measure_scales(o.ms, o.F);
-        double g = ctx.global_residual(o, s_g);
-        std::vector<double> s_k;
-        double eW = INF;
-        if (has_eN) {
-            s_k = measure_scales(o.ms, dxN);
-            eW = wnorm(dxN, s_k);
-        }
-        if (g < 0.5 * best_g || (has_eN && eW < 0.5 * best_e)) best_it = it;
-        if (g < best_g) o_best = o;
-        best_g = std::min(best_g, g);
-        if (has_eN) best_e = std::min(best_e, eW);
-
-        const bool drifting = drift > 0.0;
-        if (r <= popts.tol && (!has_eN || eN <= popts.tol) && !drifting) {
-            if (has_eN && refine < 8 && polish) {
-                polish = false;
-                ctx.polish_step(X, o, dxN, eN, s_k, hist, ehist, modes, ctx.along());
-            }
-            break;
-        }
-        if (r <= popts.tol && refine >= 6 && !drifting && ctx.motion_closed(o)) break;
-
-        // stagnation: no halving of r or e in 60 iterations; the physical transient of the fallback (plain periods,
-        // which follow a constant drift per period to the orbit it ends in) is bounded by max_transient instead
-        // A drift along a neutral direction goes to the transient at once: Newton has no step along it and a
-        // pseudo-transient step would extrapolate it
-        bool stag = (it - best_it) > 60 && fallback != "transient";
-        if ((stag || (drifting && mode != "transient")) && fallback != "transient" && popts.max_transient > 0) {
-            fallback = "transient";
-            mode = "transient";
-            best_it = it;
-            stag = false;
-        }
-        if (drifting && fallback == "transient" && mode != "transient" && tr_left > 0) mode = "transient";
-        if (it >= popts.max_iter || stag || (mode == "transient" && tr_left <= 0)) {
-            auto sc_e = o.sc;
-            std::vector<int32_t> ord(n);
-            std::iota(ord.begin(), ord.end(), 0);
-            std::sort(ord.begin(), ord.end(), [&](int32_t a, int32_t b) {
-                return std::abs(o.F[a]) / sc_e[a] > std::abs(o.F[b]) / sc_e[b];
-            });
-            if (ord.size() > 4) ord.resize(4);
-
-            std::vector<SearchStart> starts = ctx.map.starts_from({&o_best, &o});
-            starts.push_back(ctx.from_rest());
-            const Subharmonic sub = ctx.map.find_pattern(std::move(starts));
-
-            ErrorInfo err;
-            err.status = PWL_ERR_CONVERGENCE;
-            std::ostringstream os;
-            const char* reason = stag ? "stagnation"
-                                      : ((it >= popts.max_iter) ? "iteration limit"
-                                                                : (tr_fail ? "engine error in the transient fallback"
-                                                                           : "transient budget"));
-            os << "steady state not converged after " << it << " iterations and " << ctx.cnt_transient
-               << " transient periods (" << reason << "), residual history [";
-            size_t hs0 = (hist.size() > 15) ? (hist.size() - 15) : 0;
-            for (size_t k = hs0; k < hist.size(); ++k) {
-                if (k > hs0) os << ", ";
-                os << "'" << fmt_e(hist[k], 2) << "'";
-            }
-            os << "]; largest scaled residuals: ";
-            for (size_t k = 0; k < ord.size(); ++k) {
-                if (k > 0) os << ", ";
-                os << net.x_names[ord[k]] << " " << fmt_e(std::abs(o.F[ord[k]]) / sc_e[ord[k]], 2);
-            }
-            os << "; modes ";
-            size_t ms0 = (modes.size() > 15) ? (modes.size() - 15) : 0;
-            for (size_t k = ms0; k < modes.size(); ++k) {
-                if (k > ms0) os << " ";
-                os << modes[k];
-            }
-            os << " -- far from the orbit with very slow modes (e.g. a voltage multiplier at very light load from rest): "
-               << "start from a nearby solution, e.g. continuation(sim, <load element>, <value>) / sim.steady_state_continuation(...), "
-               << "or steady_state(x0=res.x0, key0=res.key_start)";
-            if (ctx.failures.count > 0) {
-                os << "; " << ctx.failures.count << " trial runs raised engine errors, last: " << ctx.failures.last;
-            }
-            if (sub.found) {
-                os << "; the transient approaches a period-" << sub.periods << " pattern (" << sub.periods
-                   << "-period residual " << fmt_e(sub.residual, 1) << " after " << sub.maps
-                   << " periods): no period-1 orbit attracts here -- its period-" << sub.periods
-                   << " orbit: steady_state(nper=" << sub.periods << ")";
-            }
-            if (drift_last > 0.0) {
-                os << "; the period map has a direction of multiplier 1 (J - I singular to rounding) along which the "
-                   << "state drifts by " << fmt_e(drift_last, 2)
-                   << " of its scale per period: no periodic orbit within this switching pattern";
-            }
-            err.message = os.str();
-            err.engine_errors = ctx.failures.count;
-            err.last_engine_error = ctx.failures.last;
-            err.subharmonic = sub.found ? sub.periods : -1;
-            throw PwlException(std::move(err));
-        }
-
-        ++it;
-        if (mode == "transient") {
-            int32_t blk = std::min(25, tr_left);
-            OrbitState from = o.image;
-            try {
-                for (int32_t j = 0; j < blk; ++j) {
-                    from = ctx.map.step(from, false).image;
-                    ++ctx.cnt_transient;
-                }
-                tr_left -= blk;
-                o = ctx.map.evaluate(from, ctx.along());
-            } catch (const PwlException& err) {
-                ctx.failures.add(err);
-                tr_left = 0;
-                tr_fail = true;
-                continue;
-            }
-            X = o.start.x;
-            mode = "newton";
-            prev_sig.reset();                  // the pattern is compared from this iterate on
-            continue;
-        }
-
-        if (mode == "newton") {
-            // first damping factor: Deuflhard's predictor from the previous accepted step
-            double lam0 = 1.0;
-            if (has_pred && has_eN && pred_dx.size() == dxN.size()) {
-                const double den = wnorm_diff(pred_dxbar, 1.0, dxN, -1.0, s_k) * wnorm(dxN, s_k);
-                if (den > 0.0) lam0 = std::min(1.0, pred_lam * wnorm(pred_dx, s_k) * wnorm(pred_dxbar, s_k) / den);
-            }
-            DrivenCtx::TrialOut tr;
-            if (has_eN) tr = ctx.newton_trial(o, X, dxN, s_k, lam0, false, ctx.along());
-            if (tr.ok) {
-                ++ctx.cnt_newton;
-                has_pred = true;
-                pred_dx = dxN;
-                pred_dxbar = std::move(tr.dxbar);
-                pred_lam = tr.lam;
-                weak = (tr.lam < 0.25) ? (weak + 1) : 0;
-                if (r <= popts.tol) ++refine;
-                X = tr.acc.start.x;
-                o = std::move(tr.acc);
-                if (weak < 3) continue;
-            }
-            has_pred = false;
-            if (r <= popts.tol && !tr.ok && !drifting && ctx.motion_closed(o)) break;
-            ++ctx.cnt_newton_fail;
-            weak = 0;
-            s_g = measure_scales(o.ms, o.F);
-            g = ctx.global_residual(o, s_g);
-            g_retry = 0.1 * g;
-            mode = fallback;
-            delta = 1.0;
-            ptc_best = g;
-            ptc_stall = 0;
-            continue;
-        }
-        has_pred = false;
-
-        if (mode == "picard") {
-            ++ctx.cnt_picard;
-            if (!pic.empty() && pic.back().first.size() != X.size()) pic.clear();
-            pic.emplace_back(X, o.F);
-            if (pic.size() > 6) pic.erase(pic.begin());
-            std::vector<double> sc(s_g.size());
-            for (size_t i = 0; i < sc.size(); ++i) sc[i] = (s_g[i] > 0.0) ? s_g[i] : 1.0;
-            const int32_t N_ = static_cast<int32_t>(X.size());
-            std::vector<std::vector<double>> cands;
-            if (pic.size() >= 2 && N_ > 0) {
-                const int32_t nh = static_cast<int32_t>(pic.size());
-                Matrix dF(N_, nh - 1), rhsF(N_, 1);
-                for (int32_t i = 0; i < N_; ++i) {
-                    rhsF(i, 0) = pic.back().second[i] / sc[i];
-                    for (int32_t j = 0; j < nh - 1; ++j) {
-                        dF(i, j) = (pic[j + 1].second[i] - pic[j].second[i]) / sc[i];
-                    }
-                }
-                Matrix gm;
-                if (BlasLapack::instance().lstsq(dF, rhsF, gm)) {
-                    std::vector<double> xc(N_);
-                    for (int32_t i = 0; i < N_; ++i) {
-                        double v = pic.back().first[i] + pic.back().second[i];
-                        for (int32_t j = 0; j < nh - 1; ++j) {
-                            double dXij = (pic[j + 1].first[i] + pic[j + 1].second[i]) -
-                                          (pic[j].first[i] + pic[j].second[i]);
-                            v -= dXij * gm(j, 0);
-                        }
-                        xc[i] = v;
-                    }
-                    cands.push_back(std::move(xc));
-                }
-            }
-            bool use_plain = false;
-            Evaluation acc;
-            bool has_acc = false;
-            const size_t n_try = cands.size() + 1;
-            for (size_t ic = 0; ic < n_try; ++ic) {
-                try {
-                    Evaluation ot;
-                    if (ic < cands.size()) {
-                        ot = ctx.map.evaluate(o.from(cands[ic]), ctx.along());
-                    } else {
-                        ot = ctx.map.evaluate(o.image, ctx.along());
-                        use_plain = true;
-                    }
-                    if (ctx.global_residual(ot, s_g) < 2.0 * pic_best || ic + 1 == n_try) {
-                        acc = std::move(ot);
-                        has_acc = true;
-                        break;
-                    }
-                } catch (const PwlException& err) {
-                    ctx.failures.add(err);
-                }
-                (void)use_plain;
-            }
-            if (!has_acc) {
-                mode = "ptc";
-                delta = 1.0;
-                ptc_best = g;
-                ptc_stall = 0;
-                continue;
-            }
-            X = acc.start.x;
-            o = std::move(acc);
-            const double ga = ctx.global_residual(o, s_g);
-            if (ga < 0.9 * pic_best) { pic_best = ga; pic_stall = 0; }
-            else ++pic_stall;
-            if (ga <= g_retry || o.r <= popts.tol) mode = "newton";
-            else if (pic_stall >= 15) {
-                mode = "ptc";
-                delta = 1.0;
-                ptc_best = ga;
-                ptc_stall = 0;
-            }
-            continue;
-        }
-
-        // PTC
-        ++ctx.cnt_ptc;
-        const Matrix& Jp = ctx.map.jacobian(o);
-        auto dx = newton_correction(*cache, Jp, o.F, o.run.key_start, true, delta, o.sc, o.held);
-        bool has_ot = false;
-        Evaluation ot;
-        try {
-            auto Xtry = X;
-            for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dx[i];
-            ot = ctx.map.evaluate(o.from(std::move(Xtry)), ctx.along());
-            if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
-            has_ot = true;
-        } catch (const PwlException& err) {
-            ctx.failures.add(err);
-        }
-        // delta follows the ratio of the period residuals in the globalisation measure
-        bool to_picard = false;
-        const double gt = has_ot ? ctx.global_residual(ot, s_g) : INF;
-        if (!has_ot || (gt > 2.0 * g && delta > 1e-3)) {
-            delta *= 0.25;
-            to_picard = (delta < 1e-3);
-        } else {
-            double q = g / std::max(gt, 1e-300);
-            delta = delta * ((q >= 1.0) ? std::clamp(q, 2.0, 10.0) : std::max(q, 0.5));
-            delta = std::clamp(delta, 1e-2, 1e15);
-            X = ot.start.x;
-            o = std::move(ot);
-            if (gt < 0.9 * ptc_best) { ptc_best = gt; ptc_stall = 0; }
-            else ++ptc_stall;
-            if (delta > 1e8 || gt <= g_retry) mode = "newton";
-            to_picard = (ptc_stall >= 20);
-        }
-        if (to_picard) {
-            const double gp = ctx.global_residual(o, s_g);
-            mode = "picard";
-            pic_best = gp;
-            pic_stall = 0;
-            g_retry = std::min(g_retry, 0.1 * gp);
-        }
-    }
-
-    // the orbit Newton reached is unstable and orbit='stable': leave it along its unstable direction on the side of
-    // the start state, then time evolution with local Newton attempts
-    if (!popts.orbit_any) {
-        const auto fl = ctx.map.stability(o);
-        if (!orbit_acceptable(fl)) {
-            PeriodicInfo::LeftOrbit L;
-            L.mu_max = fl.mu_max;
-            L.mu_top = fl.mu_top;
-            L.origin = ctx.map.origin;
-            L.x0.assign(X.begin(), X.begin() + n);
-            L.iterations = static_cast<int32_t>(hist.size()) - 1;
-            L.stability = fl.stability;
-            search.search_left.push_back(std::move(L));
-            if (ctx.settle_mode) {
-                ctx.settled.reset();
-                ctx.gave_up = true;
-            }
-            int32_t side = 0;
-            // a grazing orbit is left along the growing direction of its worst side
-            auto Xd = ctx.escape_start(o, X, X_seed, side, fl.growing ? &*fl.growing : nullptr);
-            search.search_side = side;
-            ctx.evolve(o.from(std::move(Xd)), popts.max_transient - ctx.cnt_transient, true,
-                       search, X, o, eN, hist, ehist, modes);
-            has_eN = true;
-        }
-    }
-    }   // route 'newton'
-
-    // an orbit reached by the time evolution holds the quantities of its own
-    // switching pattern (info pattern_settled keeps the settling phase's verdict)
-    const bool pattern_settled = ctx.settled.has_value();
-    if (popts.route_evolve || !search.search_left.empty()) {
-        ctx.settled = pattern_of(o);
-    }
-
-    // a solution reached where the pattern is not compared
-    // (a transient block) may have left the settled pattern; the quantities held along it are then not conserved on
-    // the solution's orbit: hold the structural ones only, and the solution stands only if r stays <= tol
-    if (ctx.settled && !(pattern_of(o) == *ctx.settled)) {
-        ctx.settled.reset();
-        ctx.map.hold(o, nullptr);
-        if (o.r > popts.tol) {
-            throw PwlException(PWL_ERR_CONVERGENCE,
-                               "steady state: the solution left the settled switching pattern and its residual "
-                               "without the quantities held along that pattern is " + fmt_e(o.r, 2) + " > tol");
-        }
-        hist.back() = std::max(hist.back(), o.r);
-    }
-
-    scales.tracking = false;
-
-    PeriodicOutput res_out;
-    PeriodicInfo& info = res_out.info;
-    info.iterations = static_cast<int32_t>(hist.size()) - 1;
-    info.residual = hist.back();
-    info.history = std::move(hist);
-    info.has_error_estimate = has_eN;
-    info.error_estimate = eN;
-    info.error_history = std::move(ehist);
-    info.modes = std::move(modes);
-    info.fd_jacobians = ctx.map.info.fd_jacobians;
-    info.ptc_steps = ctx.cnt_ptc;
-    info.picard_steps = ctx.cnt_picard;
-    info.newton_steps = ctx.cnt_newton;
-    info.newton_failures = ctx.cnt_newton_fail;
-    info.transient_periods = ctx.cnt_transient;
-    info.structure_changes = ctx.map.info.structure_changes;
-    info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
-    info.bisect_rtol = run.opts.bisect_rtol;
-    info.settle_periods = ctx.cnt_settle;
-    info.pattern_changes = ctx.cnt_resettle;
-    info.settle_mode = ctx.settle_mode;
-    info.pattern_settled = pattern_settled;
-    HeldRows held = ctx.map.conserved->rows(o.run.x_start, ctx.settled ? &ctx.settled->configurations : nullptr);
-    info.conserved.assign(held.values.begin(), held.values.end());
-    info.conserved_residual = o.r_held;          // not part of r (held_residual)
-    // ... and it must be rounding (else ConvergenceError); its rounding scale
-    info.conserved_rounding = o.run.stiffness_span;
-    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, held, "steady state");
-    info.start_jumps = stats.start_jumps - sj0;
-    info.cpu_s = now_s() - t_start;
-    info.configs = static_cast<int64_t>(cache->config_count());
-    info.events_per_period = sym ? 2 * o.run.n_ev : o.run.n_ev;
-    info.pending = ctx.map.actions(o.start, 0.0);
-    info.gv0 = timing.gates_after(ctx.map.origin, o.start.discrete.gates);
-    info.symmetry = sym != nullptr;
-    info.nper = popts.nper;
-    if (has_eN && eN > std::max(1e3 * popts.tol, 1e-6)) {
-        info.warnings.push_back({"UserWarning", "steady state: residual " + fmt_e(info.residual, 2) +
-                                                " converged but the Newton error estimate is " + fmt_e(eN, 2) +
-                                                " (non-smooth period map)"});
-    }
-
-    info.floquet = ctx.map.stability(o);
-    info.has_search = true;
-    info.search_left = std::move(search.search_left);
-    info.search_met = ctx.search_met;
-    info.search_grazing = ctx.search_grazing;
-    info.search_grazing_orbits = ctx.search_grazing_orbits;
-    info.search_side = search.search_side;
-    info.search_evolve_periods = ctx.cnt_evolve;
-    info.search_local_attempts = ctx.cnt_local;
-    info.search_local_steps = ctx.cnt_local_steps;
-    info.search_classify_runs = ctx.map.info.search_classify_runs;
-    info.search_border_candidates = ctx.map.info.search_border_candidates;
-    info.search_border_screened = ctx.map.info.search_border_screened;
-
-    const double t1 = now_s();
-    std::vector<double> x_org(X.begin(), X.begin() + n);
-
-    auto sym_verdict = [&](const std::vector<double>& Ff) -> std::vector<double> {
-        std::vector<double> sc_(o.sc.begin(), o.sc.begin() + n);
-        const Matrix& J_ = ctx.map.jacobian(o);
-        Matrix JT(n, n, 0.0);
-        if (n > 0) {
-            Matrix JG(n, n);
-            for (int32_t r = 0; r < n; ++r) std::memcpy(JG.row(r), J_.row(r), static_cast<size_t>(n) * sizeof(double));
-            BlasLapack::instance().gemm(false, false, n, n, n, 1.0, JG.ptr(), n, JG.ptr(), n, 0.0, JT.ptr(), n);
-        }
-        std::fill(held.g.begin(), held.g.end(), 0.0);
-        auto dxf = newton_correction(*cache, JT, Ff, o.run.key_start, false, 0.0, sc_, held);
-        double sr = 0.0, se = 0.0;
-        for (int32_t i = 0; i < n; ++i) {
-            sr = std::max(sr, std::abs(Ff[i]) / sc_[i]);
-            se = std::max(se, std::abs(dxf[i]) / sc_[i]);
-        }
-        info.has_sym_metrics = true;
-        info.symmetry_residual = sr;
-        info.symmetry_error = se;
-        return dxf;
-    };
-
-    auto sym_reject = [&](const std::vector<double>& dxf, bool& triggered_fb, PeriodicOutput& fb_out) -> bool {
-        double es = info.symmetry_error, rs_ = info.symmetry_residual;
-        if (es <= std::max(1e3 * popts.tol, 1e-6)) {
-            if (es > std::max(1e2 * popts.tol, 1e-7)) {
-                info.warnings.push_back({"UserWarning",
-                    "steady state with half-period symmetry: the symmetric solution is " + fmt_e(es, 2) +
-                    " of the state scales from the periodic orbit (full-period residual " + fmt_e(rs_, 2) +
-                    "): the declared map holds only approximately at this operating point"});
-            }
-            triggered_fb = false;
-            return false;
-        }
-        std::string msg = "the declared half-period symmetry does not hold at this operating point: "
-                          "the symmetric solution is " + fmt_e(es, 2) +
-                          " of the state scales from the periodic orbit (full-period residual " + fmt_e(rs_, 2) +
-                          "), e.g. a source or element changed after set_symmetry() or an asymmetric parasitic";
-        if (popts.symmetry_mode != 2) {
-            throw PwlException(PWL_ERR_SYMMETRY, msg + "; solve without symmetry or with symmetry='fallback'");
-        }
-        PeriodicOptions fb_opts = popts;
-        fb_opts.symmetry_mode = 0;
-        fb_opts.has_x0 = true;
-        fb_opts.x0.resize(n);
-        for (int32_t i = 0; i < n; ++i) fb_opts.x0[i] = x_org[i] + dxf[i];
-        fb_opts.has_key0 = true;
-        fb_opts.key0 = *o.image.key;
-        fb_opts.has_gv0 = true;
-        fb_opts.gv0 = o.start.discrete.gates;
-        fb_opts.left = true;
-        fb_opts.origin_mode = (ctx.map.origin == 0.0) ? 0 : (ctx.map.origin_moves ? 2 : 1);
-        fb_opts.origin_s = ctx.map.origin;
-        fb_out = solve_driven_orbit(run, nullptr, fb_opts);
-        fb_out.info.warnings.push_back({"UserWarning", "steady state: " + msg + " -- solved over the full period"});
-        fb_out.info.has_sym_fallback = true;
-        fb_out.info.sym_fb_error = es;
-        fb_out.info.sym_fb_residual = rs_;
-        fb_out.info.sym_fb_iters = info.iterations;
-        fb_out.info.sym_fb_cpu_s = info.cpu_s;
-        triggered_fb = true;
-        return true;
-    };
-
-    const OrbitState at_origin = o.from(X);
-    if (sym && (!popts.record || ctx.map.origin != 0.0)) {
-        const auto of_ = ctx.map.run_from(at_origin, ctx.map.origin, ctx.map.origin + T, {.left = true});
-        bool fb = false;
-        PeriodicOutput fb_out;
-        if (sym_reject(sym_verdict(of_.dx), fb, fb_out)) return fb_out;
-    }
-
-    info.origin = ctx.map.origin;
-    info.has_origin_state = true;
-    info.origin_state.x0 = x_org;
-    info.origin_state.key0 = *at_origin.key;
-    info.origin_state.gv0 = info.gv0;
-    info.origin_state.pending0 = info.pending;
-    for (const auto& f : at_origin.discrete.suppressed) info.origin_state.suppress_trig_indices.push_back(f.el);
-
-    OrbitState begin = at_origin;             // the orbit's state at t = 0
-    if (ctx.map.origin != 0.0) {
-        const double Tp = ctx.map.period;
-        begin = ctx.map.reached(ctx.map.run_from(at_origin, ctx.map.origin, Tp, {.left = true}), Tp);
-        info.pending = ctx.map.actions(begin, 0.0);
-        info.gv0 = timing.gates_after(Tp, begin.discrete.gates);
-        info.cpu_transfer_s = now_s() - t1;
-    }
-    for (const auto& f : begin.discrete.suppressed) info.suppress_trig_indices.push_back(f.el);
-    std::vector<double> x(begin.x.begin(), begin.x.begin() + n);
-    info.stiffness = o.run.stiffness;
-
-    if (!popts.record) {
-        build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
-        res_out.x0 = std::move(x);
-        res_out.key = *begin.key;
-        return res_out;
-    }
-
-    auto ts = sample_times(T, 0.0, ctx.map.period, static_cast<double>(popts.nsamp), 0.0);
-    Recorder rec(cache, std::move(ts));
-    timers::Scoped tm_rec(timers::SS_RECORD_RUN);
-    auto ofin = ctx.map.run_from(begin, 0.0, ctx.map.period, {.rec = &rec, .left = true});
-    rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
-
-    info.cpu_record_s = now_s() - t1;
-    info.cpu_total_s = now_s() - t_start;
-    double pr = 0.0;
-    for (int32_t i = 0; i < n; ++i) pr = std::max(pr, std::abs(ofin.dx[i]) / o.sc[i]);
-    info.period_residual = pr;
-    info.stiffness = ofin.stiffness;
-    build_stiff_warning("steady state", info.stiffness, cache->options().precision, info.warnings);
-
-    if (sym && ctx.map.origin == 0.0) {
-        bool fb = false;
-        PeriodicOutput fb_out;
-        if (sym_reject(sym_verdict(ofin.dx), fb, fb_out)) return fb_out;
-    }
-
-    timers::Scoped tm_build(timers::SS_RESULT_BUILD);
-    auto sim_res = std::make_shared<SimResult>(std::move(rec), T);
-    AuditResult au = sim_res->audit(1e-6);
-    info.has_complementarity = true;
-    info.complementarity = au;
-    build_audit_warning(net, au, info.warnings);
-
-    res_out.result = std::move(sim_res);
-    info.end_state = ofin.end_state;
-    info.start_state = {0.0, x, *begin.key, begin.discrete.gates, info.pending, ofin.end_state.fired};
-    if (ofin.end_state.crossing.empty()) info.start_state->armed = ofin.end_state.armed;
-    res_out.x0 = std::move(x);
-    res_out.key = *begin.key;
-    return res_out;
+    DrivenMap map(run, options, options.symmetry_mode > 0 ? symmetry : nullptr);
+    return DrivenSolve(map).solve();
 }
-
-// ============================================================================
-// solve_section_orbit (Autonomous Poincare Shooting)
-// ============================================================================
-namespace {
-
-PeriodicOutput solve_section_core(
-    const RunContext& run, int32_t section_idx, const std::string& section_name, const PeriodicOptions& popts) {
-    const CompiledNet& net = run.net;
-    const std::shared_ptr<ConfigurationCache>& cache = run.cache;
-    const GateTiming& timing = run.timing;
-    const RunOptions& run_opts = run.opts;
-    StateScales& scales = run.scales;
-    IntegrateStats& stats = run.stats;
-    if (popts.nper < 1) {
-        throw PwlException(PWL_ERR_INPUT, "steady_state_autonomous: nper must be a positive integer");
-    }
-    const int32_t n = net.n;
-    SectionMap map(run, popts, section_idx, section_name);
-    const double t_start = now_s();
-    const int64_t sj0 = stats.start_jumps;
-
-    int32_t cnt_picard = 0, cnt_newton = 0, cnt_newton_fail = 0;
-
-    OrbitState state = map.asked(popts.has_x0 ? popts.x0 : net.x0_default, popts.has_gv0 ? popts.gv0 : timing.initial);
-    for (int32_t i = 0; i < popts.n_init; ++i) state = map.step(state, false).image;
-
-    // conserved quantities held at their value in the seed (the user's state after transient periods,
-    // which conserve them)
-    map.conserved.emplace(net, std::vector<double>(state.x.begin(), state.x.begin() + n));
-
-    scales.tracking = true;
-    struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
-
-    auto corr_sec = [&](const Evaluation& oo, const Matrix& J, const std::vector<double>& F,
-                        const Evaluation* at = nullptr) -> std::pair<std::vector<double>, double> {
-        auto dx = newton_correction(*cache, J, F, oo.run.key_start, false, 0.0, oo.sc, (at ? at : &oo)->held);
-        double e = 0.0;
-        for (size_t i = 0; i < dx.size(); ++i) e = std::max(e, std::abs(dx[i]) / oo.sc[i]);
-        return {std::move(dx), e};
-    };
-
-    TrialFailures failures;
-
-    std::vector<double> hist, ehist;
-    Evaluation o = map.evaluate(state, nullptr);
-    Evaluation o_best = o;
-    bool has_o_phys = false;
-    Evaluation o_phys;
-    const Evaluation o_start = o;
-    bool moved = false;           // o is a Newton point, not on the transient from the start state
-    std::vector<double> X = o.start.x;
-    int32_t it = 0, refine = 0, weak = 0;
-    bool polish = true;
-    int32_t tr_left = popts.max_transient, blk = 25;
-    double e = std::numeric_limits<double>::quiet_NaN();
-
-    auto raise_sec_err = [&](const char* what) -> void {
-        const Subharmonic sub = map.find_pattern(map.starts_from({has_o_phys ? &o_phys : nullptr, &o_best, &o}));
-        ErrorInfo err;
-        err.status = PWL_ERR_CONVERGENCE;
-        std::ostringstream extra;
-        bool has_extra = false;
-        if (failures.count > 0) {
-            extra << failures.count << " trial runs raised engine errors (attribute last_engine_error)";
-            has_extra = true;
-        }
-        if (sub.found) {
-            if (has_extra) extra << "; ";
-            extra << "the transient approaches a period-" << sub.periods << " pattern of the section map ("
-                  << sub.periods << "-map residual " << fmt_e(sub.residual, 1) << " after " << sub.maps
-                  << " maps): no period-" << popts.nper << " orbit attracts here, its period-" << sub.periods
-                  << " orbit: steady_state_autonomous(section, nper=" << sub.periods << ")";
-            has_extra = true;
-        }
-        std::ostringstream os;
-        if (has_extra) {
-            os << "autonomous steady state (" << what << "; " << extra.str() << ") not converged [";
-        } else {
-            os << "autonomous steady state not converged [";
-        }
-        for (size_t k = 0; k < hist.size(); ++k) {
-            if (k > 0) os << ", ";
-            os << pyfmt::repr(hist[k]);           // hist in the form of a Python list of floats
-        }
-        os << "]";
-        err.message = os.str();
-        err.engine_errors = failures.count;
-        err.last_engine_error = failures.last;
-        err.subharmonic = sub.found ? sub.periods : -1;
-        throw PwlException(std::move(err));
-    };
-
-    while (true) {
-        double r = o.r;
-        if (r < o_best.r) o_best = o;
-        bool has_dx = false;
-        std::vector<double> dx;
-        const Matrix* J_ptr = nullptr;
-        try {
-            J_ptr = &map.jacobian(o);
-            auto [d, ee] = corr_sec(o, *J_ptr, o.F);
-            dx = std::move(d);
-            e = ee;
-            has_dx = true;
-        } catch (const PwlException& err) {
-            failures.add(err);
-            J_ptr = nullptr;
-            has_dx = false;
-            e = std::numeric_limits<double>::quiet_NaN();
-        }
-        hist.push_back(r);
-        ehist.push_back(e);
-
-        if (r <= popts.tol && (!has_dx || e <= popts.tol)) {
-            if (has_dx && e > 1e-3 * popts.tol && polish && refine < 8) {
-                polish = false;
-                try {
-                    auto Xtry = X;
-                    for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += dx[i];
-                    auto ot = map.evaluate(o.from(std::move(Xtry)), nullptr);
-                    if (ot.F.size() == o.F.size()) {
-                        const Matrix& Jt = map.jacobian(ot);
-                        auto [_d, et] = corr_sec(ot, Jt, ot.F);
-                        if (ot.r <= r && et <= e) {
-                            o = std::move(ot);
-                            X = o.start.x;
-                            e = et;
-                            hist.push_back(o.r);
-                            ehist.push_back(et);
-                        }
-                    }
-                } catch (const PwlException& err) {
-                    failures.add(err);
-                }
-            }
-            break;
-        }
-        if (r <= popts.tol && refine >= 6) break;
-        if (it >= popts.max_iter) raise_sec_err("iteration limit");
-        ++it;
-
-        double lam = 1.0;
-        bool has_acc = false;
-        Evaluation acc;
-        if (has_dx && J_ptr) {
-            bool has_best = false;
-            Evaluation best;
-            double best_lam = 1.0;
-            for (int ls = 0; ls < 12; ++ls) {
-                try {
-                    auto Xtry = X;
-                    for (size_t i = 0; i < Xtry.size(); ++i) Xtry[i] += lam * dx[i];
-                    auto ot = map.evaluate(o.from(std::move(Xtry)), nullptr);
-                    if (ot.F.size() != o.F.size()) throw PwlException(PWL_ERR_PWL, "structure change");
-                    // held_residual
-                    const double r_base = held_residual(*cache, ot.run.key_start, ot.F, o.sc, ot.held).first;
-                    auto [_d, es] = corr_sec(o, *J_ptr, ot.F, &ot);
-                    bool allow_big = (lam * e <= 10.0 || (r_base <= 0.5 * r && es <= (1.0 - 0.25 * lam) * e));
-                    if (allow_big && (!has_best || ot.r < best.r)) { best = ot; best_lam = lam; has_best = true; }
-                    bool res_ok = (ot.r <= (1.0 - 0.5 * lam) * r) && allow_big;
-                    bool mono_ok = (es <= (1.0 - 0.25 * lam) * e) &&
-                                   (lam * e <= 1.0 || (ot.r <= 2.0 * r && r_base <= 2.0 * r));
-                    if (res_ok || mono_ok) {
-                        acc = std::move(ot);
-                        has_acc = true;
-                        break;
-                    }
-                } catch (const PwlException& err) {
-                    failures.add(err);
-                }
-                lam *= 0.5;
-            }
-            if (!has_acc && has_best && best.r < r) {
-                acc = std::move(best);
-                lam = best_lam;
-                has_acc = true;
-            }
-        }
-        if (has_acc) {
-            ++cnt_newton;
-            weak = (lam < 0.25) ? (weak + 1) : 0;
-            if (r <= popts.tol) ++refine;
-            o = std::move(acc);
-            moved = true;
-            X = o.start.x;
-            if (weak < 3) continue;
-            if (o.r <= popts.tol) {
-                try {
-                    const Matrix& Jf = map.jacobian(o);
-                    auto [_d, ef] = corr_sec(o, Jf, o.F);
-                    e = ef;
-                } catch (const PwlException&) {
-                    e = std::numeric_limits<double>::quiet_NaN();
-                }
-                hist.push_back(o.r);
-                ehist.push_back(e);
-                break;
-            }
-        } else if (r <= popts.tol) {
-            break;
-        }
-        ++cnt_newton_fail;
-        weak = 0;
-        if (tr_left <= 0) raise_sec_err("transient budget");
-        int32_t nb = std::min(blk, tr_left);
-        // nb plain periods from an evaluation, and the evaluation after them
-        auto plain_periods = [&](const Evaluation& from) {
-            OrbitState at = from.image;
-            for (int32_t j = 0; j < nb; ++j) {
-                at = map.step(at, false).image;
-                ++cnt_picard;
-            }
-            return map.evaluate(std::move(at), nullptr);
-        };
-        try {
-            o = plain_periods(o);
-        } catch (const PwlException& err) {
-            if (!moved) throw;
-            // a Newton point from which the circuit does not come back to the section: the transient from the start state
-            // goes on instead
-            failures.add(err);
-            o = plain_periods(has_o_phys ? o_phys : o_start);
-        }
-        moved = false;
-        tr_left -= nb;
-        blk *= 2;
-        o_phys = o;
-        has_o_phys = true;
-        X = o.start.x;
-    }
-
-    scales.tracking = false;
-
-    const double Tp = o.run.t;
-    PeriodicOutput res_out;
-    PeriodicInfo& info = res_out.info;
-    info.iterations = static_cast<int32_t>(hist.size()) - 1;
-    info.residual = hist.back();
-    info.history = std::move(hist);
-    info.period = Tp;
-    info.has_error_estimate = std::isfinite(e);
-    info.error_estimate = e;
-    info.error_history = std::move(ehist);
-    info.cpu_s = now_s() - t_start;
-    info.configs = static_cast<int64_t>(cache->config_count());
-    info.pending = map.actions(o.start, 0.0);
-    info.gv0 = o.start.discrete.gates;
-    info.structure_changes = map.info.structure_changes;
-    info.tol_event_core = timing.tolerance;   // (compatibility) the event tolerance the core used
-    info.bisect_rtol = run.opts.bisect_rtol;
-    info.conserved.assign(o.held.values.begin(), o.held.values.end());
-    info.conserved_residual = o.r_held;          // not part of r (held_residual)
-    // ... and it must be rounding (else ConvergenceError); its rounding scale
-    info.conserved_rounding = o.run.stiffness_span;
-    check_conserved_residual(o.r_held, info.conserved_rounding, popts.tol, o.held, "autonomous steady state");
-    info.picard_periods = cnt_picard;
-    info.fd_jacobians = map.info.fd_jacobians;
-    info.newton_steps = cnt_newton;
-    info.newton_failures = cnt_newton_fail;
-    info.key = *o.image.key;
-    for (const auto& f : o.start.discrete.suppressed) info.suppress_trig_indices.push_back(f.el);
-    info.start_jumps = stats.start_jumps - sj0;
-    info.nper = popts.nper;
-    info.stiffness = o.run.stiffness;
-    if (std::isfinite(e) && e > std::max(1e3 * popts.tol, 1e-6)) {
-        info.warnings.push_back({"UserWarning", "autonomous steady state: residual " + fmt_e(info.residual, 2) +
-                                                " converged but the Newton error estimate is " + fmt_e(e, 2) +
-                                                " (non-smooth Poincare map)"});
-    }
-    try {
-        map.jacobian(o);
-    } catch (const PwlException& err) {
-        if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
-    }
-    if (o.J) {
-        // the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
-        const Floquet& fl = map.stability(o);
-        info.floquet = fl;
-        if (!popts.orbit_any && !orbit_acceptable(fl)) {
-            // refused, the orbit carried by the error
-            ErrorInfo err;
-            err.status = PWL_ERR_CONVERGENCE;
-            err.message = "autonomous steady state: the orbit Newton reached is " +
-                          std::string(fl.stability == "unstable" ? "unstable"
-                                      : "grazing (on a border of the Poincare map) with a growing or undetermined side") +
-                          " (largest Floquet multiplier "
-                          "|mu| = " + fmt_g(fl.mu_max, 6) + "): a solution of the periodic equations that a transient "
-                          "leaves -- steady_state_autonomous(orbit='any') returns it; a transient from the start "
-                          "state shows where the circuit goes";
-            auto jnum = [](double v) -> std::string {
-                if (std::isinf(v)) return v > 0 ? "1e309" : "-1e309";
-                if (std::isnan(v)) return "null";
-                return pyfmt::repr(v);
-            };
-            std::ostringstream js;
-            js << "[{\"mu_max\":" << jnum(fl.mu_max) << ",\"mu_top\":[";
-            for (size_t i = 0; i < fl.mu_top.size(); ++i) js << (i ? "," : "") << jnum(fl.mu_top[i]);
-            js << "],\"x0\":[";
-            for (int32_t i = 0; i < n; ++i) js << (i ? "," : "") << pyfmt::repr(X[i]);
-            js << "],\"period\":" << pyfmt::repr(Tp) << "}]";
-            err.unstable_json = js.str();
-            throw PwlException(std::move(err));
-        }
-    }
-
-    if (!popts.record) {
-        res_out.x0.assign(X.begin(), X.begin() + n);
-        res_out.period = Tp;
-        res_out.key = *o.image.key;
-        return res_out;
-    }
-
-    auto ts = sample_times(timing.period, 0.0, Tp, static_cast<double>(popts.nsamp), Tp);
-    Recorder rec(cache, std::move(ts));
-    const auto ofin = map.run_from(o.from(X), 0.0, map.limit, {.rec = &rec, .section = section_idx, .nsec = popts.nper});
-    rec.set_audit_info({scales.viq.begin(), scales.viq.end()}, scales.has_viq, run_opts.near_ideal);
-    info.stiffness = ofin.stiffness;
-    build_stiff_warning("autonomous steady state", info.stiffness, cache->options().precision, info.warnings);
-
-    auto sim_res = std::make_shared<SimResult>(std::move(rec), Tp);
-    res_out.result = std::move(sim_res);
-    res_out.x0.assign(X.begin(), X.begin() + n);
-    res_out.period = Tp;
-    res_out.key = ofin.key_start;
-    info.end_state = ofin.end_state;
-    info.start_state = {0.0, res_out.x0, *o.image.key, o.start.discrete.gates, info.pending, ofin.end_state.fired};
-    return res_out;
-}
-
-} // namespace
 
 PeriodicOutput solve_section_orbit(
-    const RunContext& run, int32_t section_idx, const std::string& section_name, const PeriodicOptions& popts) {
-    const std::vector<TriggerDef>& triggers = run.triggers;
-    if (section_idx < 0 || section_idx >= static_cast<int32_t>(triggers.size())) {
-        throw PwlException(PWL_ERR_INPUT, "unknown trigger '" + section_name + "'");
-    }
+    const RunContext& run, int32_t section, const std::string& name, const PeriodicOptions& options) {
+    if (section < 0 || section >= static_cast<int32_t>(run.triggers.size()))
+        throw PwlException(PWL_ERR_INPUT, "unknown trigger '" + name + "'");
+    if (options.nper < 1) throw PwlException(PWL_ERR_INPUT, "steady_state_autonomous: nper must be a positive integer");
+    auto solve = [&](const PeriodicOptions& asked) {
+        SectionMap map(run, asked, section, name);
+        return SectionSolve(map).solve();
+    };
     try {
-        return solve_section_core(run, section_idx, section_name, popts);
+        return solve(options);
     } catch (const PwlException& err) {
-        if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY ||
-            err.info.status == PWL_ERR_SYMMETRY || !popts.has_x0 || popts.n_init == 0) {
+        if (err.info.status == PWL_ERR_INPUT || err.info.status == PWL_ERR_EVENT_DENSITY || !options.has_x0 || options.n_init == 0)
             throw;
-        }
-        PeriodicOptions retry_opts = popts;
-        retry_opts.n_init = 0;
+        PeriodicOptions again = options;
+        again.n_init = 0;
         try {
-            PeriodicOutput out = solve_section_core(run, section_idx, section_name, retry_opts);
+            PeriodicOutput out = solve(again);
             out.info.n_init_retry = named(err.info);
             return out;
-        } catch (const PwlException& err2) {
-            ErrorInfo ecopy = err.info;
-            ecopy.n_init_retry_error = named(err2.info);
-            throw PwlException(std::move(ecopy));
+        } catch (const PwlException& second) {
+            ErrorInfo both = err.info;
+            both.n_init_retry_error = named(second.info);
+            throw PwlException(std::move(both));
         }
     }
 }

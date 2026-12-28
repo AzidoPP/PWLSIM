@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -289,6 +290,17 @@ enum PwlStatus : int32_t {
     PWL_ERR_NONUNIQUE = PWL_STATUS_ERR_NONUNIQUE      // the configuration at an instant is not decided (NonUniqueConfigError)
 };
 
+// An unstable orbit that a solve left or refuses
+struct UnstableOrbit {
+    double mu_max = 0.0;
+    std::vector<double> mu_top{};
+    std::vector<double> x0{};             // at the shooting origin or the section
+    double origin = 0.0;                  // driven: the origin, the iterations of the Newton run that reached it, its class
+    int32_t iterations = 0;
+    std::string stability{};
+    std::optional<double> period{};       // autonomous
+};
+
 struct ErrorInfo {
     PwlStatus status = PWL_OK;
     std::string message;
@@ -304,8 +316,8 @@ struct ErrorInfo {
     int32_t engine_errors = 0;
     std::string last_engine_error;
     std::string n_init_retry_error;
-    // UnstableOrbitError payload (a ConvergenceError): JSON array of the unstable orbits left (empty: not this kind)
-    std::string unstable_json;
+    // UnstableOrbitError payload (a ConvergenceError): the unstable orbits left (none: not this kind)
+    std::optional<std::vector<UnstableOrbit>> unstable;
     std::string attractor;      // "aperiodic": the evolution settled on no period-k pattern (empty: not stated)
     // EventDensityError payload
     int32_t ev_count = 0;
@@ -325,7 +337,7 @@ struct ErrorInfo {
         engine_errors = 0;
         last_engine_error.clear();
         n_init_retry_error.clear();
-        unstable_json.clear();
+        unstable.reset();
         attractor.clear();
         ev_count = 0;
         periods = 0.0;
