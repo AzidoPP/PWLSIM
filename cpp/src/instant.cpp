@@ -1,4 +1,4 @@
-// An instant of a run (python: pwlsim.instant); see instant.hpp
+// An instant of a run; see instant.hpp
 #include "pwlsim/run.hpp"
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/lcp.hpp"
@@ -21,7 +21,6 @@
 namespace pwlsim {
 
 // (diag) a constraint residual above this relative size at a source step is reported as a source jump
-// (python: instant.SOURCE_JUMP_REPORT_RTOL)
 static constexpr double SOURCE_JUMP_REPORT_RTOL = 1e-12;
 
 // ============================================================================
@@ -81,15 +80,14 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket, 
 }
 
 // the state arrives on the manifold of configuration a, just propagated, to the rounding of one step: that is checked, not
-// repaired; the strict projection onto the constraints of configuration an follows (python: instant.enter_constraints)
+// repaired; the strict projection onto the constraints of configuration an follows
 static void enter_constraints(Run& run, const Alg& a, const Alg& an, const Bracket& bracket, const PairState* reached,
                               const PairState* stood) {
     if (an.cons.any()) run.context.check_arrival(a, run.z.data());
     project_state(run, an, true, bracket, reached, stood);
 }
 
-// (diag) the energy of the constraints of configuration a that a jump of the inputs violates (python:
-// instant.report_source_jump)
+// (diag) the energy of the constraints of configuration a that a jump of the inputs violates
 static void report_source_jump(Run& run, const Alg& a) {
     if (!a.cons.any()) return;
     std::vector<double> v, scale;
@@ -158,7 +156,7 @@ static void close_saltation(Run& run, const Alg& a, const std::vector<double>& g
 // ============================================================================
 
 // the triggers that fired at an instant wait for their function to come back to zero, all but those that the instant left
-// armed again (armed: the arming of the guards of the configuration a it ends in; python: suppress_fired)
+// armed again (armed: the arming of the guards of the configuration a it ends in)
 static void suppress_fired(std::unordered_set<EventId, EventIdHash>& suppress, const std::vector<EventId>& fired,
                     const std::vector<uint8_t>& armed, const Alg& a) {
     for (const EventId& f : fired) {
@@ -246,8 +244,7 @@ std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, const do
 }
 
 // the comparator bits nv read from their inputs (a bit changes where its input contradicts it by more than the guard's event
-// tolerance; one whose delayed write is still to come in the schedule stands); returns whether any changed (python:
-// instant._comparator_reading)
+// tolerance; one whose delayed write is still to come in the schedule stands); returns whether any changed
 static bool comparator_reading(const RunContext& context, const GuardReading& reading, std::vector<int32_t>& nv,
                                const Schedule* schedule = nullptr) {
     const std::vector<TriggerDef>& triggers = context.triggers;
@@ -264,7 +261,7 @@ static bool comparator_reading(const RunContext& context, const GuardReading& re
 // guard's event tolerance; gv0 / held0: the bits at the start of the instant and their reading there (a comparator
 // whose bit is still its starting one and whose input already contradicted it at the start is left to the
 // propagation); a comparator without delay takes the level now (write(bit, value)), a delayed one gets its write scheduled
-// (unless pending); returns the event ids of the triggers that act (python: instant.reread_comparators)
+// (unless pending); returns the event ids of the triggers that act
 template <class Write>
 static std::vector<EventId> reread_comparators(const RunContext& context, const GuardReading& reading,
                                                const std::vector<int32_t>& gv0, const std::vector<int32_t>& held0,
@@ -305,8 +302,7 @@ void correct_comparators(Run& run, ConfigKey& key, const double* z, std::vector<
 
 // whether the rounds j0.. of an instant (key, triggers that fired and changed their gate) are the alternation of
 // zero-hysteresis comparator pairs: every round has such a trigger, none has a delay, and the partner of each (the
-// trigger whose guard is the same function with the opposite sign, in configuration a) fires in the cycle too (python:
-// instant._sliding_cycle)
+// trigger whose guard is the same function with the opposite sign, in configuration a) fires in the cycle too
 static bool sliding_cycle(const std::vector<std::pair<ConfigKey, std::vector<EventId>>>& rounds, size_t j0,
                           const std::vector<TriggerDef>& triggers, const Alg& a) {
     std::vector<EventId> ids;
@@ -337,7 +333,7 @@ static bool sliding_cycle(const std::vector<std::pair<ConfigKey, std::vector<Eve
 
 // the arming of the guards where the configuration changes at an instant from before to that of the reading: the guards
 // clearly below zero, and of the triggers in armed (guards of before) those still below it (below: GuardReading::below of
-// every guard) (python: instant.still_armed)
+// every guard)
 static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uint8_t>& armed, const GuardReading& reading,
                                         const std::vector<uint8_t>& below) {
     std::vector<uint8_t> out = reading.all(&GuardReading::clear_below);
@@ -352,7 +348,7 @@ static std::vector<uint8_t> still_armed(const Alg& before, const std::vector<uin
 // what the sensed gates settled on: the configuration, the triggers that fired, the arming of its guards (empty where that of
 // the instant was and nothing changed), and the sampled blocks that the comparators and the logic network clocked, each with
 // the configuration that stood when they did: a block reads the left limit of its clock edge.  reached: the pair state behind the
-// transients of the instant that the solver went on to; none: the state stands (python: Decision.reached)
+// transients of the instant that the solver went on to; none: the state stands
 struct Settled {
     ConfigKey key;
     std::vector<EventId> fired;
@@ -362,7 +358,7 @@ struct Settled {
 };
 
 // the configuration after the changes of an instant at a fixed storage state, that of the run, with the directed jumps of
-// sensed outputs (python: instant.settle_sensed_gates).  gv, schedule: the gates after the edges, the actions and the crossed
+// sensed outputs.  gv, schedule: the gates after the edges, the actions and the crossed
 // triggers, and the actions ahead, which the triggers and the logic network write, those of the run or of a trial.  Where the
 // state itself jumps the left values are the guards at instant.z_left and the jump is judged also when the configuration does
 // not change. disc: the discrete layer (null: none, or a trial without it).  The combinational nodes without delay are part of
@@ -458,7 +454,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
     for (int32_t i = 0; i < before->Cev.rows; ++i) {
         // a jump that lifts a guard sitting on zero crosses zero whatever its arming when the guard is not rising
         // (falling, or stationary: a held register on its threshold) or its trigger's gate does not hold the
-        // trigger's value yet (python: settle_sensed_gates)
+        // trigger's value yet
         // without a jump: a guard on zero armed by its propagation (history, not the arming of a point) whose
         // trigger's gate does not hold the trigger's value yet has its crossing due at this instant as well.
         // A guard that rests on zero (not moved by the jump beyond its tolerance, not rising after it) crosses
@@ -508,8 +504,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
                 if (sliding_cycle(rounds, j0, triggers, *before) && (reread || on_zero_all)) {
                     // the configurations alternate through the triggers of zero-hysteresis comparator pairs only, their
                     // functions on zero: the instant continues a sliding motion; it settles in the configuration the cycle
-                    // closes on (reread: one comparator whose input jumps with its own switching is judged below; python:
-                    // settle_sensed_gates)
+                    // closes on (reread: one comparator whose input jumps with its own switching is judged below)
                     armed = reading.all(&GuardReading::clear_below);
                     left = reading.all(&GuardReading::below);
                     before = std::move(ak);
@@ -555,7 +550,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
         if (!comparators || !(jumped || !seen.empty() || key != key0)) break;
         // the comparators read their inputs in the configuration the instant settled on (event iteration on the
         // relations), and the triggers are judged across the switching it leads to; back at the state the instant started
-        // from: refused (python: settle_sensed_gates)
+        // from: refused
         if (seen.empty()) {
             seen.insert({key0.vals, gv0});
             settled = fired.size();
@@ -590,7 +585,7 @@ static Settled settle_sensed_gates(Run& run, const Instant& instant, std::vector
     // a trigger that fired at this instant and whose partner, the trigger of the opposite direction on the same threshold,
     // wrote its gate back, its function on zero and rising: the crossing is due again (a comparator held on its threshold
     // over the instant).  It fires as the next interval starts, where the run enters the sliding segment.  A gate written
-    // back by anything else leaves the trigger as fired: once per crossing (python: settle_sensed_gates)
+    // back by anything else leaves the trigger as fired: once per crossing
     std::shared_ptr<const Alg> at_end;
     for (const auto& f : fired) {
         const auto& tr = triggers[static_cast<size_t>(f.el)];
@@ -625,7 +620,7 @@ std::vector<PendingAction> effective_writes(const std::vector<PendingAction>& wr
 
 // the vector field does not jump at the transition state z: |M_new z - M_old z| within the rounding of the two
 // products (4 N eps sum_j |M_ij z_j| each) in every state row; the saltation matrix of such a transition is the
-// identity whatever the crossing rate (python instant.field_continuous)
+// identity whatever the crossing rate
 static bool field_continuous(int32_t n, int32_t N, const Matrix& M_old, const Matrix& M_new, const double* z) {
     const double k = 4.0 * static_cast<double>(N) * MACHINE_EPSILON;
     for (int32_t i = 0; i < n; ++i) {
@@ -682,8 +677,7 @@ std::optional<std::vector<double>> instant_gradient(const Run& run, const std::v
     return steps.empty() ? run.fixed : steps[0].grad;
 }
 
-// a jump of the state together with gate writes of different time gradients has no sensitivity (python:
-// instant.mark_jump_times)
+// a jump of the state together with gate writes of different time gradients has no sensitivity
 static void mark_jump_times(Run& run, const std::vector<TransitionStep>& steps) {
     if (run.jac && steps.size() > 1 &&
         std::any_of(steps.begin(), steps.end(), [](const TransitionStep& s) { return s.has_grad && moves_time(&s.grad); }))
@@ -704,7 +698,7 @@ struct PassedSteps {
     Matrix size;
 };
 
-// one step of a simultaneous transition from the steps passed (python: instant.advance_step)
+// one step of a simultaneous transition from the steps passed
 static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& step, const PassedSteps& from,
                                 const ConfigKey& target, const Bracket& bracket) {
     const RunContext& context = run.context;
@@ -749,7 +743,7 @@ static PassedSteps advance_step(Run& run, const Alg& a, const TransitionStep& st
 }
 
 // the sensitivity of simultaneous changes at one instant (state fixed), out of its left limit to the key target: every order
-// of the steps, given in the realized order, is composed over the subsets of steps (python: instant.compose_simultaneous)
+// of the steps, given in the realized order, is composed over the subsets of steps
 static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Instant& instant,
                                                            const std::vector<TransitionStep>& steps, const ConfigKey& target,
                                                            const Bracket& bracket) {
@@ -825,7 +819,7 @@ static std::pair<Matrix, Composition> compose_simultaneous(Run& run, const Insta
     return {std::move(fit->second.J), blocked ? Composition::Undefined : status};
 }
 
-// the sensitivity a composition gives, with its status (python: instant.record_composition)
+// the sensitivity a composition gives, with its status
 static void record_composition(Run& run, std::pair<Matrix, Composition> composed) {
     run.Jz = std::move(composed.first);
     if (composed.second == Composition::Undefined) run.jacobian_bad = true;
@@ -834,7 +828,7 @@ static void record_composition(Run& run, std::pair<Matrix, Composition> composed
 
 // the crossings of one time are one group; a fixed time has the gradient zero.  Two times are one where their gradients agree
 // to sqrt(eps), or differ by a shift that, for a change of the start state by its scale (of a pending time by its own shift),
-// moves the states at their largest rates by less than their rounding (python: instant.join_equal_times)
+// moves the states at their largest rates by less than their rounding
 static std::vector<TransitionStep> join_equal_times(std::vector<TransitionStep> groups, const std::vector<double>& f_old,
                                             const std::vector<double>& f_new, const std::vector<double>& scale) {
     const size_t n = scale.size();
@@ -865,7 +859,7 @@ static std::vector<TransitionStep> join_equal_times(std::vector<TransitionStep> 
 }
 
 // the crossings of the instant grouped by their time, in the order they were realized; one without a time gradient (tangent)
-// marks the sensitivity.  an: the configuration the instant leads to (python: instant.crossing_groups)
+// marks the sensitivity.  an: the configuration the instant leads to
 static std::vector<TransitionStep> crossing_groups(Run& run, const Instant& instant, const Alg& an) {
     const Alg& a = *instant.a;
     const std::vector<double> flow = run.flow(a);
@@ -894,7 +888,7 @@ static std::vector<TransitionStep> crossing_groups(Run& run, const Instant& inst
 }
 
 // the sensitivity across the change to configuration an at a fixed state: the saltation at the one time of the crossings and
-// the gate writes, or the composition of their orders where they have several (python: instant.change_sensitivity)
+// the gate writes, or the composition of their orders where they have several
 static void change_sensitivity(Run& run, const Instant& instant, const Alg& an, const Bracket& bracket) {
     const Alg& a = *instant.a;
     std::vector<TransitionStep> steps;
@@ -942,7 +936,7 @@ void set_generators(Run& run, const std::vector<double>& z, std::initializer_lis
 // The procedure
 // ============================================================================
 
-// how the configurations of the instant are decided (jump: the state jumps with its inputs) (python: instant.decision_at).
+// how the configurations of the instant are decided (jump: the state jumps with its inputs).
 // A state event: on the unrounded state, or else with the Lie fields of its stiff candidates on the pair state of the
 // crossing. A scheduled instant: where the state was not moved since the end of the interval, the current of a conducting pair
 // of finite resistance, read from the state through its conductance, is decided on the unrounded state.  A blocking pair's
@@ -975,7 +969,7 @@ static Decision decision_at(const Run& run, const Instant& instant, const Bracke
 // generators and reading the state before any write; then the constraints of the configuration left, whose inputs they are,
 // are projected.  Where the time of the instant moves, the rate of the state before the jump, carried through the writes (R
 // f-), becomes a column of the sensitivity: it passes the projections, and the new rate f+ closes the reset-map saltation
-// (R f- - f+) g (python: instant.take_inputs)
+// (R f- - f+) g
 static void take_inputs(Run& run, Instant& instant) {
     const Alg& a = *instant.a;
     if (!instant.z_left) instant.z_left = run.z;
@@ -998,7 +992,7 @@ static void take_inputs(Run& run, Instant& instant) {
 
 // whether the order of a source step (z_left -> z) at a fixed time and a change from configuration a to an whose time moves has a
 // part in the sensitivity: before the step the change bends the flow by (a.M - an.M) z_left, after it by (a.M - an.M) z.  The
-// run takes the step first, so its sensitivity is that of a later change (python: instant.step_order_matters)
+// run takes the step first, so its sensitivity is that of a later change
 static bool step_order_matters(const Alg& a, const Alg& an, const std::vector<double>& z_left, const std::vector<double>& z) {
     for (int32_t i = 0; i < a.M.rows; ++i) {
         double bend = 0.0, size = 0.0;
@@ -1051,7 +1045,7 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
             if (!run.start_energy.empty()) z_left = std::move(given);
         } else if (settled.key != a->key || settled.reached) {
             const PairState* reached = settled.reached ? &*settled.reached : nullptr;
-            // the pair state from which the solver started (python: Decision.stood)
+            // the pair state from which the solver started
             const PairState* given = decision.precise_z ? decision.precise_z : decision.field_z;
             const PairState stood = !reached || given ? PairState() : PairState(run.z.data(), run.context.net.N);
             if (!given) given = &stood;
@@ -1148,7 +1142,7 @@ std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg
 }
 
 // the sensitivity of the state at the section, the zero of guard `row` of configuration a, at the time it is reached; the
-// times of the pending actions relative to the section (python: instant.project_section_crossing)
+// times of the pending actions relative to the section
 static void project_section_crossing(Run& run, const Alg& a, int32_t row) {
     if (!run.jac) return;
     const std::vector<double> flow = run.flow(a);
@@ -1210,7 +1204,7 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
 }
 
 // the arming of a point z in configuration a with the triggers that reached their zero there, within the timing tolerance before
-// it, rise and have not fired; empty without any (python: instant.due_triggers)
+// it, rise and have not fired; empty without any
 static std::vector<uint8_t> due_triggers(const Run& run, const Alg& a, const double* z) {
     GuardReading reading;
     reading.read(a, z, run.context.viq());
@@ -1278,8 +1272,7 @@ Instant start_instant(Run& run, const ConfigKey& key0, bool left) {
     return start;
 }
 
-// the projection of consistent_start onto the constraints of configuration a, from the key entered, with its report (python:
-// instant.project_start)
+// the projection of consistent_start onto the constraints of configuration a, from the key entered, with its report
 static void project_start(Run& run, std::shared_ptr<const Alg> a, const ConfigKey& entered, const Decision& decision) {
     const RunContext& context = run.context;
     const CompiledNet& net = context.net;

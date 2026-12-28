@@ -27,7 +27,7 @@ double polyder2(const double* c, int32_t count, double u) {
     return v;
 }
 
-// A tile of the Taylor level (python: events._TaylorTile): the pair Taylor terms of its state and the guard
+// A tile of the Taylor level: the pair Taylor terms of its state and the guard
 // polynomials in its unit time u, read at the points j / grid of the grid of level L inside it.
 class TaylorTile {
 public:
@@ -84,7 +84,7 @@ public:
     }
 
 private:
-    // the cells of [a, b] in time order (python: _TaylorTile._search): a cell where a polynomial of the rows in mask
+    // the cells of [a, b] in time order: a cell where a polynomial of the rows in mask
     // can reach its target is searched in its own cells, down to a width of 2^-26 or to where those polynomials stay
     // within their evaluation error of the target; there the grid points are read after the most likely first
     // crossing (probe) and bisected.  At a cell width of 2^-26 the curvature term (width^2 / 8) |g''| is below
@@ -149,7 +149,7 @@ private:
         return -1;
     }
 
-    // the grid point inside [x, y] where a polynomial is most likely to have crossed first (python: _probe)
+    // the grid point inside [x, y] where a polynomial is most likely to have crossed first
     int64_t probe(const std::vector<uint8_t>& inside, double x, double y) const {
         const int32_t K = count();
         double best = std::numeric_limits<double>::infinity();
@@ -359,8 +359,7 @@ void PreciseFlow::observe_terms(const std::vector<PairState>& terms, Matrix& hi,
 }
 
 double precise_guard_roundoff(const PreciseFlow& flow) {
-    // the pair unit of the precise flow over the products and steps that made a state (python:
-    // events._stiff_guard_roundoff)
+    // the pair unit of the precise flow over the products and steps that made a state
     const auto& d = flow.dyn();
     return flow.size() * PAIR_UNIT * std::max({1., d.normM * d.h, static_cast<double>(d.L)});
 }

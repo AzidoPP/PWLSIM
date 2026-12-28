@@ -1,5 +1,4 @@
-// The configuration at an instant: one complementarity solver.  python: src/pwlsim/lcp.py (the
-// module docstring there states the formulation; this file follows it rule by rule, in the same order).
+// The configuration at an instant: one complementarity solver; lcp.hpp states the formulation.
 #include "pwlsim/lcp.hpp"
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/blas_lapack.hpp"
@@ -145,8 +144,7 @@ struct Cycle {
     ConfigKey singular;
 };
 
-// The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs
-// (python: lcp._physical_verdicts).
+// The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs.
 void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairOperator& generator,
                        const PairMatrix& Y, const Behind* behind, const std::vector<int32_t>* resolution, Evaluation& ev) {
     const PairMatrix& M = generator.rows;
@@ -160,7 +158,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     ev.sign.assign(nd, 0);
     ev.level.assign(nd, N + 1);
     ev.exit.assign(nd, INF);
-    // the bands of the pair state (python: lcp._physical_verdicts), below; envelope: pair_envelope
+    // the bands of the pair state, below; envelope: pair_envelope
     PairState field = state;
     std::vector<double> envelope(N);
     pair_envelope(net, state.hi.data(), envelope.data());
@@ -186,7 +184,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     int32_t contact = -1;
     // a diode that interrupts a winding, or closes a loop of capacitors, adds a constraint to those of the configuration left:
     // its voltage (its current) jumps at the crossing and is judged by its value.  One that releases a winding takes one away:
-    // its current leaves zero at the rate (v - vf) / L, on zero as v - vf is (python: InstantProblem.added_constraints)
+    // its current leaves zero at the rate (v - vf) / L, on zero as v - vf is
     auto constraints = [](const Alg& a) { return a.cons.any() ? a.cons.x.rows : 0; };
     const int32_t added = roots && problem.contact_key
                               ? constraints(*ev.a) - constraints(*problem.cache->lookup(*problem.contact_key)) : 0;
@@ -210,7 +208,7 @@ void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, cons
     // min(|slope| time_tol, 1e-6 of the circuit's current / voltage scale), as for binary64 states: a pair that reaches
     // its threshold within the timing tolerance of the crossing is decided at it by its derivatives (none at a scheduled
     // instant, whose time is exact, and for a pair at the resolution 'exact' or 'window', whose crossing is a separate
-    // instant; python: lcp._physical_verdicts)
+    // instant)
     auto read = [&](const PairState& f, const std::vector<double>& env, std::vector<double>& values,
                     std::vector<double>& scales) {
         values.assign(nd, 0.0);
@@ -279,7 +277,7 @@ public:
         moved_ = false;
     }
 
-    // at the state that stood, judged behind its transients widely or not (python: InstantProblem.back_to)
+    // at the state that stood, judged behind its transients widely or not
     void back_to_standing(bool wide) {
         if (!moved_ && wide == wide_) return;
         wide_ = wide;
@@ -296,7 +294,7 @@ public:
         moved_ = false;
     }
 
-    // whether a configuration evaluated is judged behind its transients only where widely (python: InstantProblem.held)
+    // whether a configuration evaluated is judged behind its transients only where widely
     bool held() const noexcept { return held_; }
 
     struct Found {
@@ -304,7 +302,7 @@ public:
         const Evaluation* ev = nullptr;
     };
     // the criss-cross pivoting from key, under the resolutions in turn while it cycles, each from the state as it stood; the
-    // search after the last one (python: lcp._decide)
+    // search after the last one
     Found decide(const ConfigKey& key) {
         // an exact state (a run start) is decided with the arithmetic bound from the first stage: a crossing ahead of it
         // within the event-time tolerance is a later instant, located by its event function
@@ -345,13 +343,13 @@ public:
         }
     }
 
-    // the state as a pair state (python: InstantProblem.pair)
+    // the state as a pair state
     PairState pair() const {
         const PairState* given = p_.precise_z ? p_.precise_z : p_.field_z;
         return given ? *given : PairState(z_, net_.N);
     }
 
-    // the solver goes on from a pair state (python: InstantProblem.start_from)
+    // the solver goes on from a pair state
     void start_from(PairState state) {
         reached_ = std::move(state);
         moved_ = true;
@@ -361,8 +359,7 @@ public:
         memo_.clear();
     }
 
-    // whether the configuration found at the state as it stands is consistent there by the values of its pairs (python:
-    // InstantProblem.firm)
+    // whether the configuration found at the state as it stands is consistent there by the values of its pairs
     bool firm(const ConfigKey& key, const Evaluation& ev) {
         if (!ev.behind.held) return true;
         const std::vector<int32_t> exact(net_.nd, RES_EXACT);
@@ -374,8 +371,7 @@ public:
         return std::none_of(sign.begin(), sign.end(), [](int32_t s) { return s < 0; });
     }
 
-    // the violated pair that switches first, and the share of the transients that have passed then (python:
-    // InstantProblem.next_switch); -1: no pair is violated
+    // the violated pair that switches first, and the share of the transients that have passed then; -1: no pair is violated
     std::pair<int32_t, double> next_switch(const ConfigKey& key, const Evaluation& ev) const {
         const int32_t nd = net_.nd, N = net_.N;
         for (int32_t j = 0; j < nd; ++j)
@@ -398,7 +394,7 @@ public:
         return first;
     }
 
-    // the state goes the way of the configuration of an evaluation (python: InstantProblem.follow)
+    // the state goes the way of the configuration of an evaluation
     void follow(const Evaluation& ev, double share = 1.0, bool last = false) {
         if (!reached_ && !ev.behind.passage && (last || !ev.projected)) return;
         const Alg& a = *ev.a;
@@ -575,7 +571,7 @@ public:
                     continue;
                 }
                 if (ev.status == ST_SINGULAR) {
-                    // no pair state within two pivots makes it regular (python lcp._criss_cross): the configurations
+                    // no pair state within two pivots makes it regular: the configurations
                     // of all pairs by fewest changes; only when none is consistent the singularity is not the pairs'
                     // and the configuration's own SingularConfigError names its elements
                     if (nd > 0 && nd <= LCP_SEARCH_PAIRS) {
@@ -669,7 +665,6 @@ public:
             }
             if (!found) {
                 // every pivot on r gives a singular configuration: the configuration the instant needs is singular
-                // (python: the same, SingularConfigError with the lookup's message)
                 try {
                     p_.cache->lookup(flip(key, nsw, {r}));
                 } catch (const PwlException& e) {
@@ -695,7 +690,7 @@ public:
         }
     }
 
-    // last stage (python: lcp._search): the configurations of the cycling pairs, then of all pairs (at most
+    // last stage: the configurations of the cycling pairs, then of all pairs (at most
     // LCP_SEARCH_PAIRS), in the order of fewest changes from the starting key; the first one whose own verdicts show no
     // violated pair (resolution reached, then every searched pair at 'window') and no pending charge-segment departure;
     // when none is admissible, the first one that needs a state jump during the run and is consistent at its projected
@@ -754,7 +749,7 @@ public:
                 }
             }
         }
-        // python lcp._search: no configuration consistent without a jump and none needing one with consistent verdicts
+        // no configuration consistent without a jump and none needing one with consistent verdicts
         // at its projected state: the first configuration of the pools that needs a state jump during the run (fewest
         // changes); the run's strict projection reports the required jump, whatever the pair verdicts after it
         for (const auto& pool : sets) {
@@ -791,7 +786,7 @@ public:
             if (de.kind == 7 && de.swl_idx >= nsw) roff[de.swl_idx - nsw] = de.roff;
         }
         for (int32_t j = 0; j < nd; ++j) {
-            // certificate (python: lcp._port_passive): d_self = -1 / (R_mode + R_th) < 0 and R_other + R_th >= 0
+            // certificate: d_self = -1 / (R_mode + R_th) < 0 and R_other + R_th >= 0
             bool certified = false;
             if (!ev.a->d_self.empty() && ev.sign[j] != 0 && ev.a->d_self[j] < 0.0) {
                 const bool on = key[nsw + j] != 0;
@@ -829,7 +824,7 @@ private:
     const double* const given_z_;                                  // the state that stands without it, as the caller gave it
     const PairState *const given_precise_, *const given_field_;
     bool moved_ = false;                                           // the pivots have moved the state
-    bool wide_ = false, held_ = false;                             // python: InstantProblem.wide, held
+    bool wide_ = false, held_ = false;                            // what back_to_standing was given; held: held()
     std::optional<std::pair<MemoKey, Evaluation>> first_;
     std::unordered_map<MemoKey, Evaluation, MemoKeyHash> memo_;
 };

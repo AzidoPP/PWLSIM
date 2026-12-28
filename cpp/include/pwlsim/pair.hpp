@@ -1,7 +1,7 @@
 #pragma once
 // Pair (double-word) arithmetic of the precise arithmetic of stiff configurations: a pair (hi, lo) of binary64 words
 // holds hi + lo with |lo| <= ulp(hi) / 2.  Products are exact by Dekker's algorithm on Veltkamp's split, sums by
-// two-sums (error-free transformations; python: pwlsim.precise, the same operations in the same order).
+// two-sums (error-free transformations).
 
 #include "pwlsim/dd.hpp"
 #include "pwlsim/types.hpp"
@@ -15,12 +15,11 @@ namespace pwlsim {
 // Unit of the pair arithmetic, 8 u^2 (u = 2^-53): it bounds the relative error of each elementary pair operation on
 // normalized pairs (Joldes, Muller, Popescu 2017: the accurate sum 3 u^2 + O(u^3), pair times binary64 1.5 u^2 + 4 u^3,
 // pair times pair without the low x low product 7 u^2, pair over an integer 3.5 u^2; the pair quotient 4.5 u^2 +
-// O(u^3), derived at python: pwlsim.precise).  A row times a vector (pair_dot) has a componentwise bound instead.
-// python: pwlsim.constants.PAIR_UNIT
+// O(u^3), derived at pair_divide).  A row times a vector (pair_dot) has a componentwise bound instead.
 inline constexpr double PAIR_UNIT = 0x1p-103;
 
 // Componentwise rounding of `products` successive rows-times-pair-vector products of size N (Dot2, pair_dot):
-// (N + 1)^2 u^2 / (1 - N u)^2 each, in units of |row| |vector| (python: precise.product_rounding, the same expression)
+// (N + 1)^2 u^2 / (1 - N u)^2 each, in units of |row| |vector|
 inline double pair_product_rounding(int32_t size, int32_t products = 1) noexcept {
     const double u = 0x1p-53;
     return products * (size + 1.0) * (size + 1.0) * u * u / ((1.0 - size * u) * (1.0 - size * u));
@@ -55,18 +54,17 @@ inline void pair_normalize(double& h, double& l) noexcept {
     l = s.lo;
 }
 
-// Veltkamp's split of a binary64 value into a high part of 26 significant bits and the rest (python: precise._split)
+// Veltkamp's split of a binary64 value into a high part of 26 significant bits and the rest
 inline void pair_split(double a, double& high, double& low) noexcept {
     const double c = 134217729.0 * a;
     high = c - (c - a);
     low = a - high;
 }
 
-// The rounding error of a product p = RN(a b) from the split factors (a1, a2), (b1, b2): Dekker's algorithm (python:
-// precise._product_error, the same operations in the same order), exact unless a partial product falls into the
-// subnormal range (|a b| below about 2^-969) or a split overflows (|a| or |b| above about 2^996).  The products of the
-// pair arithmetic of both backends are these (no fused multiply-add), so every build and both backends compute the same
-// values.
+// The rounding error of a product p = RN(a b) from the split factors (a1, a2), (b1, b2): Dekker's algorithm, exact
+// unless a partial product falls into the subnormal range (|a b| below about 2^-969) or a split overflows (|a| or |b|
+// above about 2^996).  The products of the pair arithmetic are these (no fused multiply-add), so every build computes
+// the same values.
 inline double pair_product_error(double p, double a1, double a2, double b1, double b2) noexcept {
     return (((a1 * b1 - p) + a1 * b2) + a2 * b1) + a2 * b2;
 }
@@ -81,7 +79,7 @@ inline DD exact_product(double a, double b) noexcept {
 }
 
 // (h, l) += (bh, bl): the accurate pair sum (Joldes, Muller, Popescu 2017, Algorithm 6: relative error 3 u^2 + O(u^3),
-// also under cancellation), the only pair sum of both backends (python: pwlsim.precise.pair_add)
+// also under cancellation), the only pair sum
 inline void pair_accumulate(double& h, double& l, double bh, double bl) noexcept {
     const DD s = two_sum(h, bh);
     const DD t = two_sum(l, bl);
@@ -91,15 +89,14 @@ inline void pair_accumulate(double& h, double& l, double bh, double bl) noexcept
     l = z.lo;
 }
 
-// (sh, sl) = (ah, al) + (bh, bl): the accurate pair sum (pair_accumulate; python: precise.pair_add)
+// (sh, sl) = (ah, al) + (bh, bl): the accurate pair sum (pair_accumulate)
 inline void pair_add(double ah, double al, double bh, double bl, double& sh, double& sl) noexcept {
     sh = ah;
     sl = al;
     pair_accumulate(sh, sl, bh, bl);
 }
 
-// (ah, al) * (bh, bl), the low x low product left out (Joldes, Muller, Popescu 2017, Algorithm 10; python:
-// precise.pair_mul)
+// (ah, al) * (bh, bl), the low x low product left out (Joldes, Muller, Popescu 2017, Algorithm 10)
 inline void pair_mul(double ah, double al, double bh, double bl, double& ph, double& pl) noexcept {
     const DD p = exact_product(ah, bh);
     const DD r = quick_two_sum(p.hi, p.lo + (ah * bl + al * bh));
@@ -107,7 +104,7 @@ inline void pair_mul(double ah, double al, double bh, double bl, double& ph, dou
     pl = r.lo;
 }
 
-// (ah, al) * f for a binary64 factor f (Joldes, Muller, Popescu 2017, Algorithm 7; python: precise.pair_times)
+// (ah, al) * f for a binary64 factor f (Joldes, Muller, Popescu 2017, Algorithm 7)
 inline void pair_times(double ah, double al, double f, double& ph, double& pl) noexcept {
     const DD p = exact_product(ah, f);
     const DD r = quick_two_sum(p.hi, p.lo + al * f);
@@ -115,7 +112,9 @@ inline void pair_times(double ah, double al, double f, double& ph, double& pl) n
     pl = r.lo;
 }
 
-// (ah, al) / (bh, bl) (python: precise.pair_divide, the derivation of its 4.5 u^2 there)
+// (ah, al) / (bh, bl): q1 = RN(ah / bh); the remainder r1 = a - b q1 by pair_times and pair_add (|r1| <= 3 u |a| + O(u^2),
+// its error 1.5 u^2 |a| + O(u^3)); q2 and r2 alike (error O(u^3) |a|); q3 = RN(r2_hi / bh) (|r2 - b q3| = O(u^3) |a|);
+// then q1 + q2 exact and the accurate sum with q3: relative error 4.5 u^2 + O(u^3)
 inline void pair_divide(double ah, double al, double bh, double bl, double& qh, double& ql) noexcept {
     const double q1 = ah / bh;
     double ph, pl, rh, rl;
@@ -129,7 +128,7 @@ inline void pair_divide(double ah, double al, double bh, double bl, double& qh, 
     pair_add(s.hi, s.lo, q3, 0.0, qh, ql);
 }
 
-// (h, l) * f for a binary64 factor f, normalized by a two-sum (python: precise.pair_scaled)
+// (h, l) * f for a binary64 factor f, normalized by a two-sum
 inline void pair_scale(double& h, double& l, double f) noexcept {
     const DD p = exact_product(h, f);
     h = p.hi;
@@ -149,8 +148,8 @@ inline void pair_over(double& h, double& l, double k) noexcept {
 
 // row . x for a pair row (rh, rl) and a pair vector (xh, xl) of length n: exact products, the running sum s of their
 // high words, the running binary64 sum c of ((each step's two-sum error + the product's error) + rh xl + rl xh), the
-// result two_sum(s, c); a zero row entry is skipped (python: precise._running_sums, the same operations in the same
-// order).  Componentwise error (Ogita, Rump, Oishi 2005, Dot2): gamma_n^2 sum |rh xh| + gamma_n sum (|rh xl| + |rl xh|)
+// result two_sum(s, c); a zero row entry is skipped.  Componentwise error (Ogita, Rump, Oishi 2005, Dot2):
+// gamma_n^2 sum |rh xh| + gamma_n sum (|rh xl| + |rl xh|)
 // + sum |rl xl|, gamma_n = n u / (1 - n u)
 inline void pair_dot(const double* rh, const double* rl, const double* xh, const double* xl, int32_t n,
                      double& oh, double& ol) noexcept {

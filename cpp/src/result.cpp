@@ -191,8 +191,7 @@ void SimResult::wave(const double* coef, double c0, bool include_events,
     std::vector<size_t> ord(ts_raw.size());
     std::iota(ord.begin(), ord.end(), 0);
     // at equal times the piece boundary points (left limit, then right limit) come before a uniform sample (a right
-    // limit): an output jump at a sample instant (a source step, a gate edge) stays a monotone pair.  python:
-    // Result.wave
+    // limit): an output jump at a sample instant (a source step, a gate edge) stays a monotone pair.
     std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) {
         if (ts_raw[a] != ts_raw[b]) return ts_raw[a] < ts_raw[b];
         return (a >= n_uniform) && (b < n_uniform);
@@ -342,7 +341,7 @@ PeakResult SimResult::peak(const double* coef, double c0, int32_t mode, int32_t 
 
 // The candidates are the sampled values (uniform samples, both ends of every piece); the ncand largest and smallest of
 // different pieces / times are refined by bisection on the sign of the derivative between their neighbouring candidate
-// times in the piece (python: Result._peak_sampled)
+// times in the piece
 void SimResult::peak_sampled(const Expression& y, int32_t ncand, PeakSearch& search,
                              const std::function<void(double, double)>& record) const {
     std::vector<double> t, values, offsets;
@@ -472,7 +471,8 @@ AuditResult SimResult::audit(double rtol) const {
     // zero band of a stored charge = the absolute floor of the engine's q = 0 guard (QOFF rows):
     // a conducting charge-controlled diode with q zero within it is charge-controlled (negative current
     // allowed, e.g. the first femtoseconds after a simultaneous turn-on); a test of q > 0 would decide the
-    // verdict of the same record by the sign of a q of +-1e-29 C (round-off); result.py's audit uses the same band.
+    // verdict of the same record by the sign of a q of +-1e-29 C (round-off).  Result.audit
+    // (src/pwlsim/result.py) uses the same band.
     const double Qs = (has_viq_audit && viq_audit.size() >= 3) ? viq_audit[2] : 1.0;
     const double tq = CIRCUIT_SCALE_FLOOR * Qs;
     const double band = 1e3 * EVENT_RELATIVE_TOLERANCE;

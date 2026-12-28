@@ -39,7 +39,7 @@ struct PreciseGuardPoint {
     std::vector<double> spread, slope_spread;
 };
 
-// The precise flow of one configuration (python: precise.PreciseFlow / precise._Trajectory): the oriented guard rows
+// The precise flow of one configuration: the oriented guard rows
 // from the generator of the exact stamps (pairs) and their time derivatives, pair-state table steps down to the
 // Taylor level (dyn.precise_top, |M|_1 h 2^-top <= TAYLOR_NORM_LIMIT / 4) and the Taylor series of the generator
 // inside a tile of that level; states are kept on the constraint manifold.
@@ -89,11 +89,10 @@ private:
 const PreciseFlow& precise_flow_of(const CompiledNet& net, const Alg& alg, const Dyn& d,
                                    const std::vector<TriggerDef>& triggers);
 
-// Pair arithmetic error of a guard value of the precise flow per unit of its summed absolute terms (python:
-// events._stiff_guard_roundoff)
+// Pair arithmetic error of a guard value of the precise flow per unit of its summed absolute terms
 double precise_guard_roundoff(const PreciseFlow& flow);
 
-// The guard scan of one interval of the precise flow (python: events.scan_stiff_guards).  Blocks are full base
+// The guard scan of one interval of the precise flow.  Blocks are full base
 // steps (levels {0}) or the remainder (its dyadic bits); the first block of an interval opens on doubling tiles.
 class PreciseScan {
 public:
@@ -130,7 +129,7 @@ private:
 };
 
 // Contacts of a precise crossing: guards that crossed within their arithmetic uncertainty and do not rise beyond it
-// before they turn (python: events._unresolved_precise_contacts)
+// before they turn
 void precise_contacts(const PreciseFlow& flow, const EventCrossing& event, double limit,
                       std::vector<int32_t>& contacts);
 
@@ -156,14 +155,14 @@ inline void compute_event_tolerance(int32_t nev, const double* S, const double* 
 }
 
 // the absolute floor of the event tolerance of guard `row` of configuration a: CIRCUIT_SCALE_FLOOR of the circuit scale of
-// the guard's quantity (viq: StateScales::viq, null before the first run; python: events.guard_floor)
+// the guard's quantity (viq: StateScales::viq, null before the first run)
 inline double guard_floor(const Alg& a, int32_t row, const double* viq) noexcept {
     return viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]] : 0.0;
 }
 
 // The guards of configuration a at the state z, one entry per row of a.Cev: value; scale, the summed absolute terms of the
 // value; floor (guard_floor) and tolerance, the event tolerance (compute_event_tolerance, with the knees of the near-ideal
-// diodes where they are given); rate, the exact time derivative (python: events.GuardReading).  a and z must outlive the
+// diodes where they are given); rate, the exact time derivative.  a and z must outlive the
 // reading.
 struct GuardReading {
     const Alg* a = nullptr;
@@ -212,12 +211,11 @@ std::pair<double, double> read_guard(const Alg& a, int32_t row, const double* z,
 // a guard whose rate on the flow is within this fraction of the rate's summed terms crosses zero as a tangent
 constexpr double TANGENT_RTOL = 1e-12;
 // d t / d (columns of Jz) of the zero crossing of the guard c = row on a motion with the rate flow: -(c Jz) / (c flow);
-// none where the guard defines no time: a tangent crossing, |c flow| <= TANGENT_RTOL |c| |flow| (python:
-// events.crossing_time_gradient)
+// none where the guard defines no time: a tangent crossing, |c flow| <= TANGENT_RTOL |c| |flow|
 std::optional<std::vector<double>> crossing_time_gradient(const double* row, const std::vector<double>& flow,
                                                           const Matrix& Jz);
 // the guards among the crossed rows of the state event ev (at z, in configuration a) that define its time, the earliest
-// crossing first (python: events.timing_guards)
+// crossing first
 std::vector<int32_t> timing_guards(const Alg& a, const EventCrossing& ev, const std::vector<int32_t>& rows, const double* z);
 
 void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
@@ -272,7 +270,7 @@ void bisect_event(
 
 struct HumpResult {
     bool found = false;
-    int32_t interval_idx = 0; // 1-based index into Rz matching Python (i + 1)
+    int32_t interval_idx = 0; // 1-based index into Rz (i + 1)
     std::vector<int32_t> path;
     std::vector<double> z_star;
     std::vector<double> dz_star;

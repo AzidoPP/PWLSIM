@@ -14,7 +14,7 @@
 namespace pwlsim {
 
 // ============================================================================
-// Physical and numerical constants matching pwlsim/constants.py
+// Physical and numerical constants, the defaults of src/pwlsim/constants.py
 // ============================================================================
 inline constexpr double INF = std::numeric_limits<double>::infinity();
 inline constexpr double MACHINE_EPSILON = std::numeric_limits<double>::epsilon(); // 2.220446049250313e-16

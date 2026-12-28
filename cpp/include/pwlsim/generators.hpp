@@ -3,8 +3,8 @@
 // Time-varying independent sources as exact generator states (state kind 6, appended after the block
 // states).  A generator is a group of states w with w' = S w, S block diagonal: Jordan chains ('J', lambda, L) and
 // damped rotations ('R', alpha, omega).  Its schedule re-anchors w from the closed form at the knots; the event
-// stream of a run is the merged knot instants of all generators.  python: src/pwlsim/waveforms.py (same algorithm,
-// same uploaded data: GenSpec.anchor / next_event, SourceGroup, _SourceCursor).
+// stream of a run is the merged knot instants of all generators.  src/pwlsim/waveforms.py states the laws as
+// generators and packs the layout read here (GenSpec, SourceGroup).
 
 #include <cstdint>
 #include <limits>

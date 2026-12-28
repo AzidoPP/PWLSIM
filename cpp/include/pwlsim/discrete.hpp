@@ -3,8 +3,8 @@
 // Clocks, sampled blocks with held registers (state kind 5) and the logic network.  Bits are entries of the gate
 // vector; logic nodes are evaluated at every instant where a bit changes (topological order, zero-delay loops are
 // refused when the network is compiled); sampled blocks write their registers at the active edges of their clock
-// bit from the left limit of the instant.  python: src/pwlsim/discrete.py (same semantics, same uploaded layout:
-// DiscreteNet.pack).
+// bit from the left limit of the instant.  DiscreteNet.pack (src/pwlsim/discrete.py) writes the layout that
+// parse reads.
 
 #include "pwlsim/integrate.hpp"
 #include "pwlsim/types.hpp"
@@ -57,7 +57,7 @@ struct DiscreteNet {
     std::vector<std::pair<int32_t, int32_t>> init;   // (bit, value) at a fresh start
     std::vector<int32_t> reg_index;     // all register states
 
-    // parse the layout of pwl_engine_set_discrete (python: DiscreteNet.pack)
+    // parse the layout of pwl_engine_set_discrete
     static std::shared_ptr<DiscreteNet> unpack(const int32_t* I, int32_t nI, const double* R, int32_t nR,
                                                const std::vector<int32_t>& x_kind_code);
 
@@ -82,7 +82,7 @@ struct DiscreteNet {
     // register writes of the clocked blocks from the left limit z (all read before any write); Jz rows of the
     // registers Fr J[r] + Fu c J; each vector of vecs mapped the same way
     // rounding (a vector over the states, or null): raised to the arithmetic rounding bound of each register written,
-    // (terms + 2) eps (|Fr| |r| + |Fu| |c| |z| + |f0|) (python: DiscreteNet.write)
+    // (terms + 2) eps (|Fr| |r| + |Fu| |c| |z| + |f0|)
     void write(const ClockedBlocks& clocked, std::vector<double>& z, Matrix* Jz,
                std::vector<std::vector<double>>& vecs, std::vector<double>* rounding = nullptr) const;
 };

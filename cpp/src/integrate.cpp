@@ -1,4 +1,4 @@
-// One run of the engine from a state at t0 to t1 (python: integrate.py, the same functions): RunContext, what is constant
+// One run of the engine from a state at t0 to t1: RunContext, what is constant
 // during a run; Run, what changes; run_core, the loop over its intervals, state events and scheduled instants.
 #include "pwlsim/run.hpp"
 #include "pwlsim/blas_lapack.hpp"
@@ -24,7 +24,7 @@ namespace pwlsim {
 std::vector<int32_t> GateTiming::gates_at(double t) const {
     if (initial.empty()) return {};
     if (period <= 0.0) return initial;
-    // the edges at t (within 1e-12 period, as edges_at) have acted (python: netlist.gates_at)
+    // the edges at t (within 1e-12 period, as edges_at) have acted, the rule of netlist.gates_at
     const double eps = 1e-12 * period;
     double ph = t - std::floor(t / period) * period;
     if (ph >= period - eps) ph = 0.0;
@@ -85,7 +85,7 @@ std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
         }
     }
     std::vector<GateEdge> out;
-    // an edge within 1e-12 period of t0 or t1 is at that end (edges_at), not inside (python: netlist.interior_edges)
+    // an edge within 1e-12 period of t0 or t1 is at that end (edges_at), not inside, the rule of netlist.interior_edges
     const double eps = 1e-12 * period;
     double k = std::floor(t0 / period);
     while (k * period < t1) {
@@ -102,7 +102,7 @@ std::vector<GateEdge> GateTiming::edges_inside(double t0, double t1) const {
         k += 1.0;
     }
     if (clocks.empty()) return out;
-    // clock edges join the group of a schedule edge within 1e-12 period (python: netlist.interior_edges)
+    // clock edges join the group of a schedule edge within 1e-12 period
     std::vector<RawEdge> ce;
     for (const auto& c : clocks) clock_edges(c, t0, t1, eps, false, ce);
     std::stable_sort(ce.begin(), ce.end(), [](const RawEdge& a, const RawEdge& b) { return a.t < b.t; });
@@ -404,7 +404,7 @@ std::string EventCluster::last_ones() const {
 }
 
 // (the most state events of a run from t0 to t1, max_events_period per period of its length and at least one period; the
-// periods) (python: integrate.event_limit)
+// periods)
 static std::pair<double, double> event_limit(const RunContext& context, double t0, double t1) {
     const double period = context.timing.period;
     const double periods = period > 0.0 ? std::max(1.0, (t1 - t0) / period) : 1.0;
@@ -502,7 +502,7 @@ constexpr double CHUNK_RAMP_MACS = 16384.0;
 // ============================================================================
 // One interval
 // ============================================================================
-// The cost of a configuration's decay tiers in base steps of its interval (python: integrate.tier_cost_steps): their
+// The cost of a configuration's decay tiers in base steps of its interval: their
 // Schur form with Schur vectors, reordering and coarse-step criterion, MODE_TIER_COST n^3 / 2 multiply-adds, against
 // a base step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no
 // longer than that does not consider a coarser grid: even a coarse grid from its start saves fewer steps.
@@ -512,15 +512,14 @@ static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
 }
 
 // the end of an interval of a whole number of steps, span long, from t: rounded up so that no remainder of nearly a step is
-// left to the dyadic levels (python: integrate.grid_end)
+// left to the dyadic levels
 static double grid_end(double t, double span) {
     double end = t + span;
     while (end - t < span) end = std::nextafter(end, INF);
     return end;
 }
 
-// the knees of the near-ideal diodes of configuration a, null while the run has seen no current of one (python:
-// events.event_knees)
+// the knees of the near-ideal diodes of configuration a, null while the run has seen no current of one
 static const double* guard_knees(const StateScales& scales, const Alg& a, std::vector<double>& knees) {
     return scales.track_diode && build_event_knees(&scales.diode_maximum, a, knees) ? knees.data() : nullptr;
 }
@@ -539,8 +538,8 @@ static double log_partial_exp(int32_t m, double x) {
     return top + std::log(s);
 }
 
-// The first time s >= 0 from which q e^{-sigma t} sum_{k<m} (nu t)^k / k! <= 1 for all t >= s (python:
-// integrate.decay_time).  Every term e^{-sigma t} t^k decreases for t >= k / sigma, so the bound decreases from
+// The first time s >= 0 from which q e^{-sigma t} sum_{k<m} (nu t)^k / k! <= 1 for all t >= s.  Every term
+// e^{-sigma t} t^k decreases for t >= k / sigma, so the bound decreases from
 // t_m = (m - 1) / sigma: above 1 there, s is its crossing (bisection, the upper end); else s = 0 if the sum of the
 // terms' maxima over [0, t_m] (term k at k / sigma) keeps it within 1, t_m otherwise.
 static double decay_time(double q, double sigma, double nu, int32_t m) {
@@ -581,7 +580,7 @@ static double decay_time(double q, double sigma, double nu, int32_t m) {
 // MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
 // uerr |u|)
 // e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start
-// costs one dyadic start scan, L levels) (python: integrate.choose_stride).
+// costs one dyadic start scan, L levels).
 static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0,
                                                          const double* z,
                                                          const double* tolerance, double D) {
@@ -642,8 +641,7 @@ static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, co
 
 // the arming of the guards where an interval opens at the state of the reading: that of a point, and of those that the carry
 // holds armed the ones that its way to the start leaves so (Carry::Since): every one where the flow goes on, else a trigger,
-// and after a re-anchored smooth source a diode guard as well, that is clearly below zero or rising (python:
-// integrate.opening_arming)
+// and after a re-anchored smooth source a diode guard as well, that is clearly below zero or rising
 void opening_arming(const GuardReading& reading, const Carry& carry, std::vector<uint8_t>& armed) {
     armed.resize(static_cast<size_t>(reading.size()));
     for (int32_t i = 0; i < reading.size(); ++i) armed[i] = reading.point_armed(i) ? 1 : 0;
@@ -656,7 +654,7 @@ void opening_arming(const GuardReading& reading, const Carry& carry, std::vector
     }
 }
 
-// One interval as its stages share it (python: integrate.Interval): configuration a on the grid of d from the state of the
+// One interval as its stages share it: configuration a on the grid of d from the state of the
 // run, which stays as it is, to t_b or the first state event
 struct Interval {
     Run& run;
@@ -766,7 +764,7 @@ struct Interval {
 
 // read the guards where the interval opens: the floors and knees of their tolerances, which are armed, and which are
 // suppressed: the triggers of the run that wait for their function to come back, and those already beyond the band in which an
-// unarmed guard does not fire (a trigger whose condition holds fires only after re-arming) (python: integrate.open_guards)
+// unarmed guard does not fire (a trigger whose condition holds fires only after re-arming)
 static void open_guards(Interval& s) {
     const RunContext& context = s.run.context;
     const Alg& a = s.a;
@@ -828,7 +826,7 @@ static void open_guards(Interval& s) {
 }
 
 // the event of the interval: the crossing between the current point (not crossed) and z_hi (crossed), one step of `level`
-// apart or the time cap (> 0), found by bisection (python: integrate.locate_crossing)
+// apart or the time cap (> 0), found by bisection
 static void locate_crossing(Interval& s, int32_t level, const double* z_hi, const double* dz_hi,
                             const std::vector<int32_t>& path_hi, double cap = 0.0) {
     timers::Scoped tm_bi(timers::PI_BISECT);
@@ -873,8 +871,7 @@ static bool turns(const double* D, int32_t m, int32_t nev) {
 }
 
 // the first interior maximum that crosses between the current point and the m points Z that the state rows inc lead to from
-// it, steps of `level` apart; G, D: the guards and their rates, those of the current point first (python:
-// integrate.maximum_after)
+// it, steps of `level` apart; G, D: the guards and their rates, those of the current point first
 static HumpResult maximum_after(Interval& s, int32_t m, const double* Z, const double* inc, const double* G, const double* D,
                                 const double* TOL, int32_t level) {
     const size_t n = static_cast<size_t>(s.n), N = static_cast<size_t>(s.N), nev = static_cast<size_t>(s.nev);
@@ -900,7 +897,7 @@ static void pair_increment(const PairState& z, const PairState& start, std::vect
     }
 }
 
-// the guards along an interval of the precise flow (PreciseScan; python: events.scan_stiff_guards)
+// the guards along an interval of the precise flow (PreciseScan)
 static void scan_stiff_guards(Interval& s) {
     PreciseScan scan(*s.flow, s.a, s.opts.near_ideal, s.opts.hump, s.floor, s.knees, s.suppressed, s.armed, s.L);
     scan.open(scan.sample(s.pair));
@@ -995,8 +992,7 @@ static int32_t read_on_jet(Interval& s, const std::vector<int32_t>& lv) {
     return nf;
 }
 
-// the points h 2^-L, .., h/2 of the first step, read from its start: stiff transients right after a change (python:
-// integrate.scan_initial_dyadics)
+// the points h 2^-L, .., h/2 of the first step, read from its start: stiff transients right after a change
 static void scan_initial_dyadics(Interval& s) {
     const Alg& a = s.a;
     const int32_t n = s.n, N = s.N, nev = s.nev, L = s.L;
@@ -1096,7 +1092,7 @@ static std::shared_ptr<const PowerBlock> read_chunk(Interval& s, int32_t kc) {
     return powers;
 }
 
-// the base steps, vectorized in chunks (python: integrate.scan_standard_steps)
+// the base steps, vectorized in chunks
 static void scan_standard_steps(Interval& s) {
     if (s.K == 0) return;
     timers::Scoped tm_st(timers::PI_STEPS);
@@ -1194,8 +1190,7 @@ static void read_guards(const Interval& s, const double* z, bool with_rate, Guar
     tolerance_at(s, z, s.ws.scale, out.tolerance.data());
 }
 
-// the binary sub-steps `bits` from the current point; maxima: with the search for interior maxima in each (python:
-// integrate.pass_remainder)
+// the binary sub-steps `bits` from the current point; maxima: with the search for interior maxima in each
 static void pass_remainder(Interval& s, const std::vector<int32_t>& bits, bool maxima) {
     const int32_t n = s.n, N = s.N, nev = s.nev;
     IntegratorWorkspace& ws = s.ws;
@@ -1252,7 +1247,7 @@ static void pass_remainder(Interval& s, const std::vector<int32_t>& bits, bool m
 }
 
 // the binary sub-steps of the remainder; where a guard rises at its start and falls at its end they are passed again with the
-// search for interior maxima in each (python: integrate.scan_dyadic_remainder)
+// search for interior maxima in each
 static void scan_dyadic_remainder(Interval& s) {
     const std::vector<int32_t> bits = s.tail();
     if (bits.empty()) return;
@@ -1282,7 +1277,7 @@ static void scan_dyadic_remainder(Interval& s) {
 }
 
 // the precise flow without guards: steps on the pair tables, beyond OBSERVED_STEPS (where no step states are kept) by
-// doublings of the base step, the sensitivity on their high words (python: integrate.advance_stiff_free)
+// doublings of the base step, the sensitivity on their high words
 static void advance_stiff_free(Interval& s) {
     const PreciseFlow& flow = *s.flow;
     PairState& z = s.pair;
@@ -1314,7 +1309,6 @@ static void advance_stiff_free(Interval& s) {
 }
 
 // binary64 stepping without guards: base steps in chunks, beyond OBSERVED_STEPS (where no step states are kept) by doublings
-// (python: integrate.advance_event_free)
 static void advance_event_free(Interval& s) {
     const int32_t n = s.n, N = s.N;
     std::vector<double>&inc = s.ws.inc, &Z = s.ws.Z;
@@ -1366,7 +1360,7 @@ static void advance_event_free(Interval& s) {
 }
 
 // the end of the interval, at t_b or at its event: the sensitivity over the dyadic levels, the time (returned), the recorder's
-// piece (python: integrate.finish_interval)
+// piece
 static double finish_interval(Interval& s, const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                               const std::shared_ptr<const Dyn>& base, bool same_piece) {
     if (s.Jz)
@@ -1391,8 +1385,8 @@ static double finish_interval(Interval& s, const std::shared_ptr<const Alg>& a, 
 
 // propagate configuration a on the grid of d from the state of the run to t_b or to the first state event.  end is filled with
 // what the interval returns; the run keeps its state, its sensitivity goes on.  base: the configuration's base propagator, d
-// or the one it is a coarser grid of (the recorder's piece belongs to it); same_piece: the recorder's piece before goes on
-// (python: integrate.propagate_interval).  Past the instant at which the next run starts no guard is searched
+// or the one it is a coarser grid of (the recorder's piece belongs to it); same_piece: the recorder's piece before goes on.
+// Past the instant at which the next run starts no guard is searched
 static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, const std::shared_ptr<const Dyn>& d,
                                const std::shared_ptr<const Dyn>& base, double t_b, bool same_piece, IntervalResult& end) {
     timers::Scoped tm_pi(timers::PI_START);
@@ -1430,7 +1424,7 @@ static void propagate_interval(Run& run, const std::shared_ptr<const Alg>& a, co
 // ============================================================================
 // the left limit of a fresh start (returned): the gates of the run with the edges at t0 undone, their combinational outputs,
 // the comparator levels at the state in the configuration of those bits, the outputs again; the gates of the run take the
-// levels and the outputs of that left limit (python: integrate.left_limit_bits)
+// levels and the outputs of that left limit
 std::vector<int32_t> left_limit_bits(Run& run) {
     const DiscreteNet& disc = *run.discrete();
     std::vector<int32_t> prev = run.context.timing.gates_before(run.t, run.gv);
@@ -1443,8 +1437,7 @@ std::vector<int32_t> left_limit_bits(Run& run) {
     return prev;
 }
 
-// the events of the start of a run, held until its recorder has the state the run starts from (python:
-// integrate.EventBuffer)
+// the events of the start of a run, held until its recorder has the state the run starts from
 class OpeningEvents : public RecorderSink {
 public:
     void on_begin(double, double, const double*, const ConfigKey&, const int32_t*) override {}
@@ -1486,7 +1479,7 @@ private:
 // at a section, a located crossing, as they are), the logic network acts on the edges at t0, the initial value takes its
 // configuration (consistent_start).  Then the blocks the edges clock write: x0 holds the registers at t0-, and they read the
 // network before the edges, as inside a run, where x0 has one (network_before).  At a fresh start the comparators take the
-// levels of their inputs after that (python: integrate.fresh_start)
+// levels of their inputs after that
 void fresh_start(Run& run, bool fresh) {
     const DiscreteNet* disc = run.discrete();
     ClockedBlocks clocked;
@@ -1525,7 +1518,7 @@ bool judged_later(const Run& run, double t_stop);
 // whether the state of the run, which another run reached in configuration key, stands in this circuit as in that one's: the
 // switches at the gates, the constraints to rounding, every pair within the bands of an instant, no segment beyond its ends
 // and no comparator bit against its input.  Values of the circuit changed since then can contradict it: it is an initial
-// value then (python: integrate.goes_on)
+// value then
 bool goes_on(const Run& run, const ConfigKey& key) {
     const RunContext& context = run.context;
     if (!(run.scheduled_key(key) == key)) return false;
@@ -1556,8 +1549,7 @@ bool goes_on(const Run& run, const ConfigKey& key) {
 }
 
 // the state z at the left limit of the start with the generator states of x0, as the run before it propagated them, where the
-// closed forms of the laws in z give the same to the timing tolerance (configuration a: the rates) (python:
-// integrate.handed_sources)
+// closed forms of the laws in z give the same to the timing tolerance (configuration a: the rates)
 std::vector<double> handed_sources(const Run& run, const double* x0, const Alg& a, std::vector<double> z) {
     if (!run.context.timing.sources) return z;
     const std::vector<double> rate = flow_rate(a, z.data());
@@ -1573,7 +1565,7 @@ std::vector<double> handed_sources(const Run& run, const double* x0, const Alg& 
 
 // the run goes on in configuration a from the state another run reached: what is due there, the changes scheduled and the
 // crossings that are one instant with them, is taken as inside a run.  A guard that a changed value of the circuit has moved
-// off its zero is not armed (python: integrate.resume)
+// off its zero is not armed
 void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, const std::vector<EventId>& armed,
             const std::vector<EventId>& crossing, const double* x_low) {
     const RunContext& context = run.context;
@@ -1630,7 +1622,7 @@ void resume(Run& run, const double* x0, const std::shared_ptr<const Alg>& a, con
 // configuration key0, or from gates given at a state whose network before the edges at t0 can be resolved (network_before;
 // only where something reads that: a trigger, the discrete layer, the record), starts at an instant like every other
 // (start_instant); one from a state that a run reached goes on as that run (resume) where the state still stands in the circuit
-// (goes_on).  Else nothing stands before t0 (fresh_start) (python: integrate.start_run)
+// (goes_on).  Else nothing stands before t0 (fresh_start)
 void start_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
     context.scales.init_for_run(context.net, context.opts, run.z.data());
@@ -1692,7 +1684,7 @@ void start_run(Run& run, const RunRequest& request) {
 // The loop of a run
 // ============================================================================
 // the end of an interval of no length at the zero of the guard that a sliding segment ended on, which is an event there;
-// false where configuration a has no such guard (python: integrate.located_event)
+// false where configuration a has no such guard
 bool located_event(Run& run, const Alg& a, IntervalResult& end) {
     const auto row = a.ev_row.find(*run.exit_guard);
     run.exit_guard.reset();
@@ -1719,14 +1711,14 @@ bool any_crossed(const EventCrossing& ev) {
 
 // whether a state event at the time of the run, found before the stop t_stop, belongs to what follows at its time: a guard
 // that reaches zero at a scheduled instant whose changes jump z (a source step, a register write) is judged across that
-// instant, from its left limit to its right limit, not as a state event before it (python: integrate.judged_later)
+// instant, from its left limit to its right limit, not as a state event before it
 bool judged_later(const Run& run, double t_stop) {
     return t_stop < run.t1 && t_stop - run.t <= run.schedule.width && instant_jumps(run, t_stop);
 }
 
 // the state of the run in configuration a as it hands it over.  carry: the arming of its guards and the unrounded state (null:
 // at a section, not known);
-// crossing: those that cross here (python: integrate.run_state)
+// crossing: those that cross here
 RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<EventId> crossing = {}) {
     const RunContext& context = run.context;
     RunState state{run.t, {run.z.begin(), run.z.begin() + context.net.n}, run.key, run.gv, run.schedule.pending,
@@ -1752,7 +1744,7 @@ RunState run_state(Run& run, const Alg& a, const Carry* carry, std::vector<Event
 
 // whether the instant at the time of the run, a crossing or scheduled changes, is one with changes that are the start of the next
 // run: within the timing tolerance, as inside a run.  The next run starts here then, and the flow of this one goes on to its end
-// undisturbed (python: integrate.left_to_next)
+// undisturbed
 bool left_to_next(const Run& run) {
     const Schedule& schedule = run.schedule;
     const double last = run.t + schedule.width;
@@ -1765,7 +1757,7 @@ bool left_to_next(const Run& run) {
 
 // propagate configuration a (base propagator d) to t_stop or the first state event: the parts of the interval on its base and
 // coarser grid and between the cuts of a record.  end: that of the last part; false where what was found is a contact that is
-// no crossing before t_stop (python: integrate.propagate_to_stop)
+// no crossing before t_stop
 bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::shared_ptr<const Dyn> d, double t_stop,
                        IntervalResult& end) {
     const RunContext& context = run.context;
@@ -1860,7 +1852,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
 
 // one interval: from the present state in its configuration a to the next stop of the schedule or the first state event, end
 // (hit: an event that is judged here, not at the instant after it); false where the search found a contact that is no crossing,
-// or the next run starts here: the run goes on from it (python: integrate.run_interval)
+// or the next run starts here: the run goes on from it
 bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) {
     const RunContext& context = run.context;
     const double t_stop = run.handed ? run.t1 : run.schedule.next_stop(run.t);
@@ -1900,7 +1892,7 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
 }
 
 // the guards of configuration a that crossed at the event ev (their rows, returned) enter the counts of the run; a trigger
-// fires once per crossing of its function: it is suppressed until it comes back (python: integrate.count_crossing_labels)
+// fires once per crossing of its function: it is suppressed until it comes back
 std::vector<int32_t> count_crossing_labels(Run& run, const Alg& a, const EventCrossing& ev) {
     std::vector<int32_t> rows;
     std::vector<EventLabel> labels;
@@ -1917,7 +1909,7 @@ std::vector<int32_t> count_crossing_labels(Run& run, const Alg& a, const EventCr
     return rows;
 }
 
-// the typical cause of an event density refusal, by the kind of its most frequent events (python: integrate.density_cause)
+// the typical cause of an event density refusal, by the kind of its most frequent events
 const char* density_cause(const std::string& kind) {
     if (kind == event_kind_name(EV_TRIG))
         return "Typical cause: a comparator loop that reverses its own input far faster than the period "
@@ -1935,7 +1927,7 @@ const char* density_cause(const std::string& kind) {
            "knowingly";
 }
 
-// python: integrate.check_event_limits
+// the event limits of a run, judged after an event
 void check_event_limits(Run& run) {
     const EventCluster& cluster = run.cluster;
     const RunOptions& opts = run.context.opts;
@@ -1985,7 +1977,7 @@ void check_event_limits(Run& run) {
 // a state event at the end of an interval in configuration a: the actions of the guards that crossed and the scheduled gate
 // changes of the instant in one configuration change (an intermediate configuration has no time to carry storage current),
 // the register writes the logic network clocks, then the sliding segment that starts or goes on there.  False at the section:
-// the run ends (python: integrate.state_event)
+// the run ends
 bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end) {
     timers::Scoped tm_bk(timers::EV_BOOK);
     const RunContext& context = run.context;
@@ -2057,7 +2049,7 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
 // the interval in configuration a ended at a scheduled instant: its source events (generator states re-anchored from the
 // closed form), clock and schedule edges and delayed actions act together (resolve_instant).  A pure re-anchor of a periodic
 // law changes nothing else: the flow goes on.  Source events and edges have a fixed time, a delayed action carries its time
-// gradient (python: integrate.scheduled_instant)
+// gradient
 void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& end) {
     Instant instant{.a = a, .armed = std::move(end.armed), .pair = &end.pair};
     if (run.schedule.source_due(run.t)) {
@@ -2079,7 +2071,7 @@ void scheduled_instant(Run& run, const std::shared_ptr<const Alg>& a, IntervalRe
 }
 
 // the result of the run.  No projection of the final state onto its own configuration: the propagators keep it on the
-// constraint manifold (python: integrate.end_run)
+// constraint manifold
 RunOutput end_run(Run& run, const RunRequest& request) {
     const RunContext& context = run.context;
     RunOutput out;
@@ -2137,7 +2129,7 @@ RunOutput end_run(Run& run, const RunRequest& request) {
 }
 
 // the edges of the clocks in (t0, t1) count against the event limits of the run (max_events_period per period, max_events): a
-// clock with more is refused before its edges are generated (python: integrate.check_edge_density)
+// clock with more is refused before its edges are generated
 void check_edge_density(const RunContext& context, double t0, double t1) {
     const RunOptions& opts = context.opts;
     auto [lim, periods] = event_limit(context, t0, t1);

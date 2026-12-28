@@ -1,5 +1,5 @@
 #pragma once
-// The state of one run (python: integrate.Run, EventCluster), which its loop (integrate.cpp), its instants
+// The state of one run, which its loop (integrate.cpp), its instants
 // (instant.cpp) and its sliding segments (sliding_watch.cpp) share.
 #include "pwlsim/discrete.hpp"
 #include "pwlsim/instant.hpp"
@@ -52,7 +52,6 @@ struct IntegratorWorkspace {
 using EventLabel = std::pair<std::string, std::string>;           // (kind, element)
 
 // The state events of a run and the cluster the last one belongs to: consecutive events at most 4 time tolerances apart
-// (python: integrate.EventCluster)
 struct EventCluster {
     struct Entered {
         ConfigKey key;
@@ -106,7 +105,7 @@ struct EventCluster {
     std::string last_ones() const;
 };
 
-// Everything that changes during one run from t0 to t1 (python: integrate.Run)
+// Everything that changes during one run from t0 to t1
 struct Run {
     const RunContext& context;
     RecorderSink* rec;
@@ -166,7 +165,7 @@ struct Run {
     // the configuration at the state of the run, from key k; a refusal names the time
     ConfigKey resolve(const ConfigKey& k, const Decision& decision, std::optional<PairState>* reached = nullptr) const;
     // the state is the pair state that the solver reached at an instant, in configuration a, from the pair state stood; the
-    // sensitivity passes the transients of a like the state (python: Run.reach)
+    // sensitivity passes the transients of a like the state
     void reach(const Alg& a, const PairState& state, const PairState& stood);
     // the rate of the state in configuration a
     std::vector<double> flow(const Alg& a) const { return flow_rate(a, z.data()); }

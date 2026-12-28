@@ -41,14 +41,14 @@ FloquetSummary floquet_summary(const Matrix& J, const std::vector<double>& sc, i
 Matrix deflate_held(const Matrix& Js, const Matrix& C, const std::vector<double>& s, Matrix& Q);
 void floquet_report(const FloquetSummary& f, PeriodicInfo& info);
 
-// python periodic: the border test of an orbit (classify_orbit)
+// the border test of an orbit (classify_orbit)
 constexpr double BORDER_PROBE_TOLERANCES = 64.0;
 constexpr double BORDER_INNER_RATIO = 16.0;
 constexpr double BORDER_FD_RATIO = 256.0;      // one-sided differences: step = the probe's offset / this
 constexpr double BORDER_SINGULAR_GROWTH = 2.0;
 constexpr double BORDER_EQUAL_RTOL = 1e-6;
 
-// python periodic.probe_direction
+// the direction of a border probe
 std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, const Matrix* cons_x,
                                     const Matrix* held, const std::vector<char>& fixed) {
     std::vector<double> v(static_cast<size_t>(n));
@@ -92,7 +92,7 @@ std::vector<double> probe_direction(int32_t n, const std::vector<double>& sc, co
     return v;
 }
 
-// python periodic.project_direction: a scaled direction with the constraint rows and held quantities removed and the
+// a scaled direction with the constraint rows and held quantities removed and the
 // fixed states zeroed, max norm 1 (zero when nothing is left)
 std::vector<double> project_direction(std::vector<double> v, int32_t n, const std::vector<double>& sc,
                                       const Matrix* cons_x, const Matrix* held, const std::vector<char>& fixed) {
@@ -131,7 +131,7 @@ std::vector<double> project_direction(std::vector<double> v, int32_t n, const st
     return v;
 }
 
-// python periodic.border_candidates: the borders near an orbit from the record of one run along it: (distance,
+// the borders near an orbit from the record of one run along it: (distance,
 // scaled gradient) of every guard approach inside an interval, tangent contact, coincident / simultaneous events and
 // event near a scheduled instant within rho, nearest first
 constexpr int32_t BORDER_SAMPLES = 16;
@@ -141,7 +141,7 @@ constexpr double BORDER_SCREEN = 4.0;
 constexpr double BORDER_END_SCREEN = 1e3;
 
 // a border near the orbit: distance (margin over the 1-norm of g), g the scaled gradient of its quantity; raw: a guard
-// the start rests on, probed along g as it is (python: the third tuple entry)
+// the start rests on, probed along g as it is
 struct BorderCandidate {
     double dist = 0.0;
     std::vector<double> g;
@@ -149,7 +149,7 @@ struct BorderCandidate {
 };
 
 // grad t of a state event entry of the border log (that of its first crossed row that defines a time), none for any other
-// entry (python: periodic.event_time_gradient)
+// entry
 std::optional<std::vector<double>> event_time_gradient(const BorderEntry* ev) {
     if (!ev || ev->kind != BorderEntry::Event) return std::nullopt;
     const std::vector<double> f = flow_rate(*ev->a, ev->z.data());
@@ -242,7 +242,7 @@ std::vector<BorderCandidate> border_candidates(
             const Alg& a = *e.a;
             if (!(tau > 0.0) || a.Cev.rows == 0) continue;
             // the interval opens at the run start, a scheduled instant or a state event; at a state event the crossed
-            // guards and their partners sit on zero by construction (python border_candidates)
+            // guards and their partners sit on zero by construction
             const BorderEntry* prev_ent = nullptr;
             for (size_t q = k; q-- > 0;) {
                 if (log[q].kind == BorderEntry::Contact) continue;
@@ -268,7 +268,7 @@ std::vector<BorderCandidate> border_candidates(
                 const double* c = a.Cev.row(j);
                 std::vector<double> g(Z.size());
                 for (size_t s = 0; s < Z.size(); ++s) g[s] = dot_n(N, c, Z[s].data());
-                // python border_candidates: a value at the start within the resolution band of zero that falls at once
+                // a value at the start within the resolution band of zero that falls at once
                 // is a touch there, not a crossing
                 double s0 = 0.0;
                 for (int32_t q = 0; q < N; ++q) s0 += std::abs(c[q]) * std::abs(Z[0][q]);
@@ -307,7 +307,7 @@ std::vector<BorderCandidate> border_candidates(
                     inside = d_lo > gamma * left && -d_hi > gamma * right;
                 }
                 if (!inside && kmax == g.size() - 1 && g.back() < 0.0) {
-                    // python border_candidates: the largest value at the interval's end (a scheduled instant or
+                    // the largest value at the interval's end (a scheduled instant or
                     // another guard's event): margin -g(t_b), gradient c Phi(tau) Jz_a plus g' grad t_b at an event
                     const double sg = abs_dot_n(N, c, Z.back().data());
                     if (-g.back() > BORDER_END_SCREEN * rho * sg) continue;
@@ -341,17 +341,17 @@ std::vector<BorderCandidate> border_candidates(
                     if (same || opp) own_crossing = true;
                 }
                 if (!inside && kmax == 0 && (g[0] < 0.0 || touch0) && start_after_instant && !own_crossing) {
-                    // python border_candidates: the largest value at the start of an interval a scheduled instant (or
+                    // the largest value at the start of an interval a scheduled instant (or
                     // the run start) opens: margin -g(t_a), gradient c Jz_a
                     if (-g[0] > BORDER_END_SCREEN * rho * s0) continue;
                     add(std::max(-g[0], 0.0), row_times(c, e.Jz));
                     continue;
                 }
                 if (!inside && (kmax == 0 || kmax == g.size() - 1)) continue;
-                // python periodic.interior_maximum: Newton on g' = c M w(t) inside the bracket of the neighbouring
+                // the interior maximum of a guard: Newton on g' = c M w(t) inside the bracket of the neighbouring
                 // samples (bisection where a step leaves it), golden section on g without a sign change of g'
                 {
-                    // python border_candidates screen: margin bound -g(kmax) - h max |g'| (three samples) beyond
+                    // screen: margin bound -g(kmax) - h max |g'| (three samples) beyond
                     // BORDER_SCREEN times the reach (gradient c E^kmax Jz at the sample): no candidate, no search
                     double slope = 0.0;
                     for (size_t s_ = first; s_ <= last; ++s_)
@@ -439,7 +439,7 @@ std::vector<BorderCandidate> border_candidates(
     return out;
 }
 
-// python periodic.start_rows: the constraint rows of the start configuration (null without), the states that enter
+// the constraint rows of the start configuration (null without), the states that enter
 // one of its guards resting at zero at the start state z (added to fixed) and those guards (value, row over the
 // states) when guards is given
 const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, std::vector<char>& fixed,
@@ -461,7 +461,7 @@ const Matrix* start_rows(const Alg& a, const std::vector<double>& z, int32_t n, 
     return (a.cons.any()) ? &a.cons.x : nullptr;
 }
 
-// python periodic.tracking_margins: per rate limiter tracking its input at the start, (margin, row over the states) of
+// per rate limiter tracking its input at the start, (margin, row over the states) of
 // its position check x - u against the band of the instant (segments.cpp departures): beyond it the start slews
 void tracking_margins(const CompiledNet& net, const Alg& a, const std::vector<double>& z, int32_t n, double time_tol,
                       std::vector<std::pair<double, std::vector<double>>>& out) {
@@ -488,7 +488,7 @@ void tracking_margins(const CompiledNet& net, const Alg& a, const std::vector<do
     }
 }
 
-// python periodic.border_candidates_at_start: the guards the start rests on, probed along their own rows
+// the guards the start rests on, probed along their own rows
 std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::pair<double, std::vector<double>>>& guards,
                                                         int32_t n, const std::vector<double>& sc,
                                                         const std::vector<char>& generators) {
@@ -506,7 +506,7 @@ std::vector<BorderCandidate> border_candidates_at_start(const std::vector<std::p
     return out;
 }
 
-// python periodic.screen_border_candidates: leaves out the record's candidates at the start of an interval (opened by a
+// leaves out the record's candidates at the start of an interval (opened by a
 // state event, a scheduled instant or the run start) whose total gradient (c Jz_a, plus the event-time term
 // (c f_a) grad t_e at a state event) moves the guard over the probe radius by less than its margin or its zero band (the
 // run's resolution at the opening: the relative band of its terms plus the floor of its event tolerance); returns the
@@ -576,7 +576,7 @@ int32_t screen_border_candidates(const std::vector<BorderEntry>& log, std::vecto
     return dropped;
 }
 
-// python periodic.orbit_acceptable
+// whether an orbit of this stability class is a result of a solve that asks for a stable one
 bool orbit_acceptable(const FloquetSummary& f) {
     if (f.stability == "grazing") {
         for (const auto& s_ : f.sides) {
@@ -588,7 +588,7 @@ bool orbit_acceptable(const FloquetSummary& f) {
     return f.stability != "unstable";
 }
 
-// python periodic.note_grazing
+// keeps a grazing orbit met by the search for the report of a refusal
 constexpr size_t GRAZING_ORBITS_LISTED = 8;
 void note_grazing(std::vector<std::vector<double>>& seen, const FloquetSummary& f) {
     std::vector<double> v;
@@ -608,7 +608,7 @@ void note_grazing(std::vector<std::vector<double>>& seen, const FloquetSummary& 
     if (seen.size() < GRAZING_ORBITS_LISTED) seen.push_back(std::move(v));
 }
 
-// a probe of the map (python classify_orbit's probe): signature, and the Jacobian when asked and defined
+// a probe of the map (of classify_orbit): signature, and the Jacobian when asked and defined
 template <class Sig>
 struct BorderProbe {
     bool ok = false;
@@ -619,7 +619,7 @@ struct BorderProbe {
     std::vector<double> G;
 };
 
-// python periodic.classify_orbit
+// the stability of an orbit with the border test: one smooth monodromy, or the one-sided ones on a border
 template <class Sig, class Report, class Probe>
 FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, const Sig& sig0,
                               const std::vector<double>& X, int32_t n, const std::vector<double>& sc, double tol,
@@ -628,15 +628,14 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
                               const std::vector<BorderCandidate>* candidates = nullptr) {
     const int32_t N_ = static_cast<int32_t>(X.size());
     const double rho = BORDER_PROBE_TOLERANCES * tol;
-    // python classify_orbit: the borders of the orbit's own record (nearest first) or, without a record, the fixed
+    // the borders of the orbit's own record (nearest first) or, without a record, the fixed
     // pseudo-random direction
     std::vector<std::vector<double>> dirs;
     std::vector<double> reach;           // per direction: its candidate's distance (empty: the fixed direction)
     if (!candidates) {
         dirs.push_back(probe_direction(n, sc, cons_x, held, fixed));
     } else {
-        // a candidate is probed only when the probe along its direction reaches its border to first order (python
-        // classify_orbit, BORDER_REACH)
+        // a candidate is probed only when the probe along its direction reaches its border to first order (BORDER_REACH).
         // A guard the start rests on (raw) is probed along its own row as it is.
         for (const auto& cv : *candidates) {
             std::vector<double> w;
@@ -709,7 +708,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
     std::vector<PeriodicInfo::FloquetSideInfo> sides;
     std::vector<Matrix> Js(2);
     std::vector<bool> hasJ(2, false);
-    std::vector<double> res(2, INF);         // resolution of each one-sided derivative (python classify_orbit res)
+    std::vector<double> res(2, INF);         // resolution of each one-sided derivative
     auto scaled_diff = [&](const Matrix& A, const Matrix& B) {
         double m = 0.0;
         for (int32_t i = 0; i < A.rows; ++i)
@@ -725,7 +724,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         Matrix J;
         if (!outer.ok && !inner.ok) {
             // both runs of this side raise an engine error: no admissible start lies there; the side does not enter
-            // the classification (python classify_orbit)
+            // the classification
             si.stability = "inadmissible";
             si.mu_max = std::numeric_limits<double>::quiet_NaN();
             sides.push_back(si);
@@ -736,7 +735,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
             res[k] = 0.0;
         } else if (!outer.ok || !inner.ok || !outer.has_J || !inner.has_J) {
             // no exact Jacobian on this side: the one-sided derivative by central differences around a probe inside
-            // the side (python classify_orbit, side_difference_jacobian); 'undetermined' when no difference stays in
+            // the side (side_difference_jacobian); 'undetermined' when no difference stays in
             // the side's pattern
             const bool use_inner = inner.ok && (!outer.ok ||
                 (!(inner.sig == outer.sig) && !(inner.sig == sig0 && by_record)));
@@ -789,8 +788,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
             res[k] = scaled_diff(J, inner.J);
         } else if (inner.sig == sig0 && by_record) {
             // a border from the orbit's record that the inner probe did not cross (the band of the instant moves the
-            // crossing out, or the border lies between the probes): the side beyond it is the outer probe's (python
-            // classify_orbit)
+            // crossing out, or the border lies between the probes): the side beyond it is the outer probe's
             J = outer.J;
             res[k] = 0.0;
         } else {
@@ -846,7 +844,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
         fl.mu_top = sides[worst].mu_top;
     }
     fl.mu_max = sides[worst].mu_max;
-    // python classify_orbit: the admissible sides' common class when they are determined and agree, else 'grazing'
+    // the admissible sides' common class when they are determined and agree, else 'grazing'
     std::set<std::string> classes;
     for (const auto& s_ : sides) if (s_.stability != "inadmissible") classes.insert(s_.stability);
     const bool agree = classes.size() == 1 && *classes.begin() != "undetermined";
@@ -858,7 +856,7 @@ FloquetSummary classify_orbit(const Matrix& J0, bool exact, bool nonsmooth, cons
 
 namespace {
 
-// ---- globalisation measure (python periodic: measure_scales, wnorm, NEWTON_LAMBDA_MIN ...): every decision of the
+// ---- globalisation measure: every decision of the
 // iteration is taken in the RMS of the unknowns in the circuit scale of their class (StateScales::kind_scale_vector,
 // the period for pending-action times), without floors; the floored shooting scales serve the convergence test only
 constexpr double NEWTON_LAMBDA_MIN = 0.0078125;    // 2^-7: smallest damping factor of a Newton step
@@ -928,11 +926,12 @@ std::string fmt_g(double v, int prec = 6) {
     return buf;
 }
 
-// python periodic.HELD_DIRECTION_FLOOR / HELD_ROUNDING_FACTOR
+// (arith) a held row below this remainder removes no direction from r; (diag) the factor of the rounding scale above
+// which a held quantity counts as not conserved
 constexpr double HELD_DIRECTION_FLOOR = 1e-6;
 constexpr double HELD_ROUNDING_FACTOR = 30.0;
 
-// python periodic.check_conserved_residual: the part of F removed from r (held_residual) must be
+// the part of F removed from r (held_residual) must be
 // rounding, r_held <= max(tol, HELD_ROUNDING_FACTOR x eps |lambda|max T of the solution's period map, the run's
 // stiffness_span); else a held quantity is not conserved by the orbit and the converged state would not be periodic:
 // ConvergenceError
@@ -1144,7 +1143,7 @@ void build_audit_warning(const CompiledNet& net, const AuditResult& au, std::vec
     out.push_back({"UserWarning", os.str()});
 }
 
-// python: integrate.warn_stiff (the same rule and text)
+// the rule and text of engine.warn_stiff
 void build_stiff_warning(const char* what, double s, int32_t precision, std::vector<WarningItem>& out) {
     std::ostringstream os;
     if (precision == PRECISION_FAST && s > EVENT_RELATIVE_TOLERANCE) {
@@ -1173,7 +1172,7 @@ std::shared_ptr<HeldQuantities> held_quantities(
     const std::vector<std::pair<std::string, std::vector<double>>>* orbit);
 
 // the switching pattern of one map: its configurations in the order visited and the discrete state it starts
-// from (python: periodic.pattern_signature)
+// from
 struct PatternSig {
     std::vector<ConfigKey> pattern;
     std::vector<std::pair<int32_t, int32_t>> pss;
@@ -1206,11 +1205,11 @@ struct DrivenEval {
     std::shared_ptr<HeldQuantities> hold;   // conserved quantities held in the Newton steps of this orbit
     bool has_floquet = false;               // classify_orbit of this evaluation (once)
     FloquetSummary floquet;
-    // the border log of the evaluated run (python oo['border_log']; the last evaluation keeps it)
+    // the border log of the evaluated run (the last evaluation keeps it)
     std::shared_ptr<std::vector<BorderEntry>> blog;
 };
 
-// the signature of one map for the border test (python: pattern, key, gates and pending actions at its end)
+// the signature of one map for the border test (pattern, key, gates and pending actions at its end)
 struct BorderSig {
     std::vector<ConfigKey> pattern;
     ConfigKey key;
@@ -1253,7 +1252,7 @@ struct DrivenCtx {
     int32_t eng_n = 0;
     std::string eng_last{};
 
-    // conserved quantities (python periodic.solve_driven_orbit hold): value in the user's initial state
+    // conserved quantities: value in the user's initial state
     std::vector<double> x_user{};
     std::map<std::string, double> held_vals{};
 
@@ -1265,7 +1264,7 @@ struct DrivenCtx {
                                settled_on ? &orbit_q : nullptr);
     }
 
-    // python periodic.solve_driven_orbit rehold: the held quantities of an evaluation and r of the
+    // the held quantities of an evaluation and r of the
     // equations the bordered system solves (held_residual)
     void rehold(DrivenEval& ev) {
         ev.hold = make_hold(ev.oo, true);
@@ -1274,7 +1273,7 @@ struct DrivenCtx {
         ev.r_held = rh_;
     }
 
-    // python periodic.global_residual: the period residual in the globalisation measure (scales s), held components
+    // the period residual in the globalisation measure (scales s), held components
     // removed: RMS, or the largest distance of a held quantity if larger
     double global_residual(const DrivenEval& ev, const std::vector<double>& s) {
         if (ev.F.empty()) return 0.0;
@@ -1286,7 +1285,7 @@ struct DrivenCtx {
         return std::max(std::sqrt(acc / static_cast<double>(Fr.size())), rg);
     }
 
-    // class scales (python solve_driven_orbit classes): StateScales::kind_scale_vector, with half-wave symmetry
+    // class scales: StateScales::kind_scale_vector, with half-wave symmetry
     // max(cs, |S| cs)
     std::vector<double> class_scales_sym() const {
         std::vector<double> cs;
@@ -1304,7 +1303,7 @@ struct DrivenCtx {
         return cs;
     }
 
-    // Newton from a settled switching pattern (python: periodic.SettledPattern)
+    // Newton from a settled switching pattern
     bool settle_mode = false;        // popts.settle
     bool gave_up = false;            // a settling phase ended without a repeat: no pattern control for this solve
     bool has_sig = false;            // the settled pattern is known
@@ -1419,13 +1418,12 @@ struct DrivenCtx {
     }
 
     // the gates a run from the origin is given: those before the changes there; without a configuration kk (the first run of a
-    // solve) those after them, from which the run resolves it (python: periodic.origin_start)
+    // solve) those after them, from which the run resolves it
     std::vector<int32_t> origin_gates(const ConfigKey* kk, const std::vector<int32_t>& gg) const {
         return kk ? gg : timing.gates_after(s, gg);
     }
 
-    // the gates before the changes at the origin that a solve starts with (python: periodic.solve_driven_orbit seed_gates,
-    // gates_before)
+    // the gates before the changes at the origin that a solve starts with
     std::vector<int32_t> seed_gates() const {
         std::vector<int32_t> gates = popts.has_gv0 ? popts.gv0 : timing.gates_at(s);
         if (popts.left) return gates;
@@ -1632,7 +1630,7 @@ struct DrivenCtx {
             std::vector<PendingAction> pe;
             std::vector<std::pair<int32_t, int32_t>> psn;
             std::vector<EventId> spn;
-            // python evaluate_driven_return: with exact sensitivities the evaluated run records its border log
+            // with exact sensitivities the evaluated run records its border log
             std::shared_ptr<std::vector<BorderEntry>> log;
             if (use_exact) log = std::make_shared<std::vector<BorderEntry>>();
             run_map(XX, has_k ? &kk : nullptr, gg, pss, use_exact, sp,
@@ -1640,7 +1638,7 @@ struct DrivenCtx {
             sp = canon_suppressed(oo.suppress_start);
             if (!has_k && !triggers.empty() && !timing.edges_at(s).empty()) {
                 // a start without the configuration before the edges at the origin: the end of the run gives it with the levels
-                // of their gates, the state being kept (python: evaluate_driven_return)
+                // of their gates, the state being kept
                 kk = std::move(kn);
                 for (const auto& [gate, _] : timing.edges_at(s)) gg[gate] = gn[gate];
                 has_k = true;
@@ -1741,7 +1739,7 @@ struct DrivenCtx {
             }
         }
         // a kink (jac_nonsmooth: simultaneous transitions whose orders disagree) keeps the exact sensitivity
-        // of the realized order (python: periodic.driven_map_jacobian); differences only where none exists (jac_bad)
+        // of the realized order; differences only where none exists (jac_bad)
         bool good = use_exact && !oo.oo.jac_bad && pend_grad_ok;
         if (good) {
             const int32_t N_ = n + npd;
@@ -1793,7 +1791,7 @@ struct DrivenCtx {
     }
 
     // at: the trial whose residual F is (simplified correction of the line search): its conserved values
-    // the neutral drift of oo's own residual (at null) beyond rounding goes to *drift_out (python correction)
+    // the neutral drift of oo's own residual (at null) beyond rounding goes to *drift_out
     std::pair<std::vector<double>, double> correction(const DrivenEval& oo, const Matrix& J, const std::vector<double>& F,
                                                       const DrivenEval* at = nullptr, double* drift_out = nullptr) const {
         double drift = 0.0;
@@ -1823,14 +1821,14 @@ struct DrivenCtx {
         int32_t len = 0;
     };
 
-    // period-end states of plain maps: state, pending actions, gates (python: seq entries)
+    // period-end states of plain maps: state, pending actions, gates
     struct PatternEntry {
         std::vector<double> x;
         std::vector<std::pair<int32_t, int32_t>> pss;
         std::vector<int32_t> gv;
     };
 
-    // python periodic.steady_drift: the period-end states of an evolution block advance by one increment per period
+    // the period-end states of an evolution block advance by one increment per period
     // (every scaled increment within 1/10 of the last one's largest component, same gates, at least two increments)
     bool steady_drift(const std::vector<PatternEntry>& seq, const std::vector<double>& sc_) const {
         if (seq.size() < 3) return false;
@@ -1853,7 +1851,7 @@ struct DrivenCtx {
         return true;
     }
 
-    // python periodic.pattern_distance
+    // the distance of two period-end entries in the scales of the states
     double pattern_distance(const std::vector<PatternEntry>& seq, int32_t pp, const std::vector<double>& sc_,
                             bool whole = false) const {
         if (static_cast<size_t>(2 * pp) > seq.size()) return INF;
@@ -1868,7 +1866,7 @@ struct DrivenCtx {
         return d_;
     }
 
-    // python periodic.period_pattern: the period-p pattern (p = 2..8 maps) the sequence has settled to
+    // the period-p pattern (p = 2..8 maps) the sequence has settled to
     SubharmRes period_pattern(const std::vector<PatternEntry>& seq, const std::vector<double>& sc_,
                              bool evolving = false) const {
         const double d1 = pattern_distance(seq, 1, sc_);
@@ -1876,7 +1874,7 @@ struct DrivenCtx {
             if (static_cast<size_t>(2 * pp) > seq.size()) break;
             // Closure on the last cycle, phase separation over the full block during evolution.
             const double dp = pattern_distance(seq, pp, sc_);
-            // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+            // tol, at least the rounding of the composed map
             const double res_ = std::max(popts.tol, static_cast<double>(products()) *
                                                         std::numeric_limits<double>::epsilon());
             if (dp <= std::max(1e3 * popts.tol, 1e-4)) {
@@ -1940,7 +1938,7 @@ struct DrivenCtx {
         return std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache.options().h_base)));
     }
 
-    // python solve_driven_orbit probe: signature and Jacobian of the map at XX from the discrete start of oo; the run
+    // signature and Jacobian of the map at XX from the discrete start of oo; the run
     // does not move the running state maxima of the solve
     BorderProbe<BorderSig> probe_map(const DrivenEval& oo, const std::vector<double>& XX, bool jac_) {
         timers::Scoped tm_(timers::SS_BORDER_PROBE);
@@ -1995,7 +1993,7 @@ struct DrivenCtx {
         return out;
     }
 
-    // python solve_driven_orbit stability: classify_orbit of the evaluation (once per evaluation)
+    // classify_orbit of the evaluation (once per evaluation)
     FloquetSummary stability(DrivenEval& oo) {
         if (oo.has_floquet) return oo.floquet;
         timers::Scoped tm_(timers::SS_CLASSIFY);
@@ -2026,7 +2024,7 @@ struct DrivenCtx {
         const Matrix* cons = start_rows(*a, z0, n, fixed, &rest_guards);
         tracking_margins(net, *a, z0, n, timing.tolerance, rest_guards);
         const Matrix* held = (oo.hold && oo.hold->C.rows > 0) ? &oo.hold->C : nullptr;
-        // python stability: the borders near the orbit from its own record: the evaluated run's border log, else one
+        // the borders near the orbit from its own record: the evaluated run's border log, else one
         // run with it
         std::vector<BorderEntry> blog;
         bool have_log = false;
@@ -2080,8 +2078,8 @@ struct DrivenCtx {
         return oo.floquet;
     }
 
-    // ---- the orbit search (python periodic: driven_newton_trial, polish_step, local_newton, escape_start,
-    // evolve_orbit)
+    // ---- the orbit search: damped Newton trials, polishing, local Newton, the escape from an unstable orbit, the time
+    // evolution
     std::weak_ptr<std::vector<BorderEntry>> logged_;   // the evaluation log kept (evaluate)
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
@@ -2202,7 +2200,7 @@ struct DrivenCtx {
             }
             auto tr = newton_trial(o, X, dxN, s, 1.0, true);
             if (!tr.ok) {
-                // python local_newton: the residual meets tol and the full step no longer contracts: the iterate is the
+                // local Newton: the residual meets tol and the full step no longer contracts: the iterate is the
                 // orbit to the resolution of the map
                 if (o.r <= popts.tol && motion_closed(o)) {
                     X_out = X;
@@ -2219,7 +2217,7 @@ struct DrivenCtx {
         return false;
     }
 
-    // python periodic.escape_start: X + side ESCAPE_DISPLACEMENT d, d the unstable direction (eigenvector of the
+    // the start beside an unstable orbit: X + side ESCAPE_DISPLACEMENT d, d the unstable direction (eigenvector of the
     // largest multiplier, real part after the phase that makes its largest measure component real positive), unit in
     // the measure; side towards X_seed (+1 when orthogonal)
     std::vector<double> escape_start(DrivenEval& o, const std::vector<double>& X, const std::vector<double>& X_seed,
@@ -2277,7 +2275,7 @@ struct DrivenCtx {
         return Xd;
     }
 
-    // python periodic.aperiodic_note: (kind 'drift' | 'aperiodic', text) the evidence of an evolution that settles on
+    // (kind 'drift' | 'aperiodic', text) the evidence of an evolution that settles on
     // no periodic pattern within its budget
     std::pair<std::string, std::string> aperiodic_note(const std::vector<PatternEntry>& seq,
                                                        const DrivenEval* last) const {
@@ -2393,7 +2391,7 @@ struct DrivenCtx {
         throw PwlException(std::move(err));
     }
 
-    // python periodic.evolve_orbit: plain periods from the state, a local Newton attempt before each block of
+    // the time evolution: plain periods from the state, a local Newton attempt before each block of
     // EVOLVE_BLOCK (first_block: after the first block); the first stable or neutral orbit (any orbit with
     // orbit_any) is the result; an unstable one met is passed by; the budget spent or a period-k pattern (k >= 2)
     // settled: UnstableOrbitError
@@ -2424,7 +2422,7 @@ struct DrivenCtx {
                     std::vector<double> Xr;
                     DrivenEval orr;
                     double er = 0.0;
-                    // python evolve local(): the attempt holds the quantities conserved along the evaluated period's
+                    // the attempt holds the quantities conserved along the evaluated period's
                     // switching pattern at the iterate's value (the time evolution keeps them), whatever the start
                     // mode; the previous pattern state is restored afterwards
                     const bool sv_has = has_sig, sv_on = settled_on;
@@ -2493,7 +2491,7 @@ struct DrivenCtx {
                     if (err.info.status == PWL_ERR_EVENT_DENSITY) throw;
                     record_err(err);
                     cnt_evolve += used;
-                    // python evolve_orbit: the circuit's own transient from the start fails: its error
+                    // the circuit's own transient from the start fails: its error
                     if (search.search_left.empty()) throw;
                     std::ostringstream os;
                     os << "steady state: no stable or neutral orbit reached: the time evolution ";
@@ -2549,7 +2547,7 @@ std::vector<double> sample_times(double period, double t0, double t1, double nsa
     return ts;
 }
 
-// python periodic.shooting_scales: the running maximum of each state floored at 1e-3 of the circuit scale of its
+// the running maximum of each state floored at 1e-3 of the circuit scale of its
 // class (viq: V for capacitor voltages and generator states, A for inductor currents, C for charges; the signal
 // scale for block states and registers)
 std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period) {
@@ -2618,10 +2616,10 @@ std::pair<bool, bool> visited_states(const std::vector<ConfigKey>& configs, int3
 
 } // namespace
 
-// python periodic.floquet_report: the stability of a converged orbit from its monodromy J (multipliers = eigenvalues
+// the stability of a converged orbit from its monodromy J (multipliers = eigenvalues
 // of J over the Newton unknowns; half_wave: those of G^2), against the rounding bound products x eps x max |J_s| of the
 // scaled J
-// python periodic.floquet_report / escape_start: Js restricted to the invariant subspace C v = 0 of the held
+// Js restricted to the invariant subspace C v = 0 of the held
 // quantities (scaled rows C diag(s)): Q (N x (N - p)) an orthonormal basis of their null space, returns Q^T Js Q
 Matrix deflate_held(const Matrix& Js, const Matrix& C, const std::vector<double>& s, Matrix& Q) {
     const int32_t N_ = Js.rows, p = C.rows;
@@ -2704,7 +2702,7 @@ void floquet_report(const FloquetSummary& f, PeriodicInfo& info) {
     info.floquet_probe = f.probe;
 }
 
-// python periodic.register_residual: the entries of the registers whose period residual is within the arithmetic
+// the entries of the registers whose period residual is within the arithmetic
 // rounding of their own map set to 0 (a held register is a fixed point of its discrete map to that rounding)
 void register_residual(std::vector<double>& F, const std::vector<double>& rr, int32_t n) {
     const size_t k = std::min({F.size(), rr.size(), static_cast<size_t>(n)});
@@ -2813,7 +2811,7 @@ std::vector<std::pair<std::string, std::vector<double>>> conserved_quantities(
         }
         if (std::any_of(c.begin(), c.end(), [](double v) { return v != 0.0; })) out.emplace_back(lab + "]", c);
     }
-    // circulating registers: kept by every configuration (python: conserved.conserved_quantities)
+    // circulating registers: kept by every configuration
     for (size_t k = 0; k < g.reg_x.size(); ++k) {
         std::vector<double> c(static_cast<size_t>(n), 0.0);
         c[g.reg_x[k]] = 1.0;
@@ -2824,11 +2822,11 @@ std::vector<std::pair<std::string, std::vector<double>>> conserved_quantities(
 
 namespace {
 
-// python conserved.held_quantities: (C, g) of a Newton step at the orbit start x: the quantities conserved
+// (C, g) of a Newton step at the orbit start x: the quantities conserved
 // in every configuration, held at the user's value (g = C x_user - C x; at_value false: g = 0).  Quantities conserved
 // only along one orbit's configurations are not held (the visited set of a Newton iterate is not the solution's).
 // orbit: the quantities conserved along a settled switching pattern (conserved_quantities with its
-// configurations), or null.  They span the structural ones (python: conserved.held_quantities): held are the orbit's,
+// configurations), or null.  They span the structural ones: held are the orbit's,
 // a structural one (same label) at the user's value, the others at the iterate's value (g = 0, labels
 // '... (along the orbit)'); a structural quantity split into orbit parts is reported and held through them.
 std::shared_ptr<HeldQuantities> held_quantities(
@@ -2913,7 +2911,7 @@ std::vector<double> newton_correction(
         if (!std::isfinite(f)) throw PwlException(PWL_ERR_CONVERGENCE, "Newton step: non-finite Jacobian or residual");
     }
     // held conserved quantities: bordered system [[A, w], [w^T, 0]] [y; mu] = [b; g], w = (C sc)^T
-    // (python periodic.newton_correction)
+    // (newton_correction)
     const int32_t p = (held && held->C.rows > 0) ? held->C.rows : 0;
     const int32_t M_ = N_ + p;
     const int32_t n = net.n;
@@ -2949,7 +2947,7 @@ std::vector<double> newton_correction(
         }
         bs(i, 0) = b[i] / si;
     }
-    // each border row normalised, w_k = C_k sc / |C_k sc|, g_k / |C_k sc| (python): the same equations; C_k sc
+    // each border row normalised, w_k = C_k sc / |C_k sc|, g_k / |C_k sc|: the same equations; C_k sc
     // is a charge / flux in circuit units (1e-8 C) against the O(1) scaled A, and the solve traded the held row away
     for (int32_t q = 0; q < p; ++q) {
         const double* cr = held->C.row(q);
@@ -2997,7 +2995,7 @@ std::vector<double> newton_correction(
         bl.gemm(false, false, M_, nul, M_, 1.0, As.ptr(), M_, Nn.ptr(), nul, 0.0, AN.ptr(), nul);
     }
     if (products > 0 && !has_delta) {
-        // neutral directions: singular values below the rounding floor of J (python newton_correction)
+        // neutral directions: singular values below the rounding floor of J
         const Matrix& A_ = cons ? AN : As;
         double jmax = 1.0;
         for (int32_t i = 0; i < N_; ++i) {
@@ -3122,7 +3120,7 @@ void held_projection(
     }
     const int32_t n = net.n;
     const int32_t p = held->C.rows;
-    // orthonormal basis of the scaled constraint normals of the start configuration (python: numpy qr, reduced)
+    // orthonormal basis of the scaled constraint normals of the start configuration
     Matrix Qn;
     int32_t r = 0;
     auto a = cache.lookup(key_start);
@@ -3172,7 +3170,7 @@ void held_projection(
         double nq2 = 0.0;
         for (double v : w) nq2 += v * v;
         const double nq = std::sqrt(nq2);
-        // python: a row in the span of the normals / earlier rows (to rounding) adds no direction
+        // a row in the span of the normals / earlier rows (to rounding) adds no direction
         if (nq > HELD_DIRECTION_FLOOR) {
             for (auto& v : w) v /= nq;
             basis.push_back(std::move(w));
@@ -3368,7 +3366,7 @@ PeriodicOutput solve_driven_orbit(
 
     std::vector<double> hist, ehist;
     std::vector<std::string> modes;
-    PeriodicInfo search;                 // the orbit search (python info['orbit_search'])
+    PeriodicInfo search;                 // the orbit search (info['orbit_search'])
     const std::vector<double> X_seed = X;
     DrivenEval o;
     bool has_eN = false;
@@ -3399,7 +3397,7 @@ PeriodicOutput solve_driven_orbit(
     std::string fallback = "ptc";
     int32_t tr_left = popts.max_transient;
     bool tr_fail = false;
-    // (dx, dxbar, lam) of the last accepted Newton step (python newton_damping_start)
+    // (dx, dxbar, lam) of the last accepted Newton step
     bool has_pred = false;
     std::vector<double> pred_dx, pred_dxbar;
     double pred_lam = 1.0;
@@ -3408,7 +3406,7 @@ PeriodicOutput solve_driven_orbit(
 
     while (true) {
         if (ctx.settle_mode && !ctx.gave_up && mode != "transient") {
-            // python: periodic.iterate_driven_orbit -- the pattern of the accepted iterate against that of
+            // the pattern of the accepted iterate against that of
             // the one before: the same -> settled (its own conserved quantities held); changed -> plain maps from it
             // until the pattern repeats (at most n_settle; no repeat ends the pattern control for this solve)
             PatternSig sg = DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0);
@@ -3449,7 +3447,7 @@ PeriodicOutput solve_driven_orbit(
         double r = o.r;
         std::vector<double> dxN;
         // a residual along a direction of multiplier 1 (newton_correction) beyond rounding: no orbit within the
-        // current pattern, whatever r says against the state's own scale (python iterate_driven_orbit)
+        // current pattern, whatever r says against the state's own scale
         double drift = 0.0;
         if (!X.empty() && (mode == "newton" || r <= popts.tol)) {
             const Matrix& J = ctx.ensure_jac(o);
@@ -3466,7 +3464,7 @@ PeriodicOutput solve_driven_orbit(
         ehist.push_back(eN);
         modes.push_back(mode);
 
-        // the iterate in the globalisation measure: residual g, correction eW (python iterate_driven_orbit)
+        // the iterate in the globalisation measure: residual g, correction eW
         std::vector<double> s_g = measure_scales(o.ms, o.F);
         double g = ctx.global_residual(o, s_g);
         std::vector<double> s_k;
@@ -3594,8 +3592,7 @@ PeriodicOutput solve_driven_orbit(
         }
 
         if (mode == "newton") {
-            // first damping factor: Deuflhard's predictor from the previous accepted step (python
-            // newton_damping_start)
+            // first damping factor: Deuflhard's predictor from the previous accepted step
             double lam0 = 1.0;
             if (has_pred && has_eN && pred_dx.size() == dxN.size()) {
                 const double den = wnorm_diff(pred_dxbar, 1.0, dxN, -1.0, s_k) * wnorm(dxN, s_k);
@@ -3725,7 +3722,7 @@ PeriodicOutput solve_driven_orbit(
         } catch (const PwlException& err) {
             ctx.record_err(err);
         }
-        // delta follows the ratio of the period residuals in the globalisation measure (python driven_ptc_trial)
+        // delta follows the ratio of the period residuals in the globalisation measure
         bool to_picard = false;
         const double gt = has_ot ? ctx.global_residual(ot, s_g) : INF;
         if (!has_ot || (gt > 2.0 * g && delta > 1e-3)) {
@@ -3752,7 +3749,7 @@ PeriodicOutput solve_driven_orbit(
     }
 
     // the orbit Newton reached is unstable and orbit='stable': leave it along its unstable direction on the side of
-    // the start state, then time evolution with local Newton attempts (python solve_driven_orbit)
+    // the start state, then time evolution with local Newton attempts
     if (!popts.orbit_any) {
         const auto fl = ctx.stability(o);
         if (!orbit_acceptable(fl)) {
@@ -3780,14 +3777,14 @@ PeriodicOutput solve_driven_orbit(
     }
     }   // route 'newton'
 
-    // python periodic.solve_driven_orbit: an orbit reached by the time evolution holds the quantities of its own
+    // an orbit reached by the time evolution holds the quantities of its own
     // switching pattern (info pattern_settled keeps the settling phase's verdict)
     const bool pattern_settled = ctx.settled_on;
     if (popts.route_evolve || !search.search_left.empty()) {
         ctx.mark(DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0));
     }
 
-    // python periodic.solve_driven_orbit: a solution reached where the pattern is not compared
+    // a solution reached where the pattern is not compared
     // (a transient block) may have left the settled pattern; the quantities held along it are then not conserved on
     // the solution's orbit: hold the structural ones only, and the solution stands only if r stays <= tol
     if (ctx.settled_on && !(DrivenCtx::signature(o.oo, o.pss, o.gv0, o.sp0) == ctx.sig_settled)) {
@@ -4121,7 +4118,7 @@ PeriodicOutput solve_section_core(
     };
 
     // conserved quantities held at their value in the seed (the user's state after transient periods,
-    // which conserve them); python periodic.iterate_section_orbit hold
+    // which conserve them)
     const std::vector<double> x_user_sec(X.begin(), X.begin() + n);
     std::map<std::string, double> held_sec;
     std::vector<std::pair<std::string, std::vector<double>>> fixed_sec;
@@ -4295,7 +4292,7 @@ PeriodicOutput solve_section_core(
                     }
                     return same ? d_ : INF;
                 };
-                // python periodic.pattern_resolution: tol, at least the rounding of the composed map
+                // tol, at least the rounding of the composed map
                 const double res_ = std::max(popts.tol, static_cast<double>(std::max<int32_t>(
                     1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)))) *
                     std::numeric_limits<double>::epsilon());
@@ -4375,7 +4372,7 @@ PeriodicOutput solve_section_core(
         }
         for (size_t k = 0; k < hist.size(); ++k) {
             if (k > 0) os << ", ";
-            os << pyfmt::repr(hist[k]);           // '%s' % hist: repr of the Python floats
+            os << pyfmt::repr(hist[k]);           // hist in the form of a Python list of floats
         }
         os << "]";
         err.message = os.str();
@@ -4498,7 +4495,7 @@ PeriodicOutput solve_section_core(
         weak = 0;
         if (tr_left <= 0) raise_sec_err("transient budget");
         int32_t nb = std::min(blk, tr_left);
-        // nb plain periods from an evaluation, and the evaluation after them (python: section_transient_recovery)
+        // nb plain periods from an evaluation, and the evaluation after them
         auto plain_periods = [&](const SecEval& from) {
             auto XX = from.X_end;
             ConfigKey kk = from.key;
@@ -4589,7 +4586,6 @@ PeriodicOutput solve_section_core(
     }
     if (J0_sec) {
         // the Poincare map's monodromy (the phase direction is projected out by the section), with the border test
-        // (python periodic.solve_section_orbit)
         const int32_t products = std::max<int32_t>(1, static_cast<int32_t>(std::lround(timing.period / cache->options().h_base)));
         auto report = [&](const Matrix& J_) { return floquet_summary(J_, o.sc, products, false); };
         auto probe = [&](const std::vector<double>& XX, bool jac_) {
@@ -4640,7 +4636,6 @@ PeriodicOutput solve_section_core(
         }
         const Matrix* cons = start_rows(*a0, z0, n, fixed);
         // the Poincare map is defined on the section: its guard rows join the constraints a probe direction keeps
-        // (python periodic.solve_section_orbit)
         std::vector<const double*> sec_rows;
         for (int32_t d_ : {1, -1}) {
             const auto it = a0->ev_row.find(EventId{EV_TRIG, section_idx, d_});
@@ -4660,7 +4655,7 @@ PeriodicOutput solve_section_core(
                                        report, probe, cons, nullptr, fixed);
         floquet_report(fl, info);
         if (!popts.orbit_any && !orbit_acceptable(fl)) {
-            // python periodic.record_section_solution: refused, the orbit carried by the error
+            // refused, the orbit carried by the error
             ErrorInfo err;
             err.status = PWL_ERR_CONVERGENCE;
             err.message = "autonomous steady state: the orbit Newton reached is " +

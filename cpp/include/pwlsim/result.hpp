@@ -83,7 +83,7 @@ public:
 
     // mode -1: the result's exact_peaks switch, 0: sampled (largest sampled value), 1: exact (extrema mesh)
     PeakResult peak(const double* coef, double c0, int32_t mode = -1, int32_t ncand = 3) const;
-    // work of the peak queries so far (python Result.peak_work): root solves (a bisection of the sampled method counts
+    // work of the peak queries so far (Result.peak_work): root solves (a bisection of the sampled method counts
     // as one), states composed inside a piece
     int64_t peak_roots() const noexcept { return peak_roots_.load(std::memory_order_relaxed); }
     int64_t peak_states() const noexcept { return peak_states_.load(std::memory_order_relaxed); }

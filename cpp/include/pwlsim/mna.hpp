@@ -43,7 +43,7 @@ struct CQElement {
     double energy(double qq) const;
 };
 
-// circuit graph for the structural conserved quantities of an orbit (python: conserved.py
+// circuit graph for the structural conserved quantities of an orbit (built by src/pwlsim/conserved.py,
 // conservation_graph; set by pwl_engine_set_conservation_graph).  Nodes 0..ground-1 are net.nodes, ground = their count.
 struct ConservationGraph {
     bool valid = false;
@@ -60,12 +60,12 @@ struct ConservationGraph {
     std::vector<int32_t> fe_a, fe_b, fe_sw, fe_mask, fe_ofs, fe_lx;
     std::vector<double> fe_lc;
     std::vector<std::string> fe_name;
-    // circulating registers (python DiscreteNet.circulating): held as conserved quantities
+    // circulating registers (DiscreteNet.circulating, src/pwlsim/discrete.py): held as conserved quantities
     std::vector<int32_t> reg_x;
     std::vector<std::string> reg_name;
 };
 
-// a mode block of the compiled network (python: segments.SegmentBlock; set by pwl_engine_set_mode_blocks): its mode is
+// a mode block of the compiled network (segments.SegmentBlock in Python; set by pwl_engine_set_mode_blocks): its mode is
 // the key position moff() + its index
 struct ModeBlock {
     std::string name;

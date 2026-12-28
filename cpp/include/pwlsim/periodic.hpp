@@ -50,7 +50,7 @@ struct PeriodicOptions {
     double origin_s = 0.0;
     bool diagnose_subharmonics = true;
     double t_max = 0.0;         // for autonomous (<= 0 means default 10 * period)
-    bool settle = false;        // Newton from a settled switching pattern (python: Simulator.steady_start)
+    bool settle = false;        // Newton from a settled switching pattern: Simulator.steady_start = 'settled'
     int32_t n_settle = 25;      // plain periods of one settling phase at most (Simulator.n_settle)
     bool orbit_any = false;     // orbit='any': the orbit Newton reaches whatever its stability (else 'stable')
     bool route_evolve = false;  // route='evolve': time evolution with local Newton attempts (else 'newton')
@@ -103,7 +103,7 @@ struct PeriodicInfo {
     bool symmetry = false;
     int32_t nper = 1;
     bool has_sym_metrics = false;
-    // stability of the orbit (python periodic.floquet_report): largest multiplier modulus, 'stable' / 'neutral' /
+    // stability of the orbit (info['floquet']): largest multiplier modulus, 'stable' / 'neutral' /
     // 'unstable', the four largest moduli, the rounding bound of the monodromy
     bool has_floquet = false;
     double floquet_mu_max = 0.0;
@@ -111,7 +111,7 @@ struct PeriodicInfo {
     std::vector<double> floquet_mu_top;
     double floquet_bound = 0.0;
     int32_t floquet_held = 0;
-    // an orbit on a border of the period map (stability 'grazing', python periodic.classify_orbit): the one-sided
+    // an orbit on a border of the period map (stability 'grazing'): the one-sided
     // reports and the probe distance
     struct FloquetSideInfo {
         int32_t side = 0;
@@ -122,7 +122,7 @@ struct PeriodicInfo {
     };
     std::vector<FloquetSideInfo> floquet_sides;
     double floquet_probe = 0.0;
-    // the orbit search (python info['orbit_search']): the unstable orbits left (mu_max, mu_top, x0 at the shooting
+    // the orbit search (info['orbit_search']): the unstable orbits left (mu_max, mu_top, x0 at the shooting
     // origin, iterations of the Newton run that reached it), unstable orbits met by the evolution, displacement side
     bool has_search = false;
     struct LeftOrbit {
@@ -183,7 +183,7 @@ std::vector<double> sample_times(double period, double t0, double t1, double nsa
 
 std::vector<double> shooting_scales(const CompiledNet& net, const StateScales& scales, double period);
 
-// conserved quantities of the configurations an orbit visits (python conserved.conserved_quantities):
+// conserved quantities of the configurations an orbit visits (conserved_quantities):
 // [(label, c over the n states)]; held quantities of a Newton step: C (p x n) and g = C x_user - C x
 // every_state: each switching element in both states (quantities conserved in every configuration)
 std::vector<std::pair<std::string, std::vector<double>>> conserved_quantities(
@@ -194,7 +194,7 @@ struct HeldQuantities {
     std::vector<double> g;    // p
 };
 
-// python periodic.newton_correction.  products > 0 (the Newton step): singular values of the scaled system below
+// products > 0 (the Newton step): singular values of the scaled system below
 // products x eps x max |J_s| are directions of multiplier 1 to the rounding of J; the step has no component along
 // them and *drift (when given) receives the largest component of the scaled residual along them (0 without any)
 std::vector<double> newton_correction(
@@ -204,7 +204,7 @@ std::vector<double> newton_correction(
     const std::vector<double>& sc, const HeldQuantities* held = nullptr, int32_t products = 0,
     double* drift = nullptr, std::vector<double>* drift_components = nullptr);
 
-// python periodic.held_residual: {r, r_held} of a residual F in the scales sc when quantities are held
+// {r, r_held} of a residual F in the scales sc when quantities are held
 // (held null: {max |F_i| / sc_i, 0}): F / sc without its component along the directions no Newton step can change
 // (each held row C_k sc, normalised, without its part in the span of the scaled constraint normals of key_start,
 // orthonormalised), and max |g_k| / |C_k sc|; r_held = max of the removed component.
@@ -212,7 +212,7 @@ std::pair<double, double> held_residual(
     const CompiledNet& net, ConfigurationCache& cache, const std::vector<double>& F, const std::vector<double>& sc,
     const HeldQuantities* held, const ConfigKey& key_start);
 
-// python periodic.held_projection: the parts of held_residual -- F / sc without its components along the held
+// the parts of held_residual -- F / sc without its components along the held
 // directions (Fr), the largest distance of a held quantity to its value (rg), the removed component (Fp, empty
 // without held quantities); an unknown with sc_i = 0 enters with 0
 void held_projection(

@@ -24,7 +24,7 @@ class PreciseFlow;
 // the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
 using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
-// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics; python: config.arithmetic)
+// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics)
 // Not stated (also a zeroed option struct): no configuration is propagated and no run option is accepted with it.
 constexpr int32_t PRECISION_UNSET = 0;
 constexpr int32_t PRECISION_REQUIRED = 1;   // binary64 unless the configuration's criterion requires the precise arithmetic
@@ -92,7 +92,7 @@ constexpr int32_t JET_MIN_NN = 128;
 int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexcept;
 
 // the map onto the constraint manifold of configuration a (invalid without constraints) that its propagators take: its
-// corrections in the directions of kernels.hpp quiet_correction with the time h (python: config._Alg.manifold)
+// corrections in the directions of kernels.hpp quiet_correction with the time h
 struct Alg;
 ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h);
 
@@ -162,11 +162,10 @@ struct Dyn {
     int32_t precise_top = -1;
     mutable std::mutex precise_mtx;
     // the pair step table of level l projected, Pi (I + E) Pi - I (applied to any state it gives the stepped state on
-    // the constraint manifold), built on first use (python: PreciseFlow.table)
+    // the constraint manifold), built on first use
     mutable std::vector<std::shared_ptr<const PairOperator>> projected_E;
     const PairOperator& precise_table(int32_t level) const;
-    // the pair step table of 2^b base steps (the projected level 0 doubled b times), built on first use (python:
-    // PreciseFlow.power)
+    // the pair step table of 2^b base steps (the projected level 0 doubled b times), built on first use
     mutable std::vector<std::shared_ptr<const PairOperator>> pair_powers;
     std::shared_ptr<const PairOperator> pair_power(int32_t b) const;
     // the precise flow of the configuration (its guard and slope rows from the exact stamps; events.hpp
@@ -188,7 +187,7 @@ struct Dyn {
     mutable std::vector<std::shared_ptr<const Dyn>> strides;
 };
 
-// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers; python: config.step_tiers): the
+// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers): the
 // clusters of the oscillatory modes that limit its base step (decay_clusters: invariant subspaces of the complex Schur
 // form of the balanced state matrix, separated from the rest of the spectrum), fastest first.  Tier k, a cluster of m
 // eigenvalues: its part of the state's deviation from the constant-input equilibrium w = l z (m x N, the left map
@@ -207,7 +206,7 @@ struct StepTiers {
     double rounding = 0.0;           // unit: the rounding of the products l z (componentwise)
     std::vector<double> wx, wu;      // the refined left map's error dW over D^-1 x, and through Tr^-1 over D^-1 B u:
                                      // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
-                                     // uerr |u| (python: config.step_tiers)
+                                     // uerr |u|
     std::vector<double> dinv;        // n: D^-1 of the balancing
     Matrix uerr;                     // K x (N - n): the input coefficients' error per input column (|u| weights)
     std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
@@ -218,14 +217,13 @@ struct StepTiers {
     std::vector<double> stride_error;  // K: the table error per step of that grid (Dyn::error less the rounding)
 };
 // the margin of the decayed modes: their parts in every guard sum to below MODE_CONTENT_MARGIN times the guard's event
-// tolerance (python: constants.MODE_CONTENT_MARGIN)
+// tolerance
 constexpr double MODE_CONTENT_MARGIN = 1e-3;
-// rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps (python:
-// constants.MODE_ROUNDING_UNIT)
+// rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps
 constexpr double MODE_ROUNDING_UNIT = 64.0;
 // real flops per n^3 of building a configuration's decay tiers: the Schur form with Schur vectors (the real Schur form,
 // its complex pairs triangularized), its reordering and the coarse step's arithmetic criterion (measured: 0.5 ms at
-// n = 32, about 50 n^3 multiply-adds; python: constants.MODE_TIER_COST)
+// n = 32, about 50 n^3 multiply-adds)
 constexpr double MODE_TIER_COST = 100.0;
 
 struct Alg {
@@ -246,7 +244,7 @@ struct Alg {
     Matrix seg_u;   // nmode x N: the mode blocks' inputs u = seg_u z (segments.hpp)
 
     NormCons cons;
-    PairManifold onto;       // the map onto the constraints by the least energy (python: config._Alg.onto)
+    PairManifold onto;       // the map onto the constraints by the least energy
 
     // Guard / event rows
     Matrix Cev;     // n_ev x N
@@ -351,12 +349,12 @@ public:
     // the generator from the exact stamps of a stiff configuration (eps |M|_1 h above the event tolerance with its own
     // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
     // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only
-    // evaluated (python: ConfigurationCache.field_generator)
+    // evaluated
     std::shared_ptr<const PairOperator> field_generator(const Alg& alg);
     // the configuration behind its transients that are over within the time resolution, null for one without a mode whose time
-    // constant is below the event-time tolerance and with the precision setting fast (python: ConfigurationCache.passage)
+    // constant is below the event-time tolerance and with the precision setting fast
     std::shared_ptr<const Passage> passage(const Alg& alg, double tolerance);
-    // the standard step h of a configuration as dynamics() chooses it (python: ConfigurationCache.base_step)
+    // the standard step h of a configuration as dynamics() chooses it
     double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
     // the decay tiers of alg's base step d0 = dynamics(alg) (built once per configuration)

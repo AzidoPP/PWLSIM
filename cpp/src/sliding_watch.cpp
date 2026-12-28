@@ -1,4 +1,4 @@
-// Sliding in a run (python: pwlsim.sliding_watch); see sliding_watch.hpp
+// Sliding in a run; see sliding_watch.hpp
 #include "pwlsim/run.hpp"
 #include "pwlsim/pyfmt.hpp"
 
@@ -219,7 +219,7 @@ std::optional<EventId> one_crossing(const Alg& a, const std::vector<int32_t>& ro
 // the sensitivity where a segment ends at the zero of the guard `row`, as the run goes on from it in configuration a, one
 // side of the switching: the motion changes there from the mean motion (rate) to the field of a, at a time with the
 // gradient (row Jz) / (row rate) = (row J') / (row M_a z).  The crossing of the guard, taken with the field of a, and
-// every time gradient read from it are then those of the mean motion (python: sliding_watch.leave_mean_motion)
+// every time gradient read from it are then those of the mean motion
 static void leave_mean_motion(Run& run, const Alg& a, const std::vector<double>& rate, const double* z,
                        const std::vector<double>& row) {
     if (const auto gradient = crossing_time_gradient(row.data(), rate, run.Jz))
@@ -259,7 +259,7 @@ static void remove_span(std::vector<double>& v, const std::vector<std::vector<do
 // the states of the first constraint of a configuration that a switching of the surfaces moves off it at z, or an empty
 // string.  The mean motion keeps the constraints that all configurations have; one that some of them lack is broken where
 // a switching moves the state off it, beyond the rounding of the two matrices whose difference the move is and beyond
-// SLIDING_ADDITIVE_RTOL of the difference's terms (python: sliding_watch.broken_constraints)
+// SLIDING_ADDITIVE_RTOL of the difference's terms
 static std::string broken_constraints(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                                const double* z, int32_t n) {
     const int32_t N = mode.N, k = mode.k;
@@ -321,8 +321,7 @@ static bool earlier_id(const EventId& x, const EventId& y) {
     return std::make_tuple(x.kind, x.el, x.sign) < std::make_tuple(y.kind, y.el, y.sign);
 }
 
-// the sliding segment on the surfaces cand after the step last, or none and the reason why (python:
-// sliding_watch._sliding_segment)
+// the sliding segment on the surfaces cand after the step last, or none and the reason why
 static std::optional<SlidingSegment> sliding_segment(Run& run, const SlidingStep& last, const std::vector<SlidingWatch::Surface>& cand,
                                               std::string& why) {
     const CompiledNet& net = run.context.net;
@@ -549,7 +548,7 @@ std::optional<SlidingSegment> resume_sliding(Run& run, const std::vector<std::pa
 }
 
 // the time gradient of the delayed actions due at t_stop, null where they have none (a fixed time); marks the
-// sensitivity where actions of different gradients are due together (python: sliding_watch.due_gradient)
+// sensitivity where actions of different gradients are due together
 static const std::vector<double>* due_gradient(Run& run, double t_stop) {
     std::vector<const PendingAction*> due;
     for (const auto& p : run.schedule.pending)

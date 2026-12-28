@@ -385,7 +385,7 @@ LUFactor factorize_lu(const Matrix& G) {
     double anorm = fac.G2.norm1();
     double rcond = bl.dgecon_col('1', n, fac.colLU.data(), n, anorm);
     // capped by the bound of the factors, rcond <= n min|u_ii| / |A|_1: the estimator can miss the direction of a
-    // vanishing pivot (python kernels._lu_rcond)
+    // vanishing pivot
     double umin = std::numeric_limits<double>::infinity();
     for (int32_t i = 0; i < n; ++i) umin = std::min(umin, std::abs(fac.colLU[static_cast<size_t>(i) * n + i]));
     const double bound = anorm > 0.0 ? static_cast<double>(n) * umin / anorm : 0.0;

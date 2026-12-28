@@ -30,7 +30,7 @@ CMatrix expm_e_complex(const CMatrix& M, double tau);
 // bottom rows are zero, by the top rows of Pi E Pi - Z K = G - I with G = Pi Phi Pi.
 // The configuration's flow keeps K z constant, so the propagator of the redundant z carries the constraint residual
 // with multiplier 1 (rounding accumulates in it); G maps onto the manifold (multiplier 0), and the doubling and power
-// recurrences of the tables are unchanged (python: kernels.project_propagator).
+// recurrences of the tables are unchanged.
 struct ManifoldMap {
     bool valid = false;
     Matrix K;   // k x N
@@ -39,7 +39,7 @@ struct ManifoldMap {
 void project_top(Matrix& E, const ManifoldMap& map, int32_t n_top);
 // The directions P (n x k, cons_x P = I) along which the rounding of the constraints cons_x is corrected on the way: the
 // correction of the least energy together with the change of the state that it drives in the time h (state matrix A; Wih, Wh:
-// W^-1/2 and W^1/2 of the energy metric).  python: kernels.quiet_correction
+// W^-1/2 and W^1/2 of the energy metric).
 Matrix quiet_correction(const Matrix& A, const Matrix& cons_x, const Matrix& Wih, const Matrix& Wh, double h);
 
 // Binary digits of frac in [0, 1): levels j in 1..L

@@ -1,6 +1,5 @@
-// clocks, sampled blocks with held registers and the logic network.  python: src/pwlsim/discrete.py
-// (DiscreteNet.settle / comparator_levels / fresh_start / write, block_step, quantize, pid_step, clock_level,
-// clock_edges; the same rules, the same uploaded layout)
+// clocks, sampled blocks with held registers and the logic network.  src/pwlsim/discrete.py packs the uploaded
+// layout (DiscreteNet.pack).
 
 #include "pwlsim/discrete.hpp"
 

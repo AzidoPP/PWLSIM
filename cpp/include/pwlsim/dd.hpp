@@ -59,7 +59,7 @@ inline DD dd_scale(DD a, double b) noexcept {
 }
 
 // ============================================================================
-// Shewchuk's adaptive exact floating-point summation (matches Python math.fsum)
+// Shewchuk's adaptive exact floating-point summation (the algorithm of math.fsum)
 // ============================================================================
 class ExactSum {
 public:

@@ -86,8 +86,8 @@ struct RunOptions {
 
 // maximum: per state, the largest |x_i| over the start of the run, the ends of its intervals, the states after its jumps
 // and the base steps passed inside the intervals: all of them where the configuration has guards, else those of
-// observed_step.  The same states count on both backends, with and without a record.  update forms the class and energy
-// scales from it (python: integrate.StateScales)
+// observed_step.  The same states count with and without a record.  update forms the class and energy
+// scales from it
 struct StateScales {
     double energy = 0.0;
     bool tracking = false;
@@ -107,7 +107,7 @@ struct StateScales {
             for (size_t i = 0; i < n; ++i) maximum[i] = std::max(maximum[i], std::abs(z[i]));
     }
     // whether the k-th step (1, 2, ...) of an interval without guards counts: the first OBSERVED_STEPS and the 2^j-th
-    // after them, which a long interval passes on its way by doublings (python: integrate.observed_steps)
+    // after them, which a long interval passes on its way by doublings
     static bool observed_step(int64_t k) noexcept {
         return k <= OBSERVED_STEPS || std::has_single_bit(static_cast<uint64_t>(k - OBSERVED_STEPS));
     }
@@ -118,7 +118,7 @@ struct StateScales {
     void state_scale_vector(const CompiledNet& net, std::vector<double>& out) const;
 };
 
-// What an interval returns (python: integrate.IntervalResult); one is filled again and again
+// What an interval returns; one is filled again and again
 struct IntervalResult {
     double t = 0.0;
     std::vector<double> z;
@@ -137,8 +137,7 @@ struct StartJumpEnergy {
     double total_J = 0.0;
 };
 
-// The state of a public call: an event density refusal of one of its runs ends it, whatever catches it on the way (python:
-// instrument.Instrumentation.refuse)
+// The state of a public call: an event density refusal of one of its runs ends it, whatever catches it on the way
 struct PublicCall {
     bool busy = false;
     bool has_density_abort = false;
@@ -155,7 +154,7 @@ struct PublicCall {
     }
 };
 
-// An entry of the border test's record of a run (python: integrate.Run.log_border): the start of an interval, a state event
+// An entry of the border test's record of a run: the start of an interval, a state event
 // (rows: the guards crossed), a tangent contact (its guard), a scheduled instant (its time alone)
 struct BorderEntry {
     enum Kind : int32_t { Interval, Event, Contact, Instant };
@@ -199,7 +198,7 @@ public:
                           const std::vector<std::pair<int32_t, int32_t>>& triggered_ke) = 0;
     virtual void on_end(double t, const double* z, const ConfigKey& key) = 0;
     // a Filippov sliding segment on the configurations configs (2^k, bit i: surface i on its second side) over
-    // [t_a, t_b]; surfaces: the trigger pair of each (python: record.RecordingSession.sliding)
+    // [t_a, t_b]; surfaces: the trigger pair of each
     virtual void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                             double t_a, double t_b, const double* z_a, const double* z_b,
                             const SlidingFlow& flow, const std::vector<std::pair<std::string, std::string>>& surfaces) {
@@ -208,7 +207,7 @@ public:
 };
 
 // What a run hands to the run that continues it: the state at t before the changes due there.  t: the end of the run, or within
-// the timing tolerance before it a crossing or an action that is one instant with changes due there (python: run_state.RunState)
+// the timing tolerance before it a crossing or an action that is one instant with changes due there
 struct RunState {
     double t = 0.0;
     std::vector<double> x;                  // with the states of the time-varying sources
@@ -244,7 +243,7 @@ struct RunOutput {
     bool jac_nonsmooth = false;
     RunState end_state;            // for the run that goes on
     std::vector<EventId> suppress; // the triggers that fired, those a run that starts here by hand would not find by itself
-    std::vector<EventId> suppress_start;    // ... and this run, of those given to it (python: stated_suppression)
+    std::vector<EventId> suppress_start;    // ... and this run, of those given to it
     std::vector<std::pair<double, double>> delayed; // (fired_t, due_t)
     std::vector<std::pair<std::string, double>> start_jumps;
     std::vector<StartJumpEnergy> start_jump_energy;
@@ -255,7 +254,7 @@ struct RunOutput {
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
 };
 
-// What is constant during a run, with the operations on configurations that need nothing else (python: integrate.RunContext).
+// What is constant during a run, with the operations on configurations that need nothing else.
 // The scales, the counters and the public call are the engine's: they outlive the run.
 struct RunContext {
     const CompiledNet& net;
@@ -281,7 +280,7 @@ struct RunContext {
     ConfigKey resolve(const double* z, const ConfigKey& key, const Decision& decision,
                       std::optional<PairState>* reached = nullptr) const;
     // configuration a judged behind its transients at the pair state z, where these hold no more of it than the bracket of a
-    // located event leaves open, and where wide than PASSAGE_CONTENT^2 of the stored energy besides (python: RunContext.passage)
+    // located event leaves open, and where wide than PASSAGE_CONTENT^2 of the stored energy besides
     Behind passage(const Alg& a, const PairState& z, const Bracket& bracket, bool wide = true) const;
     // allowed violation of the constraints of configuration a at z without a state jump, and their scale: running maxima of
     // the involved states and the sources, with an absolute floor in the circuit scales; the change of the constraint across
@@ -304,7 +303,7 @@ struct RunContext {
     void check_arrival(const Alg& a, const double* z) const;
 };
 
-// One run from t0 to t1 (python: integrate.run_core)
+// One run from t0 to t1
 struct RunRequest {
     const double* x0 = nullptr;
     double t0 = 0.0;

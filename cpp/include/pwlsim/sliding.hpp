@@ -1,9 +1,13 @@
 #pragma once
 // Filippov sliding along the guards of zero-hysteresis comparator loops, on one surface or on the intersection of k
-// surfaces (python: pwlsim.sliding, which states the mathematics).  2^k configurations z' = M_b z (bit i of b: surface
-// i on its side B_i), guard rows C (k x N, side A_i drives row i up): z' = M_0 z + sum_i lam_i D_i z with
-// D_i = M_{e_i} - M_0 when the switchings act additively (checked: M_b = M_0 + sum_{i in b} D_i), the shares from the
-// tangency conditions (C D(z)) lam = -C M_0 z.  Affine case (every D_i nonzero only on the constant coordinates):
+// surfaces.  2^k configurations z' = M_b z (bit i of b: surface i on its side B_i), guard rows C (k x N, side A_i drives
+// row i up).  The sliding motion stays on every surface: z' = sum_b w_b M_b z with w_b = prod_i (lam_i if bit i of b
+// else 1 - lam_i) and c_i z' = 0, lam_i the share of time the chattering switch of surface i spends on B_i; it holds
+// while every lam_i lies in [0, 1] and every surface is attractive (c_i D_i z < 0).  It is one field where the
+// switchings act additively, D_i = M_{e_i} - M_0 (checked: M_b = M_0 + sum_{i in b} D_i), and C D(z) is regular;
+// otherwise the circuit does not determine the motion and the segment is refused.  Then z' = M_0 z + sum_i lam_i D_i z
+// with the shares from the tangency conditions (C D(z)) lam = -C M_0 z.  Affine case (every D_i nonzero only on the
+// constant coordinates):
 // lam = L z, the linear flow M_S = M_0 + D L, propagated by the matrix exponential.  Otherwise the field is integrated
 // numerically (embedded Runge-Kutta 5(4) of Dormand and Prince with error control, relative tolerance SLIDING_RTOL,
 // absolute SLIDING_RTOL x the state scale; dense output by its continuous extension) and the segment is marked
@@ -71,9 +75,9 @@ struct SlidingMode {
     void lam(const double* z, double* out) const;                 // k shares
     void weights(const double* z, double* out) const;             // 2^k shares
     void cramer(const double* z, double* N_, double& d) const;    // lam_i = N_i / d
-    // the field with the shares held outside [0, 1] (python: SlidingMode.continued) and, when J is given, its derivative
+    // the field with the shares held outside [0, 1] and, when J is given, its derivative
     void continued(const double* z, double d0, double* f, Matrix* J) const;
-    // the field at z on a segment entered at z0, finite at its exit too (python: SlidingMode.motion)
+    // the field at z on a segment entered at z0, finite at its exit too
     std::vector<double> motion(const double* z, const double* z0) const;
     // whether a segment entered at z0 ends at z because the switchings no longer move the surfaces (d = 0): the share is
     // inside [0, 1] there and the motion after it does not continue the field
@@ -85,7 +89,7 @@ struct SlidingMode {
     Matrix saltation(const std::vector<double>& z) const;
     // exits: functions E z + off, positive or zero at the start.  The first with arms -1 to turn negative ends the
     // segment; one with arms g >= 0 ends nothing: once it is negative, function g is watched from there on (and not
-    // before), and armed says so (python: SlidingMode.propagate)
+    // before), and armed says so
     struct Segment {
         double tau = 0.0;
         std::vector<double> z;
@@ -99,11 +103,9 @@ struct SlidingMode {
 };
 
 // the edges of panels of [0, tau] on each of which the flow of a segment is one smooth piece: at the dyadic points of the
-// first panel and half a period of the fastest oscillation alive wide (exact flow), or at integration steps (python:
-// SlidingMode.panels)
+// first panel and half a period of the fastest oscillation alive wide (exact flow), or at integration steps
 std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const SlidingFlow& flow);
-// the states at the points (fractions of a panel) of every panel, one row each in the order of time (python:
-// SlidingMode.states)
+// the states at the points (fractions of a panel) of every panel, one row each in the order of time
 Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& points,
                       const SlidingFlow& flow);
 

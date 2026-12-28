@@ -858,7 +858,7 @@ struct DecayCluster {
     double sep = 0.0;
 };
 
-// The clusters of the oscillatory modes that set the base step of state matrix A (python: config.decay_clusters), on
+// The clusters of the oscillatory modes that set the base step of state matrix A, on
 // the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (its real Schur form with the blocks of the
 // complex pairs triangularized, BlasLapack::schur_complex_of_real): every eigenvalue with Im > 0,
 // step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 starts, fastest first, a cluster
@@ -964,7 +964,7 @@ bool decay_clusters(const Matrix& A, double h_base, double n_osc, std::vector<cd
 
 // (Wb A_b - T11 Wb, A_b Q1 - Q1 T11) of a cluster's computed left map Wb (row-major m x n) and Schur basis Q1 (the
 // first m columns of the column-major qs), T11 column-major m x m: each entry a compensated dot product (pair_dot, low
-// words zero) on the real and imaginary parts, rounded once (python: config.subspace_residuals).  left row-major
+// words zero) on the real and imaginary parts, rounded once.  left row-major
 // m x n, right row-major n x m.
 void subspace_residuals(const Matrix& Ab, const std::vector<cd>& Wb, const std::vector<cd>& qs,
                         const std::vector<cd>& T11, int32_t m, std::vector<cd>& left, std::vector<cd>& right) {
@@ -1157,7 +1157,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             // one refinement of the left map from its residual res_l = Wb A_b - T11 Wb and the right residual
             // A_b Q1 - Q1 T11, compensated (subspace_residuals); with Tr = T11 + res_l Q1 (the first-order matrix of
             // the exact left subspace in this normalization, Wr Q1 = I), Y from T11 Y - Y T22 = (res_l Q1) R - res_l Q2
-            // and Wr = Wb - Y Q2^H (python: config.step_tiers)
+            // and Wr = Wb - Y Q2^H
             std::vector<cd> res_l, res_r;
             subspace_residuals(Ab, Wb, c.qs, T11, m, res_l, res_r);
             std::vector<cd> shift(static_cast<size_t>(m) * m, cd(0.0, 0.0));   // res_l Q1, column-major
@@ -1276,8 +1276,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             t.wx[static_cast<size_t>(k)] = dW;
             t.wu[static_cast<size_t>(k)] = tinv * bnorm * dW;
             // the input columns Tr^-1 (W B), componentwise: the compensated product's error (unit^2 times the absolute
-            // sums, its rounding unit |W B|) and the error of Tr (its rounding and dT) through |Tr^-1| (python:
-            // config.step_tiers)
+            // sums, its rounding unit |W B|) and the error of Tr (its rounding and dT) through |Tr^-1|
             for (int32_t col = 0; col < nin; ++col) {
                 std::vector<double> v(static_cast<size_t>(m), 0.0);
                 for (int32_t i = 0; i < m; ++i) {
@@ -1364,7 +1363,7 @@ std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, doubl
 
 PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
     // computed once per configuration (a function of the configuration and the stamps only), charged to the
-    // algebraic budget like the configuration (python: _Alg.pair_rows)
+    // algebraic budget like the configuration
     const auto it = rows_.find(alg.id);
     if (it != rows_.end()) return it->second;
     Matrix G, rhs_all, rhs(net_->dim, net_->N);
@@ -1461,7 +1460,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     int32_t L = std::max(opts_.levels, s + 2);
     int32_t Lm = dyn_matrix_levels(nrmh, L, n, N);
 
-    // The arithmetic of the configuration and its error per base step (python: config.ConfigurationCache.arithmetic):
+    // The arithmetic of the configuration and its error per base step:
     // binary64 tables where eps |M|_1 h, or above it the structural error of the binary64 tables, is within the event
     // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); in a
     // stiff configuration, the precise flow where a diode current read from the state (guard_rate) misses the

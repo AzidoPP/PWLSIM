@@ -222,7 +222,7 @@ std::vector<uint8_t> CompiledNet::row_types(const ConfigKey& key) const {
 }
 
 std::string CompiledNet::describe_key(const ConfigKey& key) const {
-    // Python: 'switches on: %s; diodes on: %s' % (on_sw or '-', on_d or '-') -> list repr or '-'
+    // 'switches on: %s; diodes on: %s', each a list of names in Python's form, '-' for none
     std::ostringstream os;
     std::vector<std::string> on_sw, on_d;
     for (int32_t i = 0; i < nsw; ++i) if (key[i]) on_sw.push_back(sw_names[i]);
@@ -431,8 +431,7 @@ void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey&
     throw PwlException(PWL_ERR_SINGULAR, err.str());
 }
 
-// bound of the error of every entry of G as the pair exact_stamps against the network it stands for (python:
-// mna.stamp_uncertainty)
+// bound of the error of every entry of G as the pair exact_stamps against the network it stands for
 static Matrix stamp_uncertainty(const CompiledNet& net, const Matrix& G) {
     Matrix bound(G.rows, G.cols, 0.0);
     std::vector<bool> exact(G.rows, false);
@@ -448,10 +447,10 @@ static Matrix stamp_uncertainty(const CompiledNet& net, const Matrix& G) {
     return bound;
 }
 
-static constexpr double EXCHANGE_GAIN = 0.5;     // python: mna.EXCHANGE_GAIN
+static constexpr double EXCHANGE_GAIN = 0.5;     // a redundant row is exchanged where that at least halves what cancels
 
 // the largest sum of terms of an unknown of a solution but its largest one: what can cancel in it.  term(i, k): of unknown i,
-// of state k (python: mna.left_to_cancel)
+// of state k
 template <typename Term>
 static double left_to_cancel(int32_t unknowns, int32_t states, const Term& term) {
     double worst = 0.0;
@@ -468,7 +467,11 @@ static double left_to_cancel(int32_t unknowns, int32_t states, const Term& term)
 }
 
 // exchange the redundant rows `dropped` for those with which the solution is read from the states with the least
-// cancellation; returns the null basis with the identity on them (python: mna.least_cancelling)
+// cancellation, one row at a time, as long as that brings it below EXCHANGE_GAIN of what it was; returns the null basis
+// with the identity on them.  The current of a dropped equation is the sum of the others of its cut-set: where it flows
+// through a large resistance, as that of a winding which only 1e10 ohm ties to ground, the voltage behind it would be
+// 1e10 ohm times load currents that cancel; dropped at the port of a low impedance, it is read from the winding's own
+// current (left_to_cancel).
 static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states, const Matrix& inverse,
                                std::vector<int32_t>& dropped) {
     const auto& bl = BlasLapack::instance();
@@ -528,7 +531,13 @@ static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states
     }
 }
 
-// python: mna._reduce_struct (the choice of the redundant rows there)
+// The structural part of the index reduction (it depends on the MNA matrix G, so on the switch and diode states, not on
+// the CQ segments), per block (loop / cut-set / mixed): the rows, the left null basis, the free directions and the
+// redundant rows.  The left null vectors are the combinations of equations that a loop (on voltage rows; free: the loop
+// current) or a cut-set (on current rows; free: node potentials) makes redundant, from an elimination on the exact
+// stamps; one mixed block holds all where a null vector mixes both row types.  The rows to drop are those with the
+// largest shares in the constraints, then exchanged for others with which less cancels in the solution
+// (least_cancelling; mixed rows have no common unit).
 ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key) {
     const int32_t dim = G.rows;
     const auto rowV = net.row_types(key);
@@ -934,7 +943,6 @@ void impulse_charges(const CompiledNet& net, const ConfigKey& key, const double*
     // impulsive branch charges of a jump x_before -> x_after in configuration key (KCL in charge form on the
     // branches that can carry an impulse: C / CQ known, V / E, R = 0, SW / D at zero resistance, XF windings with their
     // ampere-turn balance; minimum-norm split); out = (diode index, forward charge) of the conducting r_on = 0 diodes.
-    // python: mna.impulse_charges
     out.clear();
     if (net.nd == 0) return;
     std::vector<int32_t> on_ideal;
@@ -1032,7 +1040,7 @@ void impulse_fluxes(const CompiledNet& net, const ConfigKey& key, const double* 
                     std::vector<std::pair<int32_t, double>>& out) {
     // impulsive node fluxes of a jump x_before -> x_after (KVL in flux form: inductor branches carry L di (the
     // inductance matrix of a coupled group), finite-voltage branches none, current-defined branches any; minimum-norm
-    // node fluxes); out = (diode index, forward flux) of the blocking diodes with r_off = inf.  python: mna.impulse_fluxes
+    // node fluxes); out = (diode index, forward flux) of the blocking diodes with r_off = inf.
     out.clear();
     if (net.nd == 0) return;
     const int32_t nn = net.nn;

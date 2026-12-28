@@ -30,11 +30,11 @@ private:
     std::vector<std::pair<int64_t, Matrix>> powers_;
 };
 
-// Output extras (Python options.py): exact_peaks, refine_moments, refine_samples; bit flags of the C API
+// Output extras (src/pwlsim/options.py): exact_peaks, refine_moments, refine_samples; bit flags of the C API
 enum : int32_t { EXTRA_EXACT_PEAKS = 1, EXTRA_REFINE_MOMENTS = 2, EXTRA_REFINE_SAMPLES = 4, EXTRAS_FULL = 7 };
 
 // An output expression y = c . Y z + c0 with the output extras of its query, and its rows on the state z in the
-// configurations the query meets, each formed once (python: record.Expression).  One thread uses it.
+// configurations the query meets, each formed once.  One thread uses it.
 class Expression {
 public:
     struct Slopes {
@@ -75,7 +75,7 @@ class OrdinaryPiece;
 class SimResult;
 
 // What the pieces take from their result for the extrema of an output: the propagator tables and states of a configuration
-// (the steps two states share are composed once), the extrema mesh; roots, states: the work done (python: result.PeakSearch)
+// (the steps two states share are composed once), the extrema mesh; roots, states: the work done
 class PeakSearch {
 public:
     struct Grid {
@@ -128,8 +128,9 @@ struct FourierIntegrals {
 // the kinds of pieces (c_api.h pwl_result_pieces_meta)
 enum : int32_t { PIECE_ORDINARY = 0, PIECE_STEPPED_ON_EXACT = 1, PIECE_PRECISE = 2, PIECE_SLIDING = 3 };
 
-// One recorded interval [ta, tb] with its end states za, zb, and what it answers (python: record.RecordedPiece, which
-// states the methods).  offsets are times from the start of the piece, states rows of N, extras the output extras in force.
+// One recorded interval [ta, tb] with its end states za, zb, and what it answers (duration() of a pulse shorter than an
+// ulp of ta is not tb - ta).  offsets are times from the start of the piece, states rows of N, extras the output extras in
+// force.
 class RecordedPiece {
 public:
     // the time a piece spends in a configuration and the integrals of a current i and a voltage v there
@@ -262,7 +263,7 @@ private:
 };
 
 // One configuration on tables from the exact stamps: its integrals, and its outputs where they cancel, on the pair
-// trajectory from the pair start of the interval, in pair arithmetic (python: record.PrecisePiece, the same operations).
+// trajectory from the pair start of the interval, in pair arithmetic.
 class PrecisePiece : public OrdinaryPiece {
 public:
     // d: the propagator the interval was stepped on; end: empty for binary64 stepping, whose later states are read on the
@@ -305,7 +306,7 @@ protected:
     double chain_bound(const Expression&) const override { return 0.0; }
 
 private:
-    // the pair states of the piece at offsets, the leading steps of the last one kept (python: record._PairSampler)
+    // the pair states of the piece at offsets, the leading steps of the last one kept
     class Sampler {
     public:
         explicit Sampler(const PrecisePiece& piece) : piece_(piece) {}
@@ -342,7 +343,7 @@ private:
     bool hidden(const Expression& y, PeakSearch& search) const;
 };
 
-// A Filippov sliding segment on k surfaces (python: record.SlidingPiece): algs are its 2^k configurations (bit i of the
+// A Filippov sliding segment on k surfaces: algs are its 2^k configurations (bit i of the
 // index: surface i on its second side); outputs are the averages sum_b w_b y_b, squares / products the averages of the
 // squares / products; integrals by composite Gauss-Legendre quadrature on the nodes of its panels; extrema at the ends and
 // the stationary points along the flow.

@@ -94,7 +94,7 @@ public:
 
     // Complex Schur form A = Q T Q^H of a real matrix (colA n x n, column-major, unchanged) from its real Schur form
     // (dgees, jobvs='V', sort='N'): every 2 x 2 block of a complex pair is made upper triangular by the unitary rotation
-    // whose first row is the block's eigenvector of the eigenvalue with Im > 0 (python: config.complex_schur).  colT,
+    // whose first row is the block's eigenvector of the eigenvalue with Im > 0.  colT,
     // colQ: n x n column-major
     bool schur_complex_of_real(int32_t n, const double* colA, std::complex<double>* colT,
                                std::complex<double>* colQ) const;

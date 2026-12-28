@@ -42,11 +42,10 @@ bool has_voltage_loop(const CompiledNet& net, const Matrix& G) {
 }
 
 // ---- pairs (hi, lo) of binary64 matrices: hi + lo with |lo| <= ulp(hi) / 2, built from the error-free
-// transformations (two-sum, Dekker's exact product); every operation is accurate to PAIR_UNIT (pwlsim/precise.py, the
-// same operations in the same order)
+// transformations (two-sum, Dekker's exact product); every operation is accurate to PAIR_UNIT
 using Pair = PairMatrix;
 
-// (budget) refinements of a certified solution with exact residuals (python: precise.CERTIFIED_REFINEMENTS)
+// (budget) refinements of a certified solution with exact residuals
 constexpr int32_t CERTIFIED_REFINEMENTS = 8;
 
 inline void two_sum(double a, double b, double& s, double& e) {
@@ -364,7 +363,7 @@ bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G
     const Matrix& direct = local_rows ? dd : net.Ddir;
     Pair a = exact_stamps(net, G), w = pair_rows(rhs);
     if (reduction) {
-        // the redundant equations replaced by the rates (y^T Sx) x' = 0 (python: precise.physical_equations)
+        // the redundant equations replaced by the rates (y^T Sx) x' = 0
         for (const auto& blk : reduction->blocks) {
             const int32_t rows = static_cast<int32_t>(blk.ri.size()), k = blk.Yb.cols;
             Pair left(k, rows), states(rows, n);
@@ -679,7 +678,7 @@ size_t SlowBounds::nbytes() const {
 namespace {
 
 // |P| |M| |P| (state rows) of the slow projector P of M at the limit; k: the number of eigenvalues selected; false on a
-// LAPACK failure.  moduli: the eigenvalue moduli of the Schur form (python: precise.slow_bound)
+// LAPACK failure.  moduli: the eigenvalue moduli of the Schur form
 bool slow_bound(const CompiledNet& net, const Matrix& M, double limit, Matrix& out, int32_t& k,
                 std::vector<double>& moduli) {
     const int32_t n = net.n, N = M.rows;
@@ -771,7 +770,7 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
         int32_t k = 0;
         std::vector<double> moduli;
         // a LAPACK failure (the reordering or the Sylvester solve: an eigenvalue at the limit to rounding) gives no
-        // estimate: the tables from the exact stamps (python: precise.structural_error)
+        // estimate: the tables from the exact stamps
         const bool ok = slow_bound(net, M, limit, own, k, moduli);
         if (cache && !moduli.empty()) {
             // stored under the count the lookup takes (the moduli of the first Schur form)
@@ -807,7 +806,17 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
     Matrix scaled;
     std::vector<double> dr, dc;
     if (!equilibrate(G, scaled, dr, dc)) return false;
-    // python: precise.certified_solve (the same operations in the same order; the derivation of the bound there)
+    // The certificate is a Neumann series: X the pair inverse (pair_solve of the identity), R = I - A X in pair
+    // arithmetic; every entry of I - A X is bounded by |R_hi| + |R_lo| + (N + 1)^2 u^2 / (1 - N u)^2 (|A| |X|)_ij (the
+    // componentwise bound of the pair product, pair_product_rounding; the accurate sum's 3 u^2 |R| is below the rounding of
+    // the bound itself), plus the uncertainty of the physical matrix times |X|: per nodal coefficient u^2 |G + low|
+    // (rounding of the reciprocal remainders, one sign per entry) + u |low| (rounding of their sum) + (n_out + 1) 2^-1074
+    // (at most n_out + 1 terms, each rounded in the subnormal range by half of 2^-1074 at most; every resistor stamp has
+    // outputs, so n_out bounds the stamps of a coefficient).  The matrix is certified when every row sum of the bound is
+    // below 1/2: that sum is one of at most 2 N + 4 rounded binary64 terms (relative error below (2 N + 4) u), so the true
+    // row sums are below 1 and the series converges.  The solution is refined with residuals computed exactly until every
+    // correction is within PAIR_UNIT of its column's largest entry; one that does not settle within CERTIFIED_REFINEMENTS
+    // steps leaves the matrix uncertified.
     const int32_t n = G.rows, m = rhs.cols, nn = net.nn;
     const double u = 0x1p-53;
     Pair a = exact_stamps(net, G);
@@ -1054,7 +1063,7 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
 namespace {
 
 // halvings of a duration to a step of norm <= 1/4: the largest row or column sum of |M| (each sum in index order) plus a
-// rate, times the duration (python: precise._moment_depth)
+// rate, times the duration
 int32_t moment_depth(const PairMatrix& M, double duration, double rate = 0.0) {
     const int32_t N = M.rows();
     double norm = 0.0;
@@ -1086,7 +1095,7 @@ void entries_over(PairMatrix& a, double k) {
         pair_divide(a.hi.data[i], a.lo.data[i], k, 0.0, a.hi.data[i], a.lo.data[i]);
 }
 // values (m x 2 K: the real parts of K columns, then their imaginary parts) times the complex factors (1 x 2 K) of the
-// columns (python: precise._pair_turned)
+// columns
 PairMatrix turned(const PairMatrix& factors, const PairMatrix& values) {
     const int32_t K = values.cols() / 2;
     PairMatrix out(values.rows(), values.cols());

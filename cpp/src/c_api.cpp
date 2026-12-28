@@ -515,7 +515,7 @@ void write_json_str(std::ostringstream& os, const std::string& s) {
 void write_json_num(std::ostringstream& os, double v) {
     if (std::isfinite(v)) {
         // shortest form that round-trips is not needed; 17 significant digits do. A value with an integral
-        // printout ("0", "3") must still read back as a Python float, as the Python engine's info holds floats
+        // printout ("0", "3") must still read back as a Python float: info holds floats
         char buf[40];
         const int len = std::snprintf(buf, sizeof(buf), "%.17g", v);
         os << buf;
@@ -1306,7 +1306,7 @@ int32_t pwl_test_certified_solve(PwlEngineHandle* eng, const int32_t* key, int32
     });
 }
 
-// circulating registers (python DiscreteNet.circulating): state indices and zero-separated labels, held as conserved
+// circulating registers: state indices and zero-separated labels, held as conserved
 // quantities in a periodic steady state; call after pwl_engine_set_conservation_graph
 int32_t pwl_engine_set_held_registers(PwlEngineHandle* eng, int32_t count, const int32_t* x, const char* names_z) {
     if (!eng || !eng->net || count < 0) return pwlsim::PWL_ERR_INPUT;
@@ -1323,7 +1323,7 @@ int32_t pwl_engine_set_held_registers(PwlEngineHandle* eng, int32_t count, const
     }
 }
 
-// the mode blocks of the compiled network (python segments.SegmentBlock): per block ints (kind 0 clamped integrator /
+// the mode blocks of the compiled network: per block ints (kind 0 clamped integrator /
 // 1 rate limiter, state index of kind 4) and reals (3 parameters: gain, lower, upper / rise, fall, 0; the input's
 // constant; its n_out coefficients over the outputs), the names zero-separated.  The modes take the key positions
 // after the CQ segments; called right after pwl_engine_create, before any configuration is built.
@@ -1360,7 +1360,7 @@ int32_t pwl_engine_set_mode_blocks(PwlEngineHandle* eng, int32_t count, const in
     });
 }
 
-// circuit graph of the structural conserved quantities (python conserved.conservation_graph); nodes_z: the
+// circuit graph of the structural conserved quantities; nodes_z: the
 // node names, zero-separated; fe_names_z: the flux-edge element names.  Stored with the compiled network.
 int32_t pwl_engine_set_conservation_graph(
     PwlEngineHandle* eng, int32_t n_nodes, const char* nodes_z,
@@ -1407,7 +1407,7 @@ int32_t pwl_engine_set_sources(PwlEngineHandle* eng, const double* u_vec, int32_
     });
 }
 
-// generators of the time-varying sources: layout and schedules (python: waveforms.GenSpec), uploaded
+// generators of the time-varying sources: layout and schedules (waveforms.GenSpec), uploaded
 // whenever a law, a hold or the compiled network changes.  Per generator g: offset / dim / mode (0 one-shot, 1 by
 // period, 2 by frequency) / td / P / f / held / act_jump; blocks blk_off[g]..blk_off[g+1] (type 0 Jordan (p1 = lambda,
 // len), 1 rotation (p1 = alpha, p2 = omega)); knots knot_off[g]..knot_off[g+1] with jump flags, their vectors (K x dim,
@@ -1796,7 +1796,7 @@ int32_t pwl_engine_set_extras(PwlEngineHandle* eng, int32_t flags) {
     return PWL_STATUS_OK;
 }
 
-// (compatibility) the runtime module settings (types.hpp; python constants.CORE_TUNABLES order)
+// the runtime module settings (types.hpp; constants.CORE_TUNABLES order)
 static double* const k_tunables[] = {
     &pwlsim::EVENT_RELATIVE_TOLERANCE, &pwlsim::RESOLUTION_RELATIVE_TOLERANCE, &pwlsim::CIRCUIT_SCALE_FLOOR,
     &pwlsim::UNARMED_THRESHOLD_FACTOR, &pwlsim::NEAR_IDEAL_NOISE_FACTOR, &pwlsim::NEAR_IDEAL_CURRENT_FRACTION,
@@ -2286,7 +2286,7 @@ std::string serialize_periodic_info_json(
         os << ",\"events_per_period\":" << info.events_per_period;
         os << ",\"symmetry\":" << (info.symmetry ? "true" : "false");
         if (info.has_search) {
-            // python info['orbit_search'] (route / orbit added by the binding)
+            // info['orbit_search'] (route / orbit added by the binding)
             os << ",\"orbit_search\":{\"left\":[";
             for (size_t q = 0; q < info.search_left.size(); ++q) {
                 const auto& L = info.search_left[q];

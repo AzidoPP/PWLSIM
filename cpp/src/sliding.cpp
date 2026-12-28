@@ -1,4 +1,4 @@
-// Filippov sliding flow (python: pwlsim.sliding); see sliding.hpp
+// Filippov sliding flow; see sliding.hpp
 #include "pwlsim/sliding.hpp"
 #include "pwlsim/types.hpp"
 #include "pwlsim/blas_lapack.hpp"
@@ -183,7 +183,7 @@ struct ExitValues {
     }
 };
 
-// the eigenvalues of the exact flow of a mode whose modes the motion from z0 contains (python: SlidingMode._modes)
+// the eigenvalues of the exact flow of a mode whose modes the motion from z0 contains
 std::vector<std::complex<double>> excited_modes(const SlidingMode& mode, const std::vector<double>& z0) {
     using C = std::complex<double>;
     const int32_t N = mode.N;
@@ -246,9 +246,9 @@ std::vector<double> opening_intervals(const std::vector<std::complex<double>>& m
 
 // the first exit of the functions rows z + offsets along z' = MS z: read SLIDING_PERIOD_SAMPLES times per period of the
 // fastest oscillation that has not decayed and at least SLIDING_SAMPLES times, at dyadic points of the first step, the
-// minimum between two points where the slopes admit one, each zero bisected on the exact flow (python:
-// SlidingMode._first_linear_exit).  live: the functions watched; arms: per function the one it arms, or -1 (a function
-// that ends the segment); armed(j): called when function j has handed over
+// minimum between two points where the slopes admit one, each zero bisected on the exact flow.  live: the functions
+// watched; arms: per function the one it arms, or -1 (a function that ends the segment); armed(j): called when function
+// j has handed over
 struct LinearExit {
     const Matrix& MS;
     const Matrix& rows;
@@ -583,7 +583,7 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
             for (int32_t c = 0; c < N; ++c) Dz(r, i) += dM[i](r, c) * z[c];
     const Matrix G = matmul(C, Dz);
     // C D regular, judged after scaling every surface and every switching direction to a unit diagonal: the ratio of the
-    // surfaces' speeds (two converters of different time scale) is no coupling (python: SlidingMode._check_gain)
+    // surfaces' speeds (two converters of different time scale) is no coupling
     std::vector<double> own(k);
     for (int32_t i = 0; i < k; ++i) {
         own[i] = std::sqrt(std::abs(G(i, i)));
@@ -618,7 +618,6 @@ bool SlidingMode::init(const std::vector<Matrix>& Ms_, const Matrix& C_, const s
     } else {
         // the shortest way onto the surfaces in the metric of the switching directions D_i z of all states of the
         // scale: it moves what the switchings move, and stays regular where C D(z) vanishes along the segment
-        // (python: SlidingMode.onto)
         Matrix Vt(k * N, N, 0.0);
         for (int32_t i = 0; i < k; ++i)
             for (int32_t c = 0; c < N; ++c)
@@ -831,7 +830,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     std::vector<double> v0;
     ex.eval(z0.data(), v0);
     // the functions watched from the start: a guard that stands on its exit there is read as zero whatever the sign of its
-    // rounding (a segment that follows one ended by this guard; python: SlidingMode._exit_functions)
+    // rounding (a segment that follows one ended by this guard)
     std::vector<bool> live(v0.size());
     for (size_t q = 0; q < v0.size(); ++q) {
         double rounding = 0.0;
@@ -884,7 +883,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
         }
     };
     // first exit of the flow in (t0, t1]: bracketed between m equal sub-intervals, bisected to SLIDING_ROOT_RTOL of the
-    // segment; false when there is none (python: SlidingMode._first_exit)
+    // segment; false when there is none
     auto first_exit = [&](const std::function<void(double, double*)>& flow, double t0, double t1, int32_t m,
                           double& tau, int32_t& which) {
         std::vector<double> zz(N), v;

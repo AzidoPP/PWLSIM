@@ -1,8 +1,8 @@
 #pragma once
 
 // Mode blocks (clamped integrator, rate limiter): the rows of a configuration's modes, their guards, the departures of
-// the instantaneous solver and the anchors of a run.  The rules, their order and their constants are those of the
-// Python twin src/pwlsim/segments.py (module docstring).
+// the instantaneous solver and the anchors of a run.  The module docstring of src/pwlsim/segments.py, which builds the
+// network of the elements, states the rules, their order and their constants.
 
 #include "pwlsim/config.hpp"
 #include "pwlsim/mna.hpp"

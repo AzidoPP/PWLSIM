@@ -24,8 +24,7 @@ struct PendingAction {
 
 // What a run has ahead of it: the gate edges of the period schedule and the clocks, the delayed actions still to come and
 // the events of the time-varying sources.  A change is due at an instant t when it lies at most width (the timing
-// tolerance) after it, so that a delayed write a rounding step after a clock edge acts at the edge's instant (python:
-// schedule.Schedule).
+// tolerance) after it, so that a delayed write a rounding step after a clock edge acts at the edge's instant.
 struct Schedule {
     std::vector<GateEdge> edges;             // in time order
     size_t next_edge = 0;

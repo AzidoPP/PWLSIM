@@ -1,6 +1,6 @@
 #pragma once
-// Number and list formatting that reproduces Python's text forms, so that messages of the C++ core read
-// exactly like those of the Python engine ('%g', '%.12g', '%.2e', str(float), repr(list of str)).
+// Number and list formatting in Python's text forms: the messages of the core read as Python's own would
+// ('%g', '%.12g', '%.2e', str(float), repr(list of str)).
 
 #include <charconv>
 #include <cmath>

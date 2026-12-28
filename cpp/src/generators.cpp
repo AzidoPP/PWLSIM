@@ -1,7 +1,5 @@
 // generator states of time-varying sources: closed-form anchors and the merged event stream.
-// python: src/pwlsim/waveforms.py (GenSpec.anchor / next_event, local_time_period / local_time_freq, SourceGroup,
-// _SourceCursor) -- the same operations in the same order.
-
+// src/pwlsim/waveforms.py states the laws and packs the uploaded data (GenSpec, SourceGroup).
 #include "pwlsim/generators.hpp"
 
 #include <algorithm>
@@ -158,7 +156,7 @@ void SourceGenerator::left(double t, double tol, double width, double* w) const 
         return;
     }
     if (td > 0.0 && t - width <= td) {
-        // before a positive delay the law holds its value (python: GenSpec.left)
+        // before a positive delay the law holds its value
         for (int32_t i = 0; i < dim; ++i) w[i] = before[i];
         return;
     }

@@ -312,17 +312,17 @@ typedef struct PwlRunOptions {
     int32_t precision;     // Simulator.precision: 1 'required', 2 'fast', 3 'full' (config.hpp PRECISION_*); 0 refused
 } PwlRunOptions;
 
-// circuit graph of the structural conserved quantities (python: pwlsim.conserved.conservation_graph)
+// circuit graph of the structural conserved quantities (pwlsim.conserved.conservation_graph builds it)
 PWL_API int32_t pwl_engine_set_conservation_graph(
     PwlEngineHandle* eng, int32_t n_nodes, const char* nodes_z,
     int32_t n_ce, const int32_t* ce_a, const int32_t* ce_b, const int32_t* ce_sw, const int32_t* ce_mask,
     int32_t n_cap, const int32_t* cap_a, const int32_t* cap_b, const int32_t* cap_x, const double* cap_coef,
     int32_t n_fe, const int32_t* fe_a, const int32_t* fe_b, const int32_t* fe_sw, const int32_t* fe_mask,
     const int32_t* fe_ofs, const int32_t* fe_lx, const double* fe_lc, const char* fe_names_z);
-// circulating registers held in a periodic steady state (python: pwlsim.discrete.DiscreteNet.circulating)
+// circulating registers held in a periodic steady state (pwlsim.discrete.DiscreteNet.circulating)
 PWL_API int32_t pwl_engine_set_held_registers(PwlEngineHandle* eng, int32_t count, const int32_t* x,
                                               const char* names_z);
-// mode blocks (python: pwlsim.segments): per block ints (kind 0 clamped integrator / 1 rate limiter, state index) and
+// mode blocks (pwlsim.segments): per block ints (kind 0 clamped integrator / 1 rate limiter, state index) and
 // reals (gain, lower, upper / rise, fall, 0; the input's constant; n_out input coefficients); their modes take the key
 // positions after the CQ segments (key length nsw + nd + ncq + count)
 PWL_API int32_t pwl_engine_set_mode_blocks(PwlEngineHandle* eng, int32_t count, const int32_t* ints,
@@ -340,7 +340,7 @@ PWL_API int32_t pwl_engine_set_generators(
     const double* vec_flat, const double* before_flat);
 
 // the discrete layer of the network (clock streams, logic nodes, sampled blocks with held registers of state kind 5,
-// comparator bits, initial bits): an int32 and a float64 array in the layout of python pwlsim.discrete.DiscreteNet.pack;
+// comparator bits, initial bits): an int32 and a float64 array in the layout of pwlsim.discrete.DiscreteNet.pack;
 // n_int = 0 removes it
 PWL_API int32_t pwl_engine_set_discrete(PwlEngineHandle* eng, const int32_t* ints, int32_t n_int,
                                         const double* reals, int32_t n_real);
@@ -456,7 +456,7 @@ PWL_API int32_t pwl_result_value(const PwlResultHandle* res, const double* coef,
 // Output extras: bit 1 exact_peaks, 2 refine_moments, 4 refine_samples (7 = 'full', 0 = 'search').
 // peak mode: -1 the result's exact_peaks switch, 0 sampled (largest sampled value), 1 exact; ncand as Python peak().
 PWL_API int32_t pwl_engine_set_extras(PwlEngineHandle* eng, int32_t flags);
-// (compatibility) process-wide module settings (python constants.CORE_TUNABLES order, n = 8), set before every call
+// process-wide module settings (the order of pwlsim.constants.CORE_TUNABLES, n = 9), set before every call
 PWL_API int32_t pwl_set_tunables(const double* values, int32_t n);
 PWL_API int32_t pwl_get_tunables(double* out, int32_t n);
 PWL_API int32_t pwl_result_get_extras(const PwlResultHandle* res);

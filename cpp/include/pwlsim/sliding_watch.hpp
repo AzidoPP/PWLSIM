@@ -1,5 +1,5 @@
 #pragma once
-// Sliding in a run (python: pwlsim.sliding_watch): the watch that recognises comparators that chatter on their thresholds, the
+// Sliding in a run: the watch that recognises comparators that chatter on their thresholds, the
 // choice of the surfaces, the segment and its exit.  The motion itself is SlidingMode's (sliding.hpp).
 #include "pwlsim/instant.hpp"
 #include "pwlsim/integrate.hpp"
@@ -62,7 +62,7 @@ struct SlidingGroup {
     bool has(const EventId& e) const { return e == a || e == b; }
 };
 
-// python sliding_watch.SlidingWatch: event steps of one trigger firing each, grouped by surface (a trigger and its partner,
+// SlidingWatch: event steps of one trigger firing each, grouped by surface (a trigger and its partner,
 // whose guard is the same function with the opposite sign); a group's steps alternate when each reverses the
 // switching of the one before, still when every state is within SLIDING_STATE_FRACTION of its scale of the group's
 // previous step and its rate times the dwell within the same fraction.  After SLIDING_ENTRY still alternations of a
@@ -97,14 +97,13 @@ struct SlidingWatch {
     void push(const std::shared_ptr<SlidingStep>& st, const Alg& a, const std::vector<double>& scale);
 
     // whether z lies on the surface of a group: its guards in configuration a within the band an alternation moves in
-    // (python: SlidingWatch.on_surface)
     static bool on_surface(const SlidingGroup& g, const Alg& a, const double* z, const double* viq);
 
     std::string pair_names(const SlidingGroup& g) const;
 
     // a scheduled instant at t left the state z in configuration a: a surface whose segment ended there and on which the
     // state still lies holds at the state after it (the time sources' generators re-anchored; a reference that stepped
-    // has moved the surface away); an alternation from before the instant is forgotten (python: SlidingWatch.instant)
+    // has moved the surface away); an alternation from before the instant is forgotten
     void instant(double t, const std::vector<double>& z, const Alg& a, const double* viq);
 
     bool ready() const {
@@ -116,15 +115,15 @@ struct SlidingWatch {
         std::shared_ptr<SlidingStep> step, entry;
     };
     // the ready group first, then every group whose last step is still with respect to the last step; the entry
-    // step of each: the first crossing of its alternation (python SlidingWatch.surfaces)
+    // step of each: the first crossing of its alternation
     std::vector<Surface> surfaces(const std::vector<double>& scale) const;
 
     // the surfaces that a segment ended at t (within the time tolerance width) left held, with the time since which each is
-    // held (python SlidingWatch.held)
+    // held
     std::vector<std::pair<SlidingGroup, double>> held(double t, double width) const;
 
     // after a segment on the surfaces `pairs`: those of them that still hold (keep) stay known at the exit state, and so
-    // does the alternation of the other groups (python SlidingWatch.carry)
+    // does the alternation of the other groups
     void carry(const std::vector<std::pair<SlidingGroup, std::shared_ptr<SlidingStep>>>& keep,
                const std::vector<SlidingGroup>& pairs, double t, const std::vector<double>& z,
                const std::vector<double>& rate, const ConfigKey& key, const std::vector<int32_t>& gv);
@@ -162,20 +161,19 @@ struct SlidingSegment {
 
 // the trigger that stands for the guards `rows` of configuration a that fired in one step: the first of them where they are
 // triggers on one function of the state, their thresholds closer than the event loop resolves (two comparators on one
-// input); none otherwise (python: sliding_watch.one_crossing)
+// input); none otherwise
 std::optional<EventId> one_crossing(const Alg& a, const std::vector<int32_t>& rows, const double* z,
                                            const double* viq);
 
 // the sliding segment of the chattering surfaces of the watch: the ready surface with every other surface that chatters in
-// the same stretch, then alone; none where neither can be formed, the watch then holds the reason (python:
-// sliding_watch.enter_sliding)
+// the same stretch, then alone; none where neither can be formed, the watch then holds the reason
 std::optional<SlidingSegment> enter_sliding(Run& run, const std::vector<double>& scale);
 
 // the segment that goes on after an event at the end of one, on the surfaces it left held.  What the switching of a
 // surface changes is read by firing the trigger of its pair whose gate does not hold the trigger's value yet: the logic
 // network settles and the configuration is resolved at the state, which does not move.  None where a surface is not on
 // zero any more, where its switching changes nothing, starts a delayed action or clocks a register, or where no segment
-// is formed: the alternation of the comparators then decides (python: sliding_watch.resume_sliding)
+// is formed: the alternation of the comparators then decides
 std::optional<SlidingSegment> resume_sliding(Run& run, const std::vector<std::pair<SlidingGroup, double>>& held);
 
 // propagate the sliding segment seg, which replaces the alternation after its entry and the interval that opened there, to
@@ -183,7 +181,7 @@ std::optional<SlidingSegment> resume_sliding(Run& run, const std::vector<std::pa
 // so the state alone chooses them, and one that returns after a period has the same bits: lam_i = 1 leaves surface i into
 // its side B, a guard goes on from the first sides on which its function rises (it rises along their mean), every other
 // surface is on its side A.  The surfaces' triggers are not suppressed at the exit; those of a surface left at lam_i = 0 / 1
-// are armed.  A guard that ended the segment is the event there (located_event) (python: sliding_watch.slide_segment)
+// are armed.  A guard that ended the segment is the event there (located_event)
 void slide_segment(Run& run, SlidingSegment& seg);
 
 } // namespace pwlsim

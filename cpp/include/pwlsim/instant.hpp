@@ -1,5 +1,5 @@
 #pragma once
-// An instant of a run (python: pwlsim.instant): a time at which gates, registers or source generators change, or guards cross,
+// An instant of a run: a time at which gates, registers or source generators change, or guards cross,
 // and the configuration, the comparators, the logic network and the constraints have to agree again.  A state event, a
 // scheduled instant and the start of a run (start_instant) state what changes (Instant); resolve_instant treats them alike:
 // the network, the comparators and the logic network answer in this order, with the sensed gates
@@ -29,13 +29,13 @@ struct RunContext;
 struct IntervalResult;
 class RecorderSink;
 
-// of the period: a scheduled change this near the end of a run belongs to the next run (python: BOUNDARY_RTOL)
+// of the period: a scheduled change this near the end of a run belongs to the next run
 constexpr double BOUNDARY_RTOL = 1e-12;
 
 using EventSet = std::unordered_set<EventId, EventIdHash>;
 using EventList = std::vector<std::pair<int32_t, int32_t>>;       // (kind, element) of the events a recorder is told
 
-// What an interval is handed where it starts (python: instant.Carry)
+// What an interval is handed where it starts
 struct Carry {
     // what lies between the arming and the start: Instant, changes of an instant (a trigger stays armed while it is below
     // zero or rising); SameFlow, an instant that only re-anchored the source generators (the diode guards stay armed on the
@@ -57,7 +57,7 @@ struct Bracket {
     const double* hi = nullptr;
 };
 
-// How the configuration at one instant is decided (integrate.hpp RunContext::resolve; python: instant.Decision)
+// How the configuration at one instant is decided (integrate.hpp RunContext::resolve)
 struct Decision {
     bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
     bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
@@ -71,7 +71,7 @@ struct Decision {
     Bracket bracket = {};
 };
 
-// a gradient that moves the time (null: not known, or no sensitivity) (python: instant.moves_time)
+// a gradient that moves the time (null: not known, or no sensitivity)
 bool moves_time(const std::vector<double>* gradient);
 
 // one step of a simultaneous change: the guards `rows` of one common time, or the gate writes of one time gradient
@@ -86,7 +86,7 @@ struct TransitionStep {
 // sampled blocks clocked at an instant, each with the configuration it reads the state in
 using ClockedBlocks = std::vector<std::pair<int32_t, std::shared_ptr<const Alg>>>;
 
-// What changes at one time and what stood before it (python: instant.Instant)
+// What changes at one time and what stood before it
 struct Instant {
     // left limit: the configuration, the gates, the arming of its guards (empty: no history, that of a point)
     std::shared_ptr<const Alg> a = {};
@@ -114,7 +114,7 @@ struct Instant {
 // ---- constraints and sensitivity
 // enforce the algebraic constraints of configuration a on the state and the sensitivity of the run.  strict: a violation
 // beyond rounding (and the change across the bracket of the event) means that the configuration change would need a state jump:
-// refused (python: instant.project_state)
+// refused
 // reached: the pair state that the solver went on to at the instant from the pair state stood, which lies on these constraints
 // and takes the place of the projection
 void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket = {}, const PairState* reached = nullptr,
@@ -123,18 +123,17 @@ void project_state(Run& run, const Alg& a, bool strict, const Bracket& bracket =
 // ---- the triggers that fired
 // drop from the suppressed triggers those whose function in configuration a is back at zero (within its event tolerance)
 // and does not rise at z (field: the state's rate where it is not the configuration's own): its next rise is a new
-// crossing.  One that turned above zero has not come back: it stays suppressed until it does (python: release_turned)
+// crossing.  One that turned above zero has not come back: it stays suppressed until it does
 void release_turned(std::unordered_set<EventId, EventIdHash>& suppress, const Alg& a, const double* z,
                     const double* viq, const double* field = nullptr);
 
 // the triggers whose function in configuration a stands above the unarmed band at z: a run that starts there has their
-// crossing behind it, and they wait for their function to come back to zero like one that fired in the run (python:
-// instant.standing_above)
+// crossing behind it, and they wait for their function to come back to zero like one that fired in the run
 std::vector<EventId> standing_above(const Alg& a, const double* z, const double* viq);
 
 // the suppressed triggers a run that starts at z in configuration a has to be told: not those whose function has risen
 // well above the unarmed band (a trigger that fired unarmed stands at its edge), which it finds by itself.  The
-// discrete state of an orbit holds this set, at both ends of the period (python: instant.stated_suppression)
+// discrete state of an orbit holds this set, at both ends of the period
 template <class Events>
 std::vector<EventId> stated_suppression(const Events& suppress, const Alg& a, const double* z, const double* viq) {
     std::vector<EventId> out;
@@ -154,29 +153,29 @@ std::vector<EventId> stated_suppression(const Events& suppress, const Alg& a, co
 // the trigger whose guard in configuration a is the function of trigger id with the opposite sign, up to a hysteresis the
 // event loop cannot resolve: thresholds (constant coordinates: rows of M zero) closer than the unarmed band are one
 // surface.  Of several (two comparators on one input) the one that writes the gate of id back, which makes the
-// alternation, then the one with the nearest threshold, then the first (python: instant.trigger_partner)
+// alternation, then the one with the nearest threshold, then the first
 std::optional<EventId> trigger_partner(const Alg& a, const EventId& id, const double* z, const double* viq,
                                        const std::vector<TriggerDef>& triggers);
 
 // the comparator bits of a gate vector given with a start state, at the left limit z of the start: a bit its input
 // contradicts by more than the guard's event tolerance (a gate vector carried over from another state, as an orbit
 // solver's iterate) takes the level of its input, and the logic network settles on it, as at a fresh start; key follows the
-// bits; the sampled blocks they clock are appended to clocked (python: instant.correct_comparators)
+// bits; the sampled blocks they clock are appended to clocked
 void correct_comparators(Run& run, ConfigKey& key, const double* z, std::vector<int32_t>& gv, ClockedBlocks& clocked);
 
 // ---- the changes of an instant
 // the generators of the time-varying sources take their states in z, at the time of the run: in its state and increments and
-// in its unrounded states (an empty one: none) (python: instant.set_generators)
+// in its unrounded states (an empty one: none)
 void set_generators(Run& run, const std::vector<double>& z, std::initializer_list<PairState*> unrounded = {});
 
 // the writes that change a gate (or share their gate with another write of the instant)
 std::vector<PendingAction> effective_writes(const std::vector<PendingAction>& writes, const std::vector<int32_t>& gv_old);
 
-// gate writes grouped by their time gradient: one step per independent time (python: instant.write_steps)
+// gate writes grouped by their time gradient: one step per independent time
 std::vector<TransitionStep> write_steps(const std::vector<PendingAction>& writes);
 
 // apply the clock edges and delayed actions due at the time of the run to its gates (Schedule::take_gates, whose writes it
-// returns); an action without a time gradient marks the sensitivity (python: instant.collect_due_gates)
+// returns); an action without a time gradient marks the sensitivity
 std::vector<PendingAction> collect_due_gates(Run& run);
 
 // the run passes an instant.  run.gv: the gates after the edges, the actions and the triggers that crossed.
@@ -186,11 +185,11 @@ std::vector<PendingAction> collect_due_gates(Run& run);
 // (strictly where it does not jump) and rec records the event.  The next round starts with the register writes of the blocks
 // that comparators and logic nodes clocked, and with the jump of an initial value onto its constraints.  What the interval
 // after the instant is handed goes to run.carry: the arming of the guards is carried through all rounds, a guard that a jump
-// left on zero, falling, still crosses at a later one (python: instant.resolve_instant)
+// left on zero, falling, still crosses at a later one
 void resolve_instant(Run& run, Instant instant, RecorderSink* rec);
 
 // the time gradient of an instant with these write steps: that of the only one, that of a fixed time without any, none where
-// there are several or it is not known (python: instant.instant_gradient)
+// there are several or it is not known
 std::optional<std::vector<double>> instant_gradient(const Run& run, const std::vector<TransitionStep>& steps);
 
 // ---- a state event
@@ -198,43 +197,41 @@ std::optional<std::vector<double>> instant_gradient(const Run& run, const std::v
 // configuration unchanged to rounding: the source law's derivative changes, its value does not): the generators take their
 // right-limit law first (set_generators), so that the derivative ladder of the instantaneous solver decides the configuration
 // with the law that follows the corner.  A value step keeps its order (the source event follows with its projection and
-// trigger jump crossing).  end: the interval with the event, whose unrounded states take them too (python:
-// instant.anchor_source_corner)
+// trigger jump crossing).  end: the interval with the event, whose unrounded states take them too
 void anchor_source_corner(Run& run, const Alg& a, IntervalResult& end);
 
 // the actions of the guards `rows` of configuration a that crossed: the modes they change in the key returned, the gate
-// writes of the triggers (in run.gv) or their delayed actions (python: instant.apply_state_actions)
+// writes of the triggers (in run.gv) or their delayed actions
 ConfigKey apply_state_actions(Run& run, const Alg& a, const std::vector<int32_t>& rows);
 
 // the time gradient of the state event ev with the guards `rows` of configuration a, for the delayed actions and the register
-// writes that start there: that of the earliest crossing, none where it defines no time (or without a sensitivity) (python:
-// instant.event_time_gradient)
+// writes that start there: that of the earliest crossing, none where it defines no time (or without a sensitivity)
 std::optional<std::vector<double>> event_time_gradient(const Run& run, const Alg& a, const EventCrossing& ev,
                                                        const std::vector<int32_t>& rows);
 
 // the run ends at its section, in configuration a: the sensitivity is projected onto it.  An action of the section
 // trigger without delay belongs to the section instant: its gate write and, with a discrete layer, the answers to it (an
 // integrator reset by the section comparator); the projected state carries the section's time dependence, so the writes and
-// the actions they schedule have no further time gradient (python: instant.section_instant)
+// the actions they schedule have no further time gradient
 void section_instant(Run& run, const std::shared_ptr<const Alg>& a);
 
 // ---- a scheduled instant
 // whether the scheduled changes due at t jump the state: a source event that is a value step or a corner, or a clock edge /
-// delayed write that clocks a sampled block (python: instant.instant_jumps)
+// delayed write that clocks a sampled block
 bool instant_jumps(const Run& run, double t);
 
 // ---- the start of a run
 // the state with the generators at their left limits at the start of the run where they differ (t0 is a source knot that the
-// run before left to this one), else none (python: instant.left_sources)
+// run before left to this one), else none
 std::optional<std::vector<double>> left_sources(const Run& run);
 
 // the key at the left limit of the start of a run whose switches stood at these gates, resolved at the given state with the
 // sources at their left limits; none where the state has no network there (a current that only the edges at the start give a
-// path) (python: instant.network_before)
+// path)
 std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_t>& gates);
 
 // the instant a run starts at that continues from the configuration key0: the left limit, and the changes scheduled there,
-// which the gates of the run take (python: instant.start_instant).
+// which the gates of the run take.
 // Left limit: the given state, with the generator states at their left limits where t0 is a source knot.  The gates given
 // are those of the left limit (left) or those after the changes.  From the latter a gate stood where its switch stands in
 // key0, whatever the schedule says (a trigger may have switched it before): one that the given gates hold at the other level
@@ -245,7 +242,7 @@ std::optional<ConfigKey> network_before(const Run& run, const std::vector<int32_
 // that stands on its zero, rising, has its crossing due here
 Instant start_instant(Run& run, const ConfigKey& key0, bool left);
 
-// the initial value of a run (python: instant.consistent_start).  The configuration at the start state is the instantaneous
+// the initial value of a run.  The configuration at the start state is the instantaneous
 // solver's decision, jumps included: it enters a configuration whose loop / cut-set constraints the start state violates only
 // where the ideal pairs carry their impulses forward.  This projects onto the constraints of the chosen configuration and
 // re-solves at the projected state until the configuration is stable.  A jump into a configuration the solver entered by

@@ -118,7 +118,7 @@ const Expression::Slopes& Expression::slopes(const Alg& alg) const {
 }
 
 const PairState& Expression::pair_row(const PairMatrix& Y) const {
-    // python: PreciseFlow.output_row: every column j pair_dot of the output rows' column j with the coefficients (low
+    // every column j pair_dot of the output rows' column j with the coefficients (low
     // words zero), then the constant added at the constant column (the accurate pair sum on every entry)
     auto [it, fresh] = pairs_.try_emplace(&Y);
     PairState& row = it->second;
@@ -428,7 +428,7 @@ void OrdinaryPiece::product_rows(const Rows& a, const Rows* b, bool refine, doub
     for (int32_t r = 0; r < rows; ++r) {
         double value = dot_n(fcols, left.projected.row(r), right.projected.row(r));
         // where the projection substantially amplifies the rounding of the shared factor: in the coordinates of the
-        // output itself (python: _output_basis)
+        // output itself
         const double ls = left.scale[r], lsig = left.signal[r], rs = right.scale[r], rsig = right.signal[r];
         if (refine && (ls > 32.0 * lsig || rs > 32.0 * rsig)) {
             const double *first = left.observed.row(r), *second = right.observed.row(r);
@@ -812,7 +812,7 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
         // The cells in which the rounding of y' = rd . z matters: it reaches the sign of y' at an end or y' has a root there,
         // and it moves the stationary value by more of y than binary64 is taken to hold (the criterion of a configuration's
         // arithmetic).  An error d of a slope that goes from r0 to r1 in a cell of width h moves it by h d^2 / (|r0| + |r1|),
-        // at most h d.  The slope is read by the reader there (python: _rough)
+        // at most h d.  The slope is read by the reader there
         std::vector<char> rough(nm - 1, 0);
         std::function<double(double)> read;
         if (y.refine_samples()) {
@@ -864,7 +864,7 @@ void OrdinaryPiece::extrema(const Expression& y, PeakSearch& search, std::vector
             ++search.roots;
             return cpp_brentq(evaluate, lo, hi, left, right, xtol, rtol);
         };
-        // The turning point of the derivative in the cell i (python: _turning_point): from the cell's left mesh
+        // The turning point of the derivative in the cell i: from the cell's left mesh
         // state, steps of the propagator tables (h 2^-l, l = 0 .. L: the base step repeated, then each finer level
         // once) are taken while the curvature row keeps the sign it has at the left end and the step stays inside
         // the cell: the last grid point of level L before its sign change, one table product per step.  mid: its
@@ -991,7 +991,7 @@ double OrdinaryPiece::chain_bound(const Expression& y) const {
     return 0.1 * MACHINE_EPSILON * generator().norm1() * duration() * magnitude(y);
 }
 
-// by the resolvent, or by the doubling chain where its error bound asks for it (python: Result.fourier)
+// by the resolvent, or by the doubling chain where its error bound asks for it
 void OrdinaryPiece::transform(const Expression& y, double at, FourierIntegrals& query) const {
     const int32_t N = net->N, nk = static_cast<int32_t>(query.kw.size());
     const auto& bl = BlasLapack::instance();
@@ -1116,7 +1116,7 @@ const PairState& PrecisePiece::mean() const {
     return mean_;
 }
 
-// int (row z) dt: the row at the pair mean times the duration, in pair arithmetic (python: _pair_linear)
+// int (row z) dt: the row at the pair mean times the duration, in pair arithmetic
 double PrecisePiece::integral(const PairState& row) const {
     return duration_ > 0.0 ? times(row_dot(row, mean()), duration_) : 0.0;
 }
@@ -1161,7 +1161,7 @@ OrdinaryPiece::Chained PrecisePiece::chain(const Expression& y, const std::vecto
 }
 
 double PrecisePiece::pair_product(const PairState& a, const PairState& b) const {
-    // python: _pair_products: a row that reads only states the configuration keeps constant (zero generator rows)
+    // a row that reads only states the configuration keeps constant (zero generator rows)
     // multiplies the other row's first moment; otherwise a^T W b times the duration, W the pair mean of z z^T
     auto constant = [&](const PairState& r) {
         return std::none_of(active_.begin(), active_.end(), [&](int32_t i) { return r.hi[i] != 0.0 || r.lo[i] != 0.0; });
@@ -1410,7 +1410,7 @@ void gauss_legendre8(double* x, double* w) {
 }
 
 // the intervals between the nodes ts (values vs of f there) in which a stationary point of sgn f can exceed the largest of
-// the values (python: record._peak_brackets)
+// the values
 std::vector<std::pair<double, double>> peak_brackets(const std::vector<double>& ts, const std::vector<double>& vs,
                                                      double sgn, const std::function<double(double)>& f) {
     double top = -INF, size = 0.0;
@@ -1577,8 +1577,7 @@ void SlidingPiece::values(const Expression& y, const double*, const double* stat
 }
 
 // the times t and values v of the least and the largest value of f over [0, duration]: the ends, the quadrature nodes (f there:
-// at_nodes) and the stationary points they bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece; python
-// smooth_extrema)
+// at_nodes) and the stationary points they bracket (golden section to SLIDING_EXTREMUM_RTOL of the piece)
 void SlidingPiece::extremes(const std::function<double(double)>& f, const std::vector<double>& at_nodes, double t[2],
                             double v[2]) const {
     const double tau = duration();
@@ -1780,8 +1779,7 @@ void Recorder::on_piece(
         // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
         // queries fetch it from the cache again (PeakSearch::tables)
         if (d->precise_M) {
-            // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included; python:
-            // record piece, math.fsum of the same terms)
+            // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included)
             ExactSum steps;
             const DD whole = exact_product(d->h, static_cast<double>(ksteps));
             steps.add(whole.hi);
@@ -1847,8 +1845,7 @@ void Recorder::on_piece(
             std::memcpy(blk.Z.row(s), z_k.data(), static_cast<size_t>(N) * sizeof(double));
         }
     }
-    // the dyadic levels of the fractions: per level one product for all samples whose bit is set (python:
-    // record._Rec.piece)
+    // the dyadic levels of the fractions: per level one product for all samples whose bit is set
     std::vector<int32_t> rows;
     Matrix sub, prod;
     for (int32_t l = 1; l <= L && n > 0; ++l) {
@@ -1994,7 +1991,7 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     const int32_t N = net->N;
     // the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
     // firings of its surfaces (the chattering reversals within the event resolution) are replaced by the segment; what
-    // else happened meanwhile (another comparator's crossing, a scheduled instant) stays (python: _Rec.sliding)
+    // else happened meanwhile (another comparator's crossing, a scheduled instant) stays
     while (!pieces.empty() && pieces.back()->ta >= t_a) pieces.pop_back();
     while (!samples.empty() && samples.back().piece_idx >= static_cast<int32_t>(pieces.size())) samples.pop_back();
     auto of_surface = [&](const RecordedEvent& e) {

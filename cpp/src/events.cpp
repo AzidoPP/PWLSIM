@@ -404,7 +404,7 @@ void bisect_event(
         const double near_fac = -(RESOLUTION_RELATIVE_TOLERANCE / EVENT_RELATIVE_TOLERANCE);
         for (int32_t i = 0; i < nev; ++i) {
             // the band of either end of the bracket: the scan that opened it read the one at z_hi, the bisection the one at
-            // z_lo (python: bisect_event)
+            // z_lo
             bool c = armed[i] ? (g[i] >= 0.0) : ((!supp_or_null || !supp_or_null[i]) &&
                                                  g[i] > std::min(thr[i], UNARMED_THRESHOLD_FACTOR * tg[i]));
             out_ev.crossed[i] = c ? 1 : 0;
@@ -526,7 +526,7 @@ void unresolved_contacts(
     if (generator && !crossing.field_z.empty()) {
         // a stiff configuration on tables from the exact stamps: its Lie fields on the pair state of the crossing (on the
         // binary64 state, its rounding along the fast modes, carried through the stiff generator, decides the curvature's
-        // sign; python: events.unresolved_contacts)
+        // sign).
         PairState f(N), f2(N);
         pair_apply(*generator, n, N, crossing.field_z.hi.data(), crossing.field_z.lo.data(), f.hi.data(), f.lo.data());
         pair_apply(*generator, n, N, f.hi.data(), f.lo.data(), f2.hi.data(), f2.lo.data());
