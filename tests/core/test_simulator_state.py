@@ -125,21 +125,24 @@ def test_circuit_edit_after_a_copy():
 
 def test_refusal_belongs_to_its_reduction_policy():
     """two inductors in series from a source: without reduction their common node has no equation of its own (refused), with
-    reduction they are one inductor, i(t) = V t / (L1 + L2); the refusal does not outlive the change of the policy"""
+    reduction they are one inductor, i(t) = V t / (L1 + L2); neither the refusal nor the configuration outlives a change of
+    the policy"""
     c = P.Circuit()
     c.V('v', 'a', 0, 1.0)
     c.L('l1', 'a', 'b', 1.0)
     c.L('l2', 'b', 0, 3.0)
     sim = P.Simulator(c, 1.0, reduce=False)
-    try:
-        sim.transient(1.0)
-    except P.SingularConfigError:
-        pass
-    else:
-        raise AssertionError('not refused without reduction')
-    sim.reduce = True
-    assert_agree(sim.transient(1.0).value('l1.i', 'end'), 0.25, 'current with reduction')
-    print('[PASS] a singular configuration is refused only under the reduction policy it was found with')
+    for _ in range(2):
+        sim.reduce = False
+        try:
+            sim.transient(1.0)
+        except P.SingularConfigError:
+            pass
+        else:
+            raise AssertionError('not refused without reduction')
+        sim.reduce = True
+        assert_agree(sim.transient(1.0).value('l1.i', 'end'), 0.25, 'current with reduction')
+    print('[PASS] a singular configuration is refused without reduction and solved with it, whichever came first')
 
 
 def test_start_gates():

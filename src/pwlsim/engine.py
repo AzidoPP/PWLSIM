@@ -492,7 +492,7 @@ class Engine:
             self.handle = handle
             self._stats_baseline()
             for name in ('_net_version', '_u_bytes', '_timing_sig', '_trig_sig', '_run_opts_sig', '_cache_opts_sig',
-                         '_sym_sig', '_extras_sig'):
+                         '_sym_sig', '_extras_sig', '_gen_sig', '_gen_keep'):
                 setattr(self, name, getattr(root, name))
         self.sync(sim)
 

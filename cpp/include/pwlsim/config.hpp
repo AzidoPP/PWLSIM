@@ -447,6 +447,7 @@ private:
     FactorEntry& get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G);
     const ReduceStruct& get_or_build_struct_locked(const ConfigKey& fkey, const Matrix& G, const ConfigKey& key);
     void clear_locked();
+    void clear_configurations_locked();      // all but the factors
     void limit_algebraic_locked(size_t budget);
     void evict_dyn_locked(const DynKey* keep_key = nullptr);
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);

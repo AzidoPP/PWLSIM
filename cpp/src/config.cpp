@@ -406,21 +406,8 @@ std::shared_ptr<ConfigurationCache> ConfigurationCache::new_generation(
 void ConfigurationCache::update_triggers(std::vector<TriggerDef> triggers) {
     std::unique_lock<std::shared_mutex> lk(mtx_);
     triggers_ = std::move(triggers);
-    // Guard rows Cev depend on triggers: invalidate Alg & Dyn & singular cache, keep factors!
-    sing_lru_.clear();
-    sing_map_.clear();
-    singular_bytes_ = 0;
-    by_key_.clear();
-    configurations_.clear();
-    alg_bytes_ = 0;
-    detach_dyns_locked();
-    dyn_lru_.clear();
-    dyn_map_.clear();
-    active_bytes_ = 0;
-    alg_dyn_builds_.clear();
-    fields_.clear();
-    passages_.clear();
-    rows_.clear();
+    // the guard rows depend on the triggers, the factors do not
+    clear_configurations_locked();
     counters_.trigger_clears.fetch_add(1, std::memory_order_relaxed);   // cache_stats()['trigger_clears']
 }
 
@@ -428,14 +415,11 @@ void ConfigurationCache::update_options(const CacheOptions& opts) {
     std::unique_lock<std::shared_mutex> lk(mtx_);
     bool clear_dyn = (opts.h_base != opts_.h_base || opts.n_osc != opts_.n_osc ||
                       opts.levels != opts_.levels);
-    bool clear_red = (opts.reduce != opts_.reduce);
+    const bool reduction = opts.reduce != opts_.reduce;
     opts_ = opts;
-    if (clear_red) {
-        sing_lru_.clear();
-        sing_map_.clear();
-        singular_bytes_ = 0;
-    }
-    if (clear_dyn) {
+    if (reduction) {
+        clear_configurations_locked();
+    } else if (clear_dyn) {
         detach_dyns_locked();
         dyn_lru_.clear();
         dyn_map_.clear();
@@ -447,6 +431,10 @@ void ConfigurationCache::clear_locked() {
     factors_.clear();
     lu_bytes_ = 0;
     structure_bytes_ = 0;
+    clear_configurations_locked();
+}
+
+void ConfigurationCache::clear_configurations_locked() {
     by_key_.clear();
     sing_lru_.clear();
     sing_map_.clear();
