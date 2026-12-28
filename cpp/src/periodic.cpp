@@ -1184,6 +1184,7 @@ struct PatternSig {
 };
 
 struct DrivenEval {
+    int64_t number = 0;          // of the evaluations of its solve: copies of one share it
     RunOutput oo;
     std::vector<double> X_start; // n + npd
     std::vector<double> F;       // n + npd
@@ -1652,6 +1653,7 @@ struct DrivenCtx {
                     ev.blog = std::move(log);
                 }
                 scales.track(oo.x.data());
+                ev.number = ++evaluations;
                 ev.oo = std::move(oo);
                 ev.X_start = std::move(Xs);
                 ev.F.reserve(n + Ft.size());
@@ -2081,6 +2083,7 @@ struct DrivenCtx {
     // ---- the orbit search: damped Newton trials, polishing, local Newton, the escape from an unstable orbit, the time
     // evolution
     std::weak_ptr<std::vector<BorderEntry>> logged_;   // the evaluation log kept (evaluate)
+    int64_t evaluations = 0;
     int32_t cnt_evolve = 0, cnt_local = 0, cnt_local_steps = 0, search_met = 0, search_grazing = 0;
     int64_t cnt_classify_runs = 0, cnt_border_candidates = 0, cnt_border_screened = 0;
     std::vector<std::vector<double>> search_grazing_orbits{};
@@ -3510,7 +3513,7 @@ PeriodicOutput solve_driven_orbit(
             if (ord.size() > 4) ord.resize(4);
 
             auto sub = ctx.diagnose_subharmonic(&o_best);
-            if (!sub.found && (&o != &o_best)) sub = ctx.diagnose_subharmonic(&o);
+            if (!sub.found && o.number != o_best.number) sub = ctx.diagnose_subharmonic(&o);
             if (!sub.found) sub = ctx.diagnose_subharmonic(nullptr);
 
             ErrorInfo err;
@@ -4101,6 +4104,7 @@ PeriodicOutput solve_section_core(
     }
 
     struct SecEval {
+        int64_t number = 0;                     // of the evaluations of the solve: copies of one share it
         RunOutput oo;
         std::vector<double> X_start;
         std::vector<double> X_end;
@@ -4132,6 +4136,7 @@ PeriodicOutput solve_section_core(
     scales.tracking = true;
     struct ClearTrack { bool& f; ~ClearTrack() { f = false; } } clr_trk{scales.tracking};
 
+    int64_t evaluations = 0;
     auto ev_sec = [&](std::vector<double> XX, bool hk, ConfigKey kk,
                       std::vector<int32_t> gg, std::vector<std::pair<int32_t, int32_t>> ps_,
                       std::vector<EventId> sp_) -> SecEval {
@@ -4152,6 +4157,7 @@ PeriodicOutput solve_section_core(
             if (psn == ps_ && gn == gg && spn == sp_sorted) {
                 scales.track(oo.x.data());
                 SecEval se;
+                se.number = ++evaluations;
                 se.X_start.reserve(n + XX.size() - n);
                 se.X_start.insert(se.X_start.end(), oo.x_start.begin(), oo.x_start.end());
                 se.X_start.insert(se.X_start.end(), XX.begin() + n, XX.end());
@@ -4271,8 +4277,9 @@ PeriodicOutput solve_section_core(
         if (popts.diagnose_subharmonics) {
             std::vector<const SecEval*> cands;
             if (has_o_phys) cands.push_back(&o_phys);
-            cands.push_back(&o_best);
-            if (&o != &o_best) cands.push_back(&o);
+            for (const SecEval* c_ : {&std::as_const(o_best), &std::as_const(o)})
+                if (std::none_of(cands.begin(), cands.end(), [&](const SecEval* s_) { return s_->number == c_->number; }))
+                    cands.push_back(c_);
             for (const SecEval* oo_p : cands) {
                 auto XX = oo_p->X_end;
                 ConfigKey kk = oo_p->key;
