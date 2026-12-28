@@ -8,6 +8,8 @@ Physical identities and numerical regression checks:
 F1  expm_e: complex scalar / 2x2 rotation generator (closed forms), stacked input; real input against a 60-digit exponential.
 F2  undamped LC tank whose frequency is exactly 3 w (M - 3jw singular), one-period transient: c_k in closed
     form (c_3 = V0/2, others 0); damped series RLC: closed form through the two eigenvalues.
+F5  undamped and damped tanks over one period, outputs that vanish at both of its ends among them: the reported bound covers
+    the error against 60 digits, and stays within a few orders of the rounding of the scale.
 F3  frozen converter netlists (tests/regression/frozen/*.json): a 10-stage full bridge (FB, 36 V, 0.5 kV), Greinacher (16S, 48 V, 10 kV, shift 0.35 T) and the FB control, Greinacher variant of the LCC tank (48 V, 0.5 kV), tapped primary with the idle section through 1e9 / 1e6 ohm.  Reference: the
     exact identity of a linear capacitor c_k(i_C) = j k w C c_k(v_C) (periodic orbit), Parseval (sum_k 2|c_k|^2 <= AC
     mean square of the exact time integral), the FFT of 2^16 uniform samples of the event-refined waveform, the
@@ -143,8 +145,10 @@ def solve(matrix, rhs):
 def eform_count_range(res, expr, nmax, scale):
     """(certain, possible): the number of (piece, harmonic) evaluations that take the E-form on every platform, and
     on some platform.  Result.fourier takes the E-form where the resolvent's computed bound
-        e_R = |w| (|R| + g A) + g |r| |X|,  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps
-    exceeds the threshold max(_FOURIER_RTOL S, e_E), S = scale x span, (or X, w are not finite).  The threshold is platform independent
+        e_R = |w| (|R| + g A + p s) + g |r| |X|,  A = |M - jkw| |X| + |rhs| + |z_a| + |z_b|,  g = (N + 2) eps,
+    s the sizes of the states and p = 2 eps omega tau the phase error, exceeds the threshold max(_FOURIER_RTOL S, e_E),
+    S = scale x span, (or X, w are not finite).  A size lies between the mean magnitude of the state at the ends and its
+    largest one, the two ends taken here.  The threshold is platform independent
     (sums of absolute values; e_E = 0 on tables from the exact stamps, whose chain is always the better one); e_R is not: the residual R = rhs - (M - jkw) X of the computed solve is rounding, and X
     and the adjoint w = (M - jkw)^-T r carry the rounding of their solves.  The interval of e_R over all platforms
     follows from the backward error of an LU solve with partial pivoting, (Ms + dMs) X = rhs with
@@ -176,9 +180,10 @@ def eform_count_range(res, expr, nmax, scale):
         view = res.piece_configuration(p)
         M, r = view.M, c @ view.Y
         r[res.net.n + res.net.ic] += c0
-        magnitude = tau * 0.5 * float(np.abs(r) @ (np.abs(p.za) + np.abs(p.zb)))
-        chain = 0.1 * eps * float(np.abs(M).sum(axis=0).max()) * tau * magnitude if p.kind == 'ordinary' else 0.0
-        thr = max(lim, chain)
+        inside = np.concatenate([[0.0], np.geomspace(1e-9, 1.0, 200), np.linspace(0.0, 1.0, 200)]) * tau
+        sizes = (np.abs(p.za) + np.abs(p.zb)) / 2, np.abs(res.state_at(p, inside)).max(axis=0)
+        phase = 2 * eps * float(np.abs(np.linalg.eigvals(M).imag).max()) * tau
+        norm = float(np.abs(M).sum(axis=0).max())
         Ms = M[None, :, :] - 1j * kw[:, None, None] * I[None, :, :]
         rhs = np.exp(-1j * kw * tau)[:, None] * p.zb[None, :] - p.za[None, :]
         X, Wa = (np.array([solve(m, b) for m, b in zip(*pair)]) for pair in
@@ -202,9 +207,12 @@ def eform_count_range(res, expr, nmax, scale):
             dX, dW = 2 * Ai @ Rx, 2 * Ai.T @ Rw
             A = aM @ aX + np.abs(rhs[k]) + np.abs(p.za) + np.abs(p.zb)
             e0 = g * float(aW @ A + np.abs(r) @ aX)
+            turned = [phase * float(aW @ size) for size in sizes]
+            thr = [max(lim, tau * (eps * (0.1 * (norm + kw[k]) * tau + N + 2) + phase) * float(np.abs(r) @ size)
+                       if p.kind == 'ordinary' else 0.0) for size in sizes]
             d = g * float(dW @ A + (aW + dW) @ (aM @ dX) + np.abs(r) @ dX)
-            certain += e0 - d > thr
-            possible += e0 + d + float((aW + dW) @ (Rx + aM @ dX)) > thr
+            certain += e0 + turned[0] - d > thr[1]
+            possible += e0 + turned[1] + d + float((aW + dW) @ (Rx + aM @ dX)) > thr[0]
     return int(certain), int(possible)
 
 
@@ -285,6 +293,44 @@ def test_f3_study_circuits():
                 atol=1e-12 * hr.max())
 
 
+# ------------------------------------------------------------------ F5
+def test_f5_error_bound():
+    print('F5 error bounds of tanks against 60 digits')
+    import mpmath as mp
+    T, V0, C, nmax = 1e-5, 7.0, 1e-6, 6
+    outputs = {'C1.v': (1, 0), 'L1.i': (0, 1), 'C1.v - 5*L1.i': (1, -5)}
+    for harmonic in (1, 3, 2.5, 40):
+        for R in (0.0, 1e-3, 30.0):
+            L = 1 / ((harmonic * 2 * math.pi / T) ** 2 * C)
+            ckt = P.Circuit('tank')
+            ckt.C('C1', 'a', '0', C, v0=V0)
+            ckt.L('L1', 'a', 'b', L)
+            ckt.R('R1', 'b', '0', R)
+            integrals = []
+            with mp.workdps(60):
+                for k in range(1, nmax + 1):
+                    A = mp.zeros(3)                  # int e^((M - jkw) t) z0 dt by the block exponential
+                    A[0, 1], A[1, 0], A[1, 1], A[0, 2] = -1 / mp.mpf(C), 1 / mp.mpf(L), -mp.mpf(R) / mp.mpf(L), V0 / mp.mpf(T)
+                    A[0, 0] -= 1j * mp.mpf(k * (2 * math.pi / T))
+                    A[1, 1] -= 1j * mp.mpf(k * (2 * math.pi / T))
+                    E = mp.expm(A * mp.mpf(T))
+                    integrals.append((E[0, 2], E[1, 2]))
+                want = {name: np.array([complex(a * v + b * i) for v, i in integrals]) for name, (a, b) in outputs.items()}
+            for precision in ('required', 'full'):
+                res = P.Simulator(ckt, T, None, precision=precision).transient(T, nsamp=5)
+                covered = largest = 0.0
+                for name in outputs:
+                    for few in (2, nmax):            # the first two coefficients of a tank at a higher harmonic vanish as well
+                        for method in ('auto', 'eform'):
+                            c, info = res.fourier(name, few, method=method, info=True)
+                            bound = info['error_bound'] * info['scale']
+                            covered = max(covered, float(np.abs(c[1:] - want[name][:few]).max()) / bound)
+                            largest = max(largest, info['error_bound'])
+                case = 'F5 tank at %g w, %g ohm, %s: ' % (harmonic, R, precision)
+                U.check_true(case + 'largest error / bound %.2f <= 1' % covered, covered <= 1)
+                U.check_true(case + 'largest bound %.1e of the scale <= 1e-10' % largest, largest <= 1e-10)
+
+
 # ------------------------------------------------------------------ F4
 def test_f4_api():
     print('F4 API: method, info')
@@ -313,5 +359,6 @@ if __name__ == '__main__':
     test_f2_closed_form()
     test_f3_study_circuits()
     test_f4_api()
+    test_f5_error_bound()
     print('  total %.1f s' % (time.perf_counter() - t_all))
     assert U.summary()

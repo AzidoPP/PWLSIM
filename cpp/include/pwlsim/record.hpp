@@ -202,7 +202,7 @@ public:
                  std::vector<double>& values) const override;
     bool sampled_extremum(const Expression& y, double sign, double lo, double hi, PeakSearch& search, double& offset,
                           double& value) const override;
-    double magnitude(const Expression& y) const override;
+    double magnitude(const Expression& y) const override { return terms(y); }
     void transform(const Expression& y, double at, FourierIntegrals& query) const override;
     void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
     void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
@@ -228,7 +228,15 @@ protected:
     };
     virtual const std::vector<double>& output(const Expression& y) const { return y.row(*alg); }
     virtual Chained chain(const Expression& y, const std::vector<double>& w) const;
-    virtual double chain_bound(const Expression& y) const;
+    virtual double chain_bound(const Expression& y, double w) const;
+    // of every state the larger of its mean magnitude at the ends and its rms over the piece, the bound of its mean magnitude
+    // between them (a state can vanish at both ends); the sum of the magnitudes of the terms of y with them
+    std::vector<double> sizes() const;
+    double terms(const Expression& y) const;
+    virtual std::vector<double> mean_squares() const;
+    // of the state at the end, relative to its size: the roundings of the storage values in the generator and of its tables,
+    // each eps times the phase that the fastest oscillation turns through
+    double phase_error() const;
 
 private:
     using Rows = std::vector<const double*>;       // rows over z, N each
@@ -249,6 +257,7 @@ private:
     mutable std::unique_ptr<QMatrix> qflow_;
     mutable std::unique_ptr<std::vector<qreal>> refined_mean_;
     mutable std::map<std::pair<bool, std::vector<double>>, Rotated> rotated_;
+    mutable std::vector<double> sizes_;                           // of the states (terms)
 
     void linear_rows(const Rows& rows, bool refine, double* out) const;
     void product_rows(const Rows& a, const Rows* b, bool refine, double* out) const;
@@ -288,7 +297,7 @@ public:
     void parts(int32_t v_row, int32_t i_row, int32_t extras, std::vector<Part>& out) const override;
     void conduction(const std::vector<int32_t>& diodes, std::vector<Diodes>& out) const override;
     void diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const override;
-    // from y itself at the ends and its mean: the terms of an output that cancels are no scale of it
+    // from y itself at the ends and its rms: the terms of an output that cancels are no scale of it
     double magnitude(const Expression& y) const override;
     // that of the exact stamps, rounded once
     const Matrix& generator() const override { return M_->rows.hi; }
@@ -305,7 +314,8 @@ protected:
     // rounding of a solve in binary64 is never below that of the chain's result
     const std::vector<double>& output(const Expression& y) const override { return y.pair_row(*Y_).hi; }
     Chained chain(const Expression& y, const std::vector<double>& w) const override;
-    double chain_bound(const Expression&) const override { return 0.0; }
+    double chain_bound(const Expression&, double) const override { return 0.0; }
+    std::vector<double> mean_squares() const override;
 
 private:
     // the pair states of the piece at offsets, the leading steps of the last one kept
@@ -339,6 +349,7 @@ private:
     mutable PairMatrix gramian_;                   // pair_gramian over the piece
 
     const PairState& mean() const;
+    const PairMatrix& gramian() const;
     double integral(const PairState& row) const;
     double pair_product(const PairState& a, const PairState& b) const;
     // whether y cancels at an end of the piece, or the rounding of the state reaches the sign of y' at a point of the mesh

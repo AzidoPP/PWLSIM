@@ -200,6 +200,7 @@ void OrdinaryPiece::extend(double tb_new, const double* zb_new) {
     first_.reset();
     refined_mean_.reset();
     rotated_.clear();
+    sizes_.clear();
 }
 
 void OrdinaryPiece::states(const double* offsets, int32_t count, PeakSearch& search, double* out) const {
@@ -954,11 +955,43 @@ bool OrdinaryPiece::sampled_extremum(const Expression& y, double sign, double lo
     return true;
 }
 
-double OrdinaryPiece::magnitude(const Expression& y) const {
-    const std::vector<double>& r = output(y);
-    double sum = 0.0;
-    for (int32_t c = 0; c < net->N; ++c) sum += std::abs(r[c]) * (std::abs(za[c]) + std::abs(zb[c]));
-    return duration() * 0.5 * sum;
+std::vector<double> OrdinaryPiece::mean_squares() const {
+    std::vector<double> out(za);
+    for (double& v : out) v *= v;
+    std::lock_guard<std::mutex> lk(mtx_);
+    const Matrix& factor = moments_locked().factor;         // of the increments in the coordinates of the balanced flow
+    const BalancedFlow& bf = alg->get_balanced_flow();
+    const size_t na = bf.active.size();
+    for (size_t i = 0; i < na; ++i) {
+        double sum = 0.0;
+        for (int32_t c = 0; c < factor.cols; ++c) {
+            const double part = bf.scale[i] * factor(static_cast<int32_t>(i), c) + za[bf.active[i]] * factor(static_cast<int32_t>(na), c);
+            sum += part * part;
+        }
+        out[bf.active[i]] = sum;
+    }
+    return out;
+}
+
+std::vector<double> OrdinaryPiece::sizes() const {
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (!sizes_.empty()) return sizes_;
+    }
+    std::vector<double> out = mean_squares();
+    for (size_t c = 0; c < out.size(); ++c)
+        out[c] = std::max(0.5 * (std::abs(za[c]) + std::abs(zb[c])), std::sqrt(std::max(out[c], 0.0)));
+    std::lock_guard<std::mutex> lk(mtx_);
+    return sizes_ = std::move(out);
+}
+
+double OrdinaryPiece::terms(const Expression& y) const {
+    return duration() * abs_dot_n(net->N, output(y).data(), sizes().data());
+}
+
+double OrdinaryPiece::phase_error() const {
+    alg->ensure_eigvals();
+    return 2.0 * MACHINE_EPSILON * alg->eig_omega_max * duration();
 }
 
 OrdinaryPiece::Chained OrdinaryPiece::chain(const Expression& y, const std::vector<double>& w) const {
@@ -970,7 +1003,7 @@ OrdinaryPiece::Chained OrdinaryPiece::chain(const Expression& y, const std::vect
     for (int32_t i = 0; i < N; ++i) largest = std::max(largest, std::abs(za[i]));
     const double unit = largest > 0.0 ? std::exp2(std::round(std::log2(largest))) : 1.0;
     Chained out;
-    out.bounds.assign(w.size(), chain_bound(y));
+    for (const double rate : w) out.bounds.push_back(chain_bound(y, rate));
     CMatrix augmented;
     for (const double rate : w) {
         augmented.resize(N + 1, N + 1);
@@ -987,8 +1020,8 @@ OrdinaryPiece::Chained OrdinaryPiece::chain(const Expression& y, const std::vect
     return out;
 }
 
-double OrdinaryPiece::chain_bound(const Expression& y) const {
-    return 0.1 * MACHINE_EPSILON * generator().norm1() * duration() * magnitude(y);
+double OrdinaryPiece::chain_bound(const Expression& y, double w) const {
+    return (MACHINE_EPSILON * (0.1 * (generator().norm1() + std::abs(w)) * duration() + net->N + 2) + phase_error()) * terms(y);
 }
 
 // by the resolvent, or by the doubling chain where its error bound asks for it
@@ -998,7 +1031,8 @@ void OrdinaryPiece::transform(const Expression& y, double at, FourierIntegrals& 
     const double tau = duration(), g = static_cast<double>(N + 2) * MACHINE_EPSILON;
     const Matrix& M = generator();
     const std::vector<double>& r = output(y);
-    const double accepted = query.method == 0 ? std::max(query.limit, chain_bound(y)) : 0.0;
+    const std::vector<double> size_of = sizes();
+    const double turned = phase_error();           // of the state at the end, relative to the sizes
     const std::vector<std::complex<double>> rc_buf(r.begin(), r.end());
     std::vector<std::complex<double>> rhs(N), X(N), W(N), terms(nk);
     std::vector<int32_t> chained;                  // the frequencies left to the chain
@@ -1045,9 +1079,10 @@ void OrdinaryPiece::transform(const Expression& y, double at, FourierIntegrals& 
                 abs_ax += std::abs(entry) * std::abs(X[col]);
             }
             bound += std::abs(W[row]) *
-                     (std::abs(rhs[row] - ax) + g * (abs_ax + std::abs(rhs[row]) + std::abs(za[row]) + std::abs(zb[row])));
+                     (std::abs(rhs[row] - ax) + g * (abs_ax + std::abs(rhs[row]) + std::abs(za[row]) + std::abs(zb[row])) +
+                      turned * size_of[row]);
         }
-        if (!(bound <= accepted)) return false;
+        if (!(bound <= std::max(query.limit, chain_bound(y, w_k)))) return false;
         query.bound[ki] += bound;
         return true;
     };
@@ -1127,11 +1162,25 @@ double PrecisePiece::magnitude(const Expression& y) const {
     ends.insert(ends.end(), zb.begin(), zb.end());
     double found[2];
     values(y, offsets, ends.data(), 2, found);
-    return duration_ * 0.5 * (std::abs(found[0]) + std::abs(found[1])) + std::abs(linear(y));
+    return std::max(duration_ * 0.5 * (std::abs(found[0]) + std::abs(found[1])),
+                    std::sqrt(std::max(duration_ * product(y, nullptr), 0.0)));
 }
 
-// the errors: those of the pair chain on the terms of y (its states at the ends and in the integrals) and the rounding of the
-// result
+std::vector<double> PrecisePiece::mean_squares() const {
+    const PairMatrix& squares = gramian();
+    std::vector<double> out(static_cast<size_t>(net->N));
+    for (int32_t i = 0; i < net->N; ++i) out[i] = squares.hi(i, i);
+    return out;
+}
+
+const PairMatrix& PrecisePiece::gramian() const {
+    std::lock_guard<std::mutex> lock(pair_mtx_);
+    if (gramian_.rows() == 0) gramian_ = pair_gramian(M_->rows, start, duration_);
+    return gramian_;
+}
+
+// the errors: those of the pair chain on the terms of y, and of y the rounding of the storage values in the generator, of the
+// frequency, the duration and the result
 OrdinaryPiece::Chained PrecisePiece::chain(const Expression& y, const std::vector<double>& w) const {
     const int32_t N = net->N, K = static_cast<int32_t>(w.size());
     const PairMatrix mean = pair_transform(M_->rows, start, duration_, w);
@@ -1144,18 +1193,13 @@ OrdinaryPiece::Chained PrecisePiece::chain(const Expression& y, const std::vecto
         }
         return times(row_dot(row, column), duration_);
     };
-    double terms = 0.0;
-    for (int32_t i = 0; i < N; ++i) {
-        const double largest = std::abs(*std::max_element(mean.hi.row(i), mean.hi.row(i) + 2 * K,
-                                                          [](double a, double b) { return std::abs(a) < std::abs(b); }));
-        terms += std::abs(row.hi[i]) * (0.5 * (std::abs(za[i]) + std::abs(zb[i])) + 2 * largest);
-    }
+    const double size = terms(y), whole = magnitude(y);
     const double norm = generator().norm1();
     Chained out;
     for (int32_t k = 0; k < K; ++k) {
         out.terms.emplace_back(part(k), part(K + k));
-        out.bounds.push_back(PAIR_UNIT * (N + (norm + std::abs(w[k])) * duration_) * duration_ * terms +
-                             MACHINE_EPSILON * std::abs(out.terms.back()));
+        out.bounds.push_back(PAIR_UNIT * (N + (norm + std::abs(w[k])) * duration_) * size +
+                             (MACHINE_EPSILON + phase_error()) * whole);
     }
     return out;
 }
@@ -1173,14 +1217,11 @@ double PrecisePiece::pair_product(const PairState& a, const PairState& b) const 
         pair_mul(value.hi, value.lo, linear.hi, linear.lo, p.hi, p.lo);
         return times(p, duration_);
     }
-    {
-        std::lock_guard<std::mutex> lock(pair_mtx_);
-        if (gramian_.rows() == 0) gramian_ = pair_gramian(M_->rows, start, duration_);
-    }
-    const int32_t N = gramian_.rows();
+    const PairMatrix& squares = gramian();
+    const int32_t N = squares.rows();
     PairState projected(N);
     for (int32_t i = 0; i < N; ++i)
-        pair_dot(gramian_.hi.row(i), gramian_.lo.row(i), b.hi.data(), b.lo.data(), N, projected.hi[i], projected.lo[i]);
+        pair_dot(squares.hi.row(i), squares.lo.row(i), b.hi.data(), b.lo.data(), N, projected.hi[i], projected.lo[i]);
     return times(row_dot(a, projected), duration_);
 }
 
