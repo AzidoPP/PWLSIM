@@ -6,6 +6,7 @@ import ctypes
 import json
 import time
 import warnings
+from operator import attrgetter
 from types import SimpleNamespace
 
 import numpy as np
@@ -29,11 +30,10 @@ _KIND_TO_CODE = {
 _XKIND_TO_CODE = {'C': 0, 'CQ': 1, 'L': 2, 'Dq': 3, 'B': 4, 'H': 5, 'G': 6}
 
 
-def _upload_generators(lib, handle, grp):
+def _set_generators(lib, handle, sim, grp):
     """pwl_engine_set_generators from a waveforms.SourceGroup (None: no generators)"""
     if grp is None or not grp.entries:
-        check(lib, handle, lib.pwl_engine_set_generators(handle, 0, *([None] * 18)))
-        return
+        return lib.pwl_engine_set_generators(handle, 0, *([None] * 18))
     off, dim, mode, td, P, f, held, act = [], [], [], [], [], [], [], []
     boff, btype, blen, bp1, bp2 = [0], [], [], [], []
     koff, kt, kj, vecs, before = [0], [], [], [], []
@@ -61,17 +61,74 @@ def _upload_generators(lib, handle, grp):
     D = lambda a: np.ascontiguousarray(a, dtype=np.float64)
     arrs = [I(off), I(dim), I(mode), D(td), D(P), D(f), I(held), I(act), I(boff), I(btype), I(blen), D(bp1), D(bp2),
             I(koff), D(kt if kt else [0.0]), I(kj if kj else [0]), D(vecs if vecs else [0.0]), D(before)]
-    check(lib, handle, lib.pwl_engine_set_generators(handle, len(grp.entries), *map(pointer, arrs)))
+    return lib.pwl_engine_set_generators(handle, len(grp.entries), *map(pointer, arrs))
+
+
+_SCOPES = {scope: attrgetter(*(option.name for option in OPTIONS if option.scope == scope)) for scope in ('cache', 'run', 'extras')}
+
+
+def _set_sources(lib, handle, sim, value):
+    u = np.frombuffer(value[0])
+    return lib.pwl_engine_set_sources(handle, pointer(u), u.size)
+
+
+def _cache(sim, symmetry):
+    return (*_SCOPES['cache'](sim), sim.cpp_cache_mb,
+            *((t.name, t.const, t.direction, t.gate, t.value, t.delay, t.coef.tobytes()) for t in sim.triggers))
+
+
+def _timing(sim, symmetry):
+    timing = sim.timing
+    return timing.period, timing.tolerance, timing.initial.tobytes(), tuple(timing.edges)
+
+
+def _set_timing(lib, handle, sim, value):
+    period, tolerance, _, edges = value
+    initial = np.ascontiguousarray(sim.timing.initial, dtype=np.int32)
+    times = np.array([e[0] for e in edges], dtype=np.float64)
+    gates, values = (np.array([e[k] for e in edges], dtype=np.int32) for k in (1, 2))
+    return lib.pwl_engine_set_timing(handle, period, tolerance, pointer(initial), initial.size, *map(pointer, (times, gates, values)), len(edges))
+
+
+def _set_symmetry(lib, handle, sim, symmetry):
+    if symmetry is None:
+        return lib.pwl_engine_clear_symmetry(handle)
+    maps = [np.ascontiguousarray(symmetry['S'], dtype=np.float64),
+            *(np.ascontiguousarray(symmetry[name], dtype=np.int32) for name in ('sw', 'd', 'cq', 'gperm', 'ginv', 'd_flip'))]
+    return lib.pwl_engine_set_symmetry(handle, *map(pointer, maps))
+
+
+# What the core holds of a simulator beside its network: (name, read(sim, symmetry), upload(lib, handle, sim, value)).  A tuple is
+# uploaded again when its values differ from the ones uploaded last, another object when it is not the same one
+SECTIONS = (
+    ('sources', lambda sim, symmetry: (sim._u().tobytes(),), _set_sources),
+    ('generators', lambda sim, symmetry: sim._source_group(), _set_generators),
+    ('cache', _cache, lambda lib, handle, sim, value: lib.pwl_engine_set_cache(
+        handle, ctypes.byref(cache_settings(sim, sim.triggers)))),
+    ('run', lambda sim, symmetry: _SCOPES['run'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_run_options(
+        handle, ctypes.byref(PwlRunOptions(**in_force(sim, 'run'))))),
+    ('timing', _timing, _set_timing),
+    ('extras', lambda sim, symmetry: _SCOPES['extras'](sim), lambda lib, handle, sim, value: lib.pwl_engine_set_extras(
+        handle, sum(on << bit for bit, on in enumerate(in_force(sim, 'extras').values())))),
+    ('symmetry', lambda sim, symmetry: symmetry or sim.symmetry_state.permutation, _set_symmetry),
+)
+
+_core_tunables = attrgetter(*constants.CORE_TUNABLES)
+_tunables_set = None
 
 
 def push_core_tunables(lib):
-    """(compatibility) the core's runtime module settings (constants.CORE_TUNABLES) from the values in force in the package;
-    raises when the core refuses them (not finite or negative)"""
-    vals = np.array([float(getattr(constants, name)) for name in constants.CORE_TUNABLES])
-    if lib.pwl_set_tunables(pointer(vals), int(vals.size)) != Status.OK:
+    """(compatibility) the core's runtime module settings (constants.CORE_TUNABLES), process-wide there as here, from the
+    values in force in the package; raises when the core refuses them (not finite or negative)"""
+    global _tunables_set
+    values = _core_tunables(constants)
+    if values == _tunables_set:
+        return
+    array = np.array(values, dtype=np.float64)
+    if lib.pwl_set_tunables(pointer(array), array.size) != Status.OK:
         raise ValueError('pwlsim: module settings not accepted by the C++ core (finite, >= 0 required): %s'
-                         % dict(zip(constants.CORE_TUNABLES, vals.tolist())))
-
+                         % dict(zip(constants.CORE_TUNABLES, values)))
+    _tunables_set = values
 
 def _pack_zstrings(items) -> bytes:
     if not items:
@@ -443,15 +500,8 @@ class Engine:
     def __init__(self, sim):
         self.lib = get_lib()
         self.handle = None
-        self._net_version = -1
-        self._u_bytes = None
-        self._timing_sig = None
-        self._run_opts_sig = None
-        self._cache_sig = None      # settings and triggers of the cache
-        self._sym_sig = None
-        self._extras_sig = None
-        self._gen_sig = None        # (network version, id of the group), the group itself kept in _gen_keep
-        self._gen_keep = None
+        self._network = None        # the version of the network the handle was built from
+        self._uploaded = {}         # {section: value}
         self._stats_last = [0] * 9, [0.0] * 4, [0] * 9      # the counters already added to sim.stats
         self.sync(sim)
 
@@ -473,77 +523,24 @@ class Engine:
         self._stats_last = self._read_stats()       # those of the cache count for all its engines
 
     def sync(self, sim, symmetry=None):
-        """hand over what changed since the last call: network, sources, triggers, options, schedule, symmetry"""
-        net, lib = sim.net, self.lib
-        triggers = sim.triggers
-        cache_sig = (in_force(sim, 'cache'), sim.cpp_cache_mb, *(
-            (t.name, float(t.const), int(t.direction), int(t.gate), int(t.value), float(t.delay),
-             np.asarray(t.coef, dtype=np.float64).tobytes()) for t in triggers))
-        if self.handle is None or net.version != self._net_version:
-            handle = create_engine(net, cache_settings(sim, triggers), self.handle, sim._network_active())
+        """hand over what differs from the last call: the network, and what SECTIONS lists"""
+        lib, uploaded = self.lib, self._uploaded
+        if sim.net.version != self._network:
+            value = _cache(sim, symmetry)
+            handle = create_engine(sim.net, cache_settings(sim, sim.triggers), self.handle, sim._network_active())
             if self.handle:
                 lib.pwl_engine_destroy(self.handle)
-            self.handle = handle
-            self._net_version, self._cache_sig = net.version, cache_sig
-            self._u_bytes = net.source_vector(sim.ckt).tobytes()
-            self._timing_sig = self._run_opts_sig = self._sym_sig = self._extras_sig = None
-
-        # values of sources change without a new network version
-        u = np.ascontiguousarray(sim._u(), dtype=np.float64)
-        if u.tobytes() != self._u_bytes:
-            self._check(lib.pwl_engine_set_sources(self.handle, pointer(u), int(u.size)))
-            self._u_bytes = u.tobytes()
-
-        group = sim._source_group()
-        if (self._net_version, id(group)) != self._gen_sig:
-            _upload_generators(lib, self.handle, group)
-            self._gen_sig, self._gen_keep = (self._net_version, id(group)), group
-
-        # add_trigger appends to the list in place
-        if cache_sig != self._cache_sig:
-            self._check(lib.pwl_engine_set_cache(self.handle, ctypes.byref(cache_settings(sim, triggers))))
-            self._cache_sig = cache_sig
-
-        run_options = in_force(sim, 'run')
-        if run_options != self._run_opts_sig:
-            self._check(lib.pwl_engine_set_run_options(self.handle, ctypes.byref(PwlRunOptions(**run_options))))
-            self._run_opts_sig = run_options
-
-        timing = sim.timing
-        edges = [(float(t), int(gate), int(value)) for t, gate, value in timing.edges or ()]
-        initial = np.ascontiguousarray(timing.initial if timing.initial is not None else (), dtype=np.int32)
-        timing_sig = float(timing.period), float(timing.tolerance), initial.tobytes(), edges
-        if timing_sig != self._timing_sig:
-            times = np.array([e[0] for e in edges], dtype=np.float64)
-            gates, values = (np.array([e[k] for e in edges], dtype=np.int32) for k in (1, 2))
-            self._check(lib.pwl_engine_set_timing(self.handle, *timing_sig[:2], pointer(initial), int(initial.size),
-                                                  pointer(times), pointer(gates), pointer(values), len(edges)))
-            self._timing_sig = timing_sig
-
-        flags = sum(on << bit for bit, on in enumerate(in_force(sim, 'extras').values()))
-        if flags != self._extras_sig:
-            self._check(lib.pwl_engine_set_extras(self.handle, flags))
-            self._extras_sig = flags
-
-        # (compatibility) module settings assigned on the package (pwlsim._RTOL_G = ...): the core's runtime values,
-        # every call (process-wide in the core, like module globals)
+            self.handle, self._network, self._uploaded = handle, sim.net.version, {'cache': value}
+            uploaded = self._uploaded
+        for name, read, upload in SECTIONS:
+            value = read(sim, symmetry)
+            if name in uploaded:
+                last = uploaded[name]
+                if last is value or type(value) is tuple and last == value:
+                    continue
+            self._check(upload(lib, self.handle, sim, value))
+            uploaded[name] = value
         push_core_tunables(lib)
-
-        if symmetry is None:
-            symmetry = sim.symmetry_state.permutation
-        symmetry_sig = id(symmetry), None if symmetry is None else symmetry.get('version')
-        if symmetry_sig != self._sym_sig:
-            if symmetry is None:
-                self._check(lib.pwl_engine_clear_symmetry(self.handle))
-            else:
-                maps = [np.ascontiguousarray(symmetry['S'], dtype=np.float64),
-                        *(np.ascontiguousarray(symmetry[name], dtype=np.int32) for name in ('sw', 'd', 'cq', 'gperm', 'ginv'))]
-                self._check(lib.pwl_engine_set_symmetry(self.handle, *map(pointer, maps)))
-                flip = np.ascontiguousarray(symmetry.get('d_flip', ()), dtype=np.int32)
-                if flip.any():
-                    self._check(lib.pwl_engine_set_symmetry_flips(self.handle, pointer(flip)))
-            self._sym_sig = symmetry_sig
-
     # ------------------------------------------------------------------ counters, cache
     _STAT_COUNTS = ('n_alg', 'n_dyn', 'n_events', 'n_runs', 'start_jumps', 'near_ideal')
     _STAT_SUMS = ('t_alg', 't_dyn', 't_simulated')
@@ -573,10 +570,6 @@ class Engine:
 
     def clear_cache(self):
         self._check(self.lib.pwl_engine_clear_cache(self.handle))
-
-    def clear_symmetry(self):
-        self._sym_sig = None
-        self.lib.pwl_engine_clear_symmetry(self.handle)
 
     def configuration_count(self):
         return self._read_stats()[0][6]

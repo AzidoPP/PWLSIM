@@ -15,7 +15,7 @@ from .errors import (
     SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 
-_ABI = 14                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 15                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -658,11 +658,9 @@ def _bind_signatures(lib) -> None:
 
     # Layer 5 Periodic Shooting & Symmetry API
     lib.pwl_engine_set_symmetry.argtypes = [
-        c_voidp, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p,
+        c_voidp, c_dptr, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p, c_i32p,
     ]
     lib.pwl_engine_set_symmetry.restype = ctypes.c_int32
-    lib.pwl_engine_set_symmetry_flips.argtypes = [c_voidp, c_i32p]
-    lib.pwl_engine_set_symmetry_flips.restype = ctypes.c_int32
     lib.pwl_engine_clear_symmetry.argtypes = [c_voidp]
     lib.pwl_engine_clear_symmetry.restype = ctypes.c_int32
     lib.pwl_engine_check_symmetry_trajectory.argtypes = [

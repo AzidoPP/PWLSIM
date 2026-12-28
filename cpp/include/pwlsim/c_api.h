@@ -549,11 +549,9 @@ typedef struct PwlPeriodicOptions {
 PWL_API int32_t pwl_engine_set_symmetry(
     PwlEngineHandle* eng, const double* S_n_by_n,
     const int32_t* sw, const int32_t* d, const int32_t* cq,
-    const int32_t* gperm, const int32_t* ginv);
-
-/* after pwl_engine_set_symmetry: d_flip[j] = 1 where the image of diode j takes the complementary state (the ramps of
-   an odd segment element); NULL: none */
-PWL_API int32_t pwl_engine_set_symmetry_flips(PwlEngineHandle* eng, const int32_t* d_flip);
+    const int32_t* gperm, const int32_t* ginv,
+    const int32_t* d_flip);      // 1 where the image of a diode takes the complementary state (the ramps of an odd segment
+                                 // element); null: none
 
 PWL_API int32_t pwl_engine_clear_symmetry(PwlEngineHandle* eng);
 

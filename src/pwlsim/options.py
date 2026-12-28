@@ -85,20 +85,21 @@ class Option:
     stamped      stated in every execution stamp (provenance.py)
     codes        the numbers of the core for the values, where these are not numbers
 
-    As a class attribute of Simulator it gives the value of a simulator built now without a statement."""
+    A setting with a variable is itself the class attribute of Simulator, which gives the value of a simulator built now
+    without a statement."""
     name: str
     default: object
     read: object
     scope: str
-    environment: object = ()
+    environment: dict
     stamped: bool = False
     codes: object = None
 
     def __get__(self, simulator, owner=None):
-        for variable in self.environment:
-            text = os.environ.get(variable, '').strip()
-            if text:
-                return self.environment[variable](variable, text)
+        for variable, read in self.environment.items():
+            text = os.environ.get(variable)
+            if text and text.strip():
+                return read(variable, text.strip())
         return self.default
 
     def number(self, source):
@@ -108,8 +109,7 @@ class Option:
 
 
 def _option(name, default, read, scope, variable=None, stamped=False, codes=None, more=()):
-    environment = dict([(variable, read)] if variable else [], **dict(more))
-    return Option(name, default, read, scope, environment, stamped, codes)
+    return Option(name, default, read, scope, dict({variable: read} if variable else {}, **dict(more)), stamped, codes)
 
 
 _POSITIVE, _FRACTION = _number(_V.real, lo=0.0, lo_open=True), _number(_V.real, lo=0.0)
@@ -181,10 +181,11 @@ def settings(owner, **given):
     """{name: value} of a new simulator of the class `owner`; given: the constructor arguments, None for one not given"""
     values = {}
     for option in OPTIONS:
-        value = given.get(option.name)
+        name = option.name
+        value = given.get(name)
         if value is None:
-            value = getattr(owner, option.name)
-        values[option.name] = value if value is option.default is not None else option.read(option.name, value)
+            value = getattr(owner, name)
+        values[name] = value if value is option.default is not None else option.read(name, value)
     return values
 
 

@@ -185,7 +185,6 @@ class Simulator:
             self._engine.sync(self)
         return self._engine
 
-
     def __reduce_ex__(self, protocol):
         return _unpickled, (type(self), PICKLE_LAYOUT), self.__getstate__()
 
@@ -541,9 +540,7 @@ class Simulator:
             self._sym_check_schedule, self._sym_check_traj, pairs, nodes, negate, keep, check)
 
     def clear_symmetry(self):
-        if self._engine is not None:
-            self._engine.clear_symmetry()
-        return clear_permutation(self.symmetry_state)
+        clear_permutation(self.symmetry_state)
 
     def _sym_check_traj(self, sym):
         error, sym['check_worst'] = self._synced_engine().check_symmetry_trajectory(self, sym)
@@ -966,8 +963,8 @@ class Simulator:
         return out
 
 
-for _option in OPTIONS:
-    setattr(Simulator, _option.name, _option)
+for _option in OPTIONS:             # the class attribute of a setting: its default, or what asks the environment first
+    setattr(Simulator, _option.name, _option if _option.environment else _option.default)
 
 
 def fha_initial_state(sim, freq, drive, states=None, replace=None, bias=None, dc=None):

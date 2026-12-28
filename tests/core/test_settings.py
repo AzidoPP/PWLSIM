@@ -53,6 +53,10 @@ def build(**arguments):
     return P.Simulator(c, 1e-3, **dict(dict(precision='required'), **arguments))
 
 
+def restore(option):
+    setattr(P.Simulator, option.name, option if option.environment else option.default)
+
+
 def refused(call, *words):
     try:
         call()
@@ -77,7 +81,7 @@ def test_statements():
                 try:
                     assigned = build()
                 finally:
-                    setattr(P.Simulator, name, option)
+                    restore(option)
             assert getattr(stated, name) == value, (variable, getattr(stated, name))
             assert name == 'precision' or getattr(assigned, name) == option.default, (variable, getattr(assigned, name))
             variables += 1
@@ -90,7 +94,7 @@ def test_statements():
                 assert getattr(build(**{argument: given}), name) == given, name
                 arguments += 1
         finally:
-            setattr(P.Simulator, name, option)
+            restore(option)
         assert getattr(plain, name) != value, (name, 'an existing simulator changed')
     print('[PASS] %d settings: argument (%d) over class attribute over environment (%d) over default'
           % (len(OPTIONS), arguments, variables))
@@ -108,7 +112,7 @@ def test_unreadable_values():
         try:
             refused(lambda: build(**({} if option.name != 'precision' else {'precision': None})), option.name, 'changed')
         finally:
-            setattr(P.Simulator, option.name, option)
+            restore(option)
         if option.scope in ('cache', 'run', 'periodic', 'extras'):
             sim = build()
             setattr(sim, option.name, 'changed')

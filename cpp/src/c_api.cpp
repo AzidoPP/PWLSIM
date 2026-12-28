@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 14;   // the interface of c_api.h; a binding checks it before any other call
+    return 15;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -2385,7 +2385,7 @@ extern "C" {
 int32_t pwl_engine_set_symmetry(
     PwlEngineHandle* eng, const double* S_n_by_n,
     const int32_t* sw, const int32_t* d, const int32_t* cq,
-    const int32_t* gperm, const int32_t* ginv) {
+    const int32_t* gperm, const int32_t* ginv, const int32_t* d_flip) {
     return wrap_eng(eng, [&]() -> int32_t {
         const auto& net = *eng->net;
         const int32_t n = net.n;
@@ -2403,21 +2403,12 @@ int32_t pwl_engine_set_symmetry(
         if (ngates > 0 && gperm) sym.gperm.assign(gperm, gperm + ngates);
         if (ngates > 0 && ginv) sym.ginv.assign(ginv, ginv + ngates);
         else sym.ginv = sym.gperm;
+        if (net.nd > 0 && d_flip) sym.d_flip.assign(d_flip, d_flip + net.nd);
         eng->symmetry = std::move(sym);
         return PWL_STATUS_OK;
     });
 }
 
-int32_t pwl_engine_set_symmetry_flips(PwlEngineHandle* eng, const int32_t* d_flip) {
-    return wrap_eng(eng, [&]() -> int32_t {
-        const auto& net = *eng->net;
-        if (!eng->symmetry.active)
-            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "pwl_engine_set_symmetry_flips: no symmetry set");
-        if (net.nd > 0 && d_flip) eng->symmetry.d_flip.assign(d_flip, d_flip + net.nd);
-        else eng->symmetry.d_flip.clear();
-        return PWL_STATUS_OK;
-    });
-}
 
 int32_t pwl_engine_clear_symmetry(PwlEngineHandle* eng) {
     return wrap_eng(eng, [&]() -> int32_t {
