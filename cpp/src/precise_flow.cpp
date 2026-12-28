@@ -1,5 +1,6 @@
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/config.hpp"
+#include "pwlsim/mna.hpp"
 #include "pwlsim/segments.hpp"
 #include "pwlsim/small_linalg.hpp"
 
@@ -969,17 +970,7 @@ std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a
         std::copy_n(p->generator->rows.hi.row(i), N, b->M_top.row(i));
         std::copy_n(p->generator->rows.hi.row(i), n, b->A.row(i));
     }
-    for (Matrix* m : {&b->Ydi, &b->Ydv, &b->Ydi_abs, &b->Ydv_abs}) m->resize(net.nd, N);
-    for (int32_t j = 0; j < net.nd; ++j) {
-        const double* current = p->output->hi.row(net.swl_irow[net.nsw + j]);
-        const double* voltage = p->output->hi.row(net.swl_vrow[net.nsw + j]);
-        for (int32_t c = 0; c < N; ++c) {
-            b->Ydi(j, c) = current[c];
-            b->Ydv(j, c) = voltage[c] - (c == n + net.ic ? net.d_vf[j] : 0.0);
-            b->Ydi_abs(j, c) = std::abs(b->Ydi(j, c));
-            b->Ydv_abs(j, c) = std::abs(b->Ydv(j, c));
-        }
-    }
+    diode_rows(net, p->output->hi, b->Ydi, b->Ydv, b->Ydi_abs, b->Ydv_abs);
     b->d_sens = a.d_sens;
     p->slow = std::move(b);
     return p;

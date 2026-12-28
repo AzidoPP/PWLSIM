@@ -256,10 +256,13 @@ void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix&
 
 NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, const RawCons& cons);
 
+// the currents and the voltages less the forward voltages of the diodes, from the output rows Y, with their absolute values
+void diode_rows(const CompiledNet& net, const Matrix& Y, Matrix& Ydi, Matrix& Ydv, Matrix& Ydi_abs, Matrix& Ydv_abs);
+
 void state_space_rows(const CompiledNet& net, const ConfigKey& key,
                       const Matrix& W, const Matrix& Wvf,
                       const NormCons& cons,
-                      Matrix& M_out, Matrix& A_out, Matrix& Y_out,
+                      Matrix& M_out, Matrix& Y_out,
                       Matrix& Ydi_out, Matrix& Ydv_out,
                       Matrix& Ydi_abs_out, Matrix& Ydv_abs_out,
                       std::vector<double>& d_sens_out, std::vector<double>* d_self_out = nullptr,

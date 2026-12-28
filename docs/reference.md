@@ -318,6 +318,12 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   - `'full'`: the precise flow wherever eps |M|_1 h exceeds `_RTOL_G`, tables from the exact stamps everywhere else
     (a reference for the decisions of `'required'`: the same switching sequences on the frozen fixtures,
     tests/core/test_precision_setting.py).
+  - One generator per interval: on tables from the exact stamps every table level, the output, guard and rate rows
+    (`Dyn::stepped`) and the steps of the extrema mesh are those of that generator, rounded once.  The entries of the binary64
+    solve carry its condition; behind a mode of 1e10 .. 1e15 / s a rate formed from the rows of one and the states of the
+    other has the wrong sign (tests/core/test_record_pieces.py slow_maximum, tests/core/test_trigger_crossings.py).  The
+    instants compare configurations with each other and read all of them from the binary64 solve; a trigger that has fired
+    is armed again by the rows of the interval.
 - Interval grid: the base step h resolves every oscillatory mode that survives a step (`n_osc` steps per half period).
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
   (`integrate.cpp` `choose_stride`).  The modes are taken in clusters

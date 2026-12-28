@@ -861,10 +861,24 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
     return nc;
 }
 
+void diode_rows(const CompiledNet& net, const Matrix& Y, Matrix& Ydi, Matrix& Ydv, Matrix& Ydi_abs, Matrix& Ydv_abs) {
+    const int32_t N = net.N;
+    for (Matrix* m : {&Ydi, &Ydv, &Ydi_abs, &Ydv_abs}) m->resize(net.nd, N);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        std::copy_n(Y.row(net.swl_irow[net.nsw + j]), N, Ydi.row(j));
+        std::copy_n(Y.row(net.swl_vrow[net.nsw + j]), N, Ydv.row(j));
+        Ydv(j, net.n + net.ic) -= net.d_vf[j];
+        for (int32_t c = 0; c < N; ++c) {
+            Ydi_abs(j, c) = std::abs(Ydi(j, c));
+            Ydv_abs(j, c) = std::abs(Ydv(j, c));
+        }
+    }
+}
+
 void state_space_rows(const CompiledNet& net, const ConfigKey& key,
                       const Matrix& W, const Matrix& Wvf,
                       const NormCons& cons,
-                      Matrix& M_out, Matrix& A_out, Matrix& Y_out,
+                      Matrix& M_out, Matrix& Y_out,
                       Matrix& Ydi_out, Matrix& Ydv_out,
                       Matrix& Ydi_abs_out, Matrix& Ydv_abs_out,
                       std::vector<double>& d_sens_out, std::vector<double>* d_self_out, Matrix* seg_u_out) {
@@ -907,31 +921,10 @@ void state_space_rows(const CompiledNet& net, const ConfigKey& key,
     M_out.assign_zeros(N, N);
     if (n > 0) std::memcpy(M_out.ptr(), AB.ptr(), AB.nbytes());
 
-    A_out.resize(n, n);
-    for (int32_t i = 0; i < n; ++i) {
-        std::memcpy(A_out.row(i), AB.row(i), static_cast<size_t>(n) * sizeof(double));
-    }
-
-    Ydi_out.resize(nd, N);
-    Ydv_out.resize(nd, N);
-    Ydi_abs_out.resize(nd, N);
-    Ydv_abs_out.resize(nd, N);
+    diode_rows(net, Y_out, Ydi_out, Ydv_out, Ydi_abs_out, Ydv_abs_out);
     d_sens_out.resize(nd);
     if (d_self_out) d_self_out->resize(nd);
     for (int32_t j = 0; j < nd; ++j) {
-        const double* yi = Y_out.row(net.swl_irow[nsw + j]);
-        const double* yv = Y_out.row(net.swl_vrow[nsw + j]);
-        double* ydi = Ydi_out.row(j);
-        double* ydv = Ydv_out.row(j);
-        double* ydia = Ydi_abs_out.row(j);
-        double* ydva = Ydv_abs_out.row(j);
-        for (int32_t c = 0; c < N; ++c) {
-            ydi[c] = yi[c];
-            ydv[c] = yv[c];
-            ydia[c] = std::abs(yi[c]);
-        }
-        ydv[n + net.ic] -= net.d_vf[j];
-        for (int32_t c = 0; c < N; ++c) ydva[c] = std::abs(ydv[c]);
         d_sens_out[j] = std::abs(Wvf(nn + net.d_br[j], j));
         // signed self-sensitivity: -1 / (R + R_th) for a passive port, > 0 for a negative resistance, 0 for r = inf
         if (d_self_out) (*d_self_out)[j] = Wvf(nn + net.d_br[j], j);

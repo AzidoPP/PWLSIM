@@ -1,4 +1,5 @@
 #include "pwlsim/config.hpp"
+#include "pwlsim/mna.hpp"
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/segments.hpp"
 #include "pwlsim/timers.hpp"
@@ -648,12 +649,56 @@ void ConfigurationCache::assemble_locked(const ConfigKey& key, Matrix& G, Matrix
 }
 
 
+// what follows from the rows M, Y, Ydi, Ydv and seg_u of a configuration: the state part of M, the guard rows, the size
+static void complete(const CompiledNet& net, Alg& a, const std::vector<TriggerDef>& triggers) {
+    const int32_t n = net.n, N = net.N;
+    a.M_top.resize(n, N);
+    a.A.resize(n, n);
+    for (int32_t i = 0; i < n; ++i) {
+        std::copy_n(a.M.row(i), N, a.M_top.row(i));
+        std::copy_n(a.M.row(i), n, a.A.row(i));
+    }
+    {
+        timers::Scoped tm_gr(timers::ALG_GUARD);
+        build_guard_rows(net, a, triggers);
+    }
+    a.nbytes = a.M.nbytes() + a.A.nbytes() + a.Y.nbytes() + a.Ydi.nbytes() + a.Ydv.nbytes() + a.Ydi_abs.nbytes() +
+               a.Ydv_abs.nbytes() + a.Cev.nbytes() + a.Cabs.nbytes() + a.CevM.nbytes() + a.cons.nbytes() + a.onto.nbytes() +
+               a.d_sens.size() * sizeof(double) + a.d_self.size() * sizeof(double) + a.seg_u.nbytes();
+}
+
+// the configuration with the generator and output rows of its exact stamps, rounded once, in place of those of the binary64
+// solve (Dyn::stepped); the rates of its eigenvalues are those already found
+static std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shared_ptr<const Alg>& solved,
+                                                const Matrix& generator, const Matrix& output,
+                                                const std::vector<TriggerDef>& triggers) {
+    auto a = std::make_shared<Alg>();
+    a->solved = solved;
+    a->key = solved->key;
+    a->id = solved->id;
+    a->rcond = solved->rcond;
+    a->cons = solved->cons;
+    a->onto = solved->onto;
+    a->d_sens = solved->d_sens;
+    a->d_self = solved->d_self;
+    a->M = generator;
+    a->Y = output;
+    diode_rows(net, a->Y, a->Ydi, a->Ydv, a->Ydi_abs, a->Ydv_abs);
+    mode_input_rows(net, a->Y, a->seg_u);
+    complete(net, *a, triggers);
+    a->eig_A = solved->eig_A;
+    a->eig_rho = solved->eig_rho;
+    a->eig_omega_max = solved->eig_omega_max;
+    a->eig_decay_max = solved->eig_decay_max;
+    a->has_eig = true;
+    return a;
+}
+
 std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey& key, int32_t uid) {
     timers::Scoped tm_(timers::ALG_BUILD);
     const CompiledNet& net = *net_;
     const int32_t nsw = net.nsw;
     const int32_t nd = net.nd;
-    const int32_t n = net.n;
     const int32_t N = net.N;
     const int32_t dim = net.dim;
 
@@ -721,24 +766,10 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
     alg->cons = normalize_constraints(net, key, raw_cons);
     if (alg->cons.any()) alg->onto = exact_manifold(exact_constraints, alg->cons.P);
     state_space_rows(net, key, W, Wvf, alg->cons,
-                     alg->M, alg->A, alg->Y, alg->Ydi, alg->Ydv,
+                     alg->M, alg->Y, alg->Ydi, alg->Ydv,
                      alg->Ydi_abs, alg->Ydv_abs, alg->d_sens, &alg->d_self, &alg->seg_u);
 
-    alg->M_top.resize(n, N);
-    if (n > 0 && N > 0) {
-        std::memcpy(alg->M_top.ptr(), alg->M.ptr(), static_cast<size_t>(n) * N * sizeof(double));
-    }
-    {
-        timers::Scoped tm_gr(timers::ALG_GUARD);
-        build_guard_rows(net, *alg, triggers_);
-    }
-
-    alg->nbytes = alg->M.nbytes() + alg->A.nbytes() + alg->Y.nbytes() +
-                  alg->Ydi.nbytes() + alg->Ydv.nbytes() +
-                  alg->Ydi_abs.nbytes() + alg->Ydv_abs.nbytes() +
-                  alg->Cev.nbytes() + alg->Cabs.nbytes() + alg->CevM.nbytes() +
-                  alg->cons.nbytes() + alg->onto.nbytes() + alg->d_sens.size() * sizeof(double) + alg->d_self.size() * sizeof(double) +
-                  alg->seg_u.nbytes();
+    complete(net, *alg, triggers_);
     return alg;
 }
 
@@ -1422,6 +1453,7 @@ DynKey ConfigurationCache::propagator_key(const Alg& alg) const {
 }
 
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
+    if (alg->solved) return dynamics(alg->solved);
     timers::Scoped tm_(timers::DYN_LOOKUP);
     const DynKey dk = propagator_key(*alg);
 
@@ -1552,6 +1584,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->L = L;
     d->Lm = Lm;
     d->M_src = precise_M ? precise_M->rows.hi : alg->M;
+    if (precise_M) d->stepped = on_exact_rows(*net_, alg, precise_M->rows.hi, precise_Y->hi, triggers_);
     d->precise_M = std::move(precise_M);
     d->precise_Y = std::move(precise_Y);
     d->precise_E = std::move(precise_E);
@@ -1577,6 +1610,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
     for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
     if (d->precise_proj) d->static_nbytes += d->precise_proj->nbytes();
+    if (d->stepped) d->static_nbytes += d->stepped->nbytes;
     d->power_width = opts_.chunk;
 
     // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by

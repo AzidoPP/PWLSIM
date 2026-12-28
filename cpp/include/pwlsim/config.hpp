@@ -158,6 +158,10 @@ struct Dyn {
     std::shared_ptr<const PairOperator> precise_M;
     std::shared_ptr<const PairMatrix> precise_Y;
     std::vector<PairMatrix> precise_E;
+    // the configuration with the generator, output and guard rows of the exact stamps, rounded once: its states follow this
+    // generator, and a rate |M| times a difference of them has a meaning in its rows only (null: the tables are those of
+    // the binary64 solve)
+    std::shared_ptr<const Alg> stepped;
     bool extended = false;
     int32_t precise_top = -1;
     mutable std::mutex precise_mtx;
@@ -229,6 +233,8 @@ constexpr double MODE_TIER_COST = 100.0;
 struct Alg {
     ConfigKey key;
     int32_t id = -1;
+    // of a configuration whose rows are those of the exact stamps (Dyn::stepped): the one from the binary64 solve
+    std::shared_ptr<const Alg> solved;
     double rcond = 0.0;
 
     Matrix M;       // N x N (top n rows non-zero)

@@ -9,7 +9,8 @@ Checks:
 - a run cut between the crossing of a delayed comparator and its write equals the uncut run, and an orbit whose write
   lies across the period boundary has the averages of the closed form;
 - a trigger that fired and whose function has settled far above its threshold is no part of the discrete state of an
-  orbit: a two-level current oscillator beside it keeps its closed-form period.
+  orbit: a two-level current oscillator beside it keeps its closed-form period;
+- a comparator just below the maximum of a slow voltage read behind a fast branch fires where the voltage reaches it.
 
 usage: python -B -m tests.core.test_trigger_crossings"""
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import numpy as np
 
 import pwlsim as P
+from tests.core.test_record_pieces import FAST_BRANCHES, slow_maximum
 
 T = 1e-3
 
@@ -225,10 +227,33 @@ def test_settled_trigger_in_an_orbit():
     print('[PASS] an oscillator beside a settled trigger: %d orbits with their closed-form period' % count)
 
 
+def test_below_a_slow_maximum():
+    """thresholds 1e-2 .. 1e-6 below the maximum: the voltage of the state equations in 60 digits stands on the threshold at the
+    event, before the maximum.  The guard, its rate and the states have to belong to one generator"""
+    span, count = 1e-5, 0
+    for L, shunt, load, _ in FAST_BRANCHES:
+        _, output, turn = slow_maximum(L, shunt, load)
+        top = float(output(turn))
+        for below in (1e-2, 1e-4, 1e-6):
+            for precision in ('required', 'full'):
+                c = slow_maximum(L, shunt, load)[0]
+                c.SW('S', 'q', '0', 1.0, 1e6, 'g')
+                c.R('Rq', 'q', '0', 1.0)
+                sim = P.Simulator(c, span, {'g': []}, precision=precision)
+                sim.add_trigger('over', 'v(x)', 'g', 1, direction=1, const=-(1 - below) * top)
+                times = [e['t'] for e in sim.transient(span, nsamp=2).events if e['triggered']]
+                case = (L, shunt, load, below, precision, times)
+                assert len(times) == 1 and times[0] < turn, case
+                assert abs(float(output(times[0])) - (1 - below) * top) <= bars.TOOL_RESOLUTION * top, case
+                count += 1
+    print('[PASS] a comparator below a slow maximum behind a fast branch: %d runs' % count)
+
+
 def main():
     failed = 0
     for test in (test_settled_above, test_gate_written_back_at_the_crossing, test_falling_through_beside_a_held_node,
-                 test_tolerance_that_grows_after_a_cut, test_write_across_a_cut, test_settled_trigger_in_an_orbit):
+                 test_tolerance_that_grows_after_a_cut, test_write_across_a_cut, test_settled_trigger_in_an_orbit,
+                 test_below_a_slow_maximum):
         try:
             test()
         except Exception as e:  # noqa: BLE001

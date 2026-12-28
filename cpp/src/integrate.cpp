@@ -817,9 +817,13 @@ static void open_guards(Interval& s) {
             floor[i] = std::max(floor[i], 2.0 * band / UNARMED_THRESHOLD_FACTOR);
         }
     }
+    // a trigger that waits for its function to come back is armed by the function here alone, not by what the instant read in
+    // the rows of its own solve
     for (const EventId& id : s.run.suppress) {
         const auto row = a.ev_row.find(id);
-        if (row != a.ev_row.end()) suppressed[static_cast<size_t>(row->second)] = 1;
+        if (row == a.ev_row.end()) continue;
+        suppressed[static_cast<size_t>(row->second)] = 1;
+        if (!reading.point_armed(row->second)) s.armed[static_cast<size_t>(row->second)] = 0;
     }
     const bool any = std::find(suppressed.begin(), suppressed.end(), uint8_t(1)) != suppressed.end();
     s.suppressed = any ? suppressed.data() : nullptr;
@@ -1863,7 +1867,10 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
     const std::shared_ptr<const Dyn> d = context.cache->dynamics(a);
     run.stiffness = std::max(run.stiffness, d->error);
     run.error_rate = std::max(run.error_rate, d->precise_M ? d->error / d->h : MACHINE_EPSILON * d->rho);
-    release_turned(run.suppress, *a, run.z.data(), context.viq());
+    // the guards along the interval are read with the rows that belong to its tables; the instants compare a with other
+    // configurations and read all of them from the same solve
+    const std::shared_ptr<const Alg>& along = d->stepped ? d->stepped : a;
+    release_turned(run.suppress, *along, run.z.data(), context.viq());
     if (!context.net.seg.empty()) {
         // the held values of the configuration's modes (segments.hpp anchor_modes): the increment carries the move
         // and the constraints of the configuration follow it (a capacitor on a block output)
@@ -1876,7 +1883,7 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
     }
     if (!run.exit_guard || !located_event(run, *a, end)) {
         run.log_border(BorderEntry::Interval, a);
-        if (!propagate_to_stop(run, a, d, t_stop, end)) return false;
+        if (!propagate_to_stop(run, along, d, t_stop, end)) return false;
     }
     if (run.handed) return true;
     if ((end.hit || run.t < run.t1) && left_to_next(run)) {
