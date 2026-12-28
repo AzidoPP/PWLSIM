@@ -43,7 +43,7 @@ def _same_run(a, b, names, T):
 
 
 def canonical_random():
-    """Binary64 canonicalization must preserve the original engine's row order and values."""
+    """Binary64 canonicalization must preserve the circuit's row order and values."""
     rng = random.Random(104742)
     for i in range(64):
         c = P.Circuit('quoted "title"\nline '+str(i))

@@ -261,8 +261,8 @@ def c1_zero_start():
 def c2_bands():
     print('\n== C2 diode band consistency (pinned diode voltage at turn-on)')
     # capacitor directly across a 1 mOhm diode, charged by 1 A: just below vf the off state is
-    # "at threshold, rising" while the on state carries -(vf - v_C)/r_on.  Original engine: both
-    # configurations judged inconsistent -> PWLError (no consistent diode configuration).
+    # "at threshold, rising" while the on state carries -(vf - v_C)/r_on.  A band that judges both
+    # configurations inconsistent ends the run with PWLError (no consistent diode configuration).
     ck = P.Circuit('pinned diode')
     ck.I('I1', '0', 'a', 1.0)
     ck.C('C', 'a', '0', 1e-9)

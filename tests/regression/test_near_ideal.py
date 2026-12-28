@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """test_near_ideal: near-ideal diodes, start jumps, ConvergenceError attributes and input errors of pwlsim.
 
-Reference values marked "stored" are in test_near_ideal.expected.json (orbits and currents of a reference engine on
-the same circuits; numbers only).
+Reference values marked "stored" are in test_near_ideal.expected.json (recorded orbits and currents of the same
+circuits; numbers only).
 
 N1  near-ideal 3-diode Cockcroft-Walton ladder on the LCC tank (fixture cw3_ron0.001: r_on 1 mOhm = the default
     of Circuit.D, V_F 0): no reverse charge on the orbit; I_o(r_on) for r_on = 0.1 ohm ... 0.1 mOhm is linear in
@@ -521,8 +521,8 @@ def test_n5_prc_cj():
         r = quiet(s.steady_state)
         au = r.info['complementarity']
         J = r.avg('Vo.i') * kJ
-        # stored: the orbit of a reference engine (none at 0.1 pF, where that engine found no orbit); at 1 and 10 pF
-        # it is off ngspice by 2.2e-5 / 1.2e-4 while this engine's orbit is within 7e-6, so the stored J is compared
+        # stored: a recorded orbit (none at 0.1 pF, where none was found); at 1 and 10 pF it is off ngspice by
+        # 2.2e-5 / 1.2e-4 while the engine's orbit is within 7e-6, so the stored J is compared
         # with ngspice (below), not used as the expected value
         stored = REF['N5']['%.0e' % cj]
         U.check_true('N5 C_j %.0e: solves (J %.9f)' % (cj, J), np.isfinite(J))
@@ -567,7 +567,7 @@ def same_orbit(tag, sim, res, x_stored, tol=1e-9):
     (b) the stored orbit is this orbit: with F the period map (one-period transients) and J its Jacobian (finite
         differences, steps 1e-6 of the scales), the Newton step x_s + (I - J)^-1 (F(x_s) - x_s) from the stored
         orbit lands on res to 1 % of their distance (+ 1e-12): their difference is the stored orbit's own
-        non-closure, x_s - x* = (I - J)^-1 (x_s - F(x_s)) to first order.  A stored orbit of another engine is
+        non-closure, x_s - x* = (I - J)^-1 (x_s - F(x_s)) to first order.  A stored orbit is
         compared by this instead of bit for bit: both are approximations of the same fixed point."""
     sc = internals.scales(sim)
     key = res.key_start
