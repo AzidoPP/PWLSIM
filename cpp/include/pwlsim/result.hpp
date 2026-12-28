@@ -100,8 +100,20 @@ public:
     AuditResult audit(double rtol = 1e-6) const;
     SplitResult split(int32_t device) const;     // a switch or diode, in event-row order
 
+    // the states at offsets of a piece, a row of N each
+    void piece_states(const RecordedPiece& piece, const double* offsets, int32_t count, double* out) const;
+    // the output at offsets of a piece, `states` those there
+    void piece_values(const RecordedPiece& piece, const double* coef, double c0, const double* offsets, const double* states,
+                      int32_t count, double* out) const;
+
+    // the result as bytes, written to `out` (null: only counted), their number; and from them (result_io.cpp)
+    size_t save(char* out) const;
+    static std::shared_ptr<SimResult> load(const char* from, size_t size);
+
     std::shared_ptr<const CompiledNet> net;
     std::shared_ptr<ConfigurationCache> cache;
+    std::vector<TriggerDef> triggers;       // and the options of the cache, as they were at the recording
+    CacheOptions options;
     std::vector<std::shared_ptr<RecordedPiece>> pieces;
     std::vector<SampleBlock> samples;
     std::vector<RecordedEvent> events;

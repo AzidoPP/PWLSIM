@@ -2163,6 +2163,12 @@ void check_edge_density(const RunContext& context, double t0, double t1) {
 
 } // namespace
 
+std::vector<int32_t> start_gates(const RunContext& context, const RunRequest& request) {
+    Run run(context, request);
+    left_limit_bits(run);
+    return run.gv;
+}
+
 RunOutput run_core(const RunContext& context, const RunRequest& request) {
     timers::Scoped tm_run_(timers::RUN_CORE);
     if (request.section < 0) check_edge_density(context, request.t0, request.t1);

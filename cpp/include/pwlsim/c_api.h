@@ -250,6 +250,33 @@ PWL_API int32_t          pwl_engine_get_scales(
     const PwlEngineHandle* eng, double* out_max_n, double* out_viq_4,
     double* out_energy, int32_t* out_has_max, int32_t* out_has_viq);
 
+// One configuration: the generator z' = M z of z = [x; u] (N x N), the output rows Y (n_out x N), the guard rows Cev (n_ev x
+// N) with their ids (kind, element, sign), and of its constraints cons_x x + cons_u u = 0 the rows, the projector cons_P (n x
+// n_cons), their kinds (0 loop, 1 cut-set, 2 mixed) and the directions of the network unknowns that the equations they make
+// redundant leave free (dim x n_free).  A call sets the counts and fills the arrays that are not null.
+typedef struct PwlConfiguration {
+    int32_t  n_ev;
+    int32_t  n_cons;
+    int32_t  n_free;
+    double*  M;
+    double*  Y;
+    double*  Cev;
+    int32_t* ev_id;
+    double*  cons_x;
+    double*  cons_u;
+    double*  cons_P;
+    int32_t* cons_kind;
+    double*  free;
+} PwlConfiguration;
+PWL_API int32_t pwl_engine_configuration(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, PwlConfiguration* out);
+
+// the configuration that the instantaneous solver enters at the augmented state z = [x; u], from key
+PWL_API int32_t pwl_engine_consistent_key(PwlEngineHandle* eng, const double* z, const int32_t* key, int32_t key_len,
+                                          int32_t* out_key);
+// the gates a periodic solve starts from at t0 with the state x0, from gv0 or (null) from the schedule: the comparator levels
+// and the combinational outputs of the left limit (integrate.hpp start_gates).  An engine with a discrete layer
+PWL_API int32_t pwl_engine_start_gates(PwlEngineHandle* eng, const double* x0, double t0, const int32_t* gv0, int32_t* out_gv);
+
 // Layer 1 verification endpoint
 PWL_API int32_t pwl_test_lookup_config(
     PwlEngineHandle* eng, const int32_t* key, int32_t key_len,
@@ -453,6 +480,20 @@ PWL_API int32_t pwl_result_audit(
 
 // time, int i dt, int i^2 dt, int v i dt in the on state, then in the off state of a switch or diode (index in event-row order)
 PWL_API int32_t pwl_result_split(const PwlResultHandle* res, int32_t device, double* out_8);
+
+// the configuration of a piece as recorded; side: of a sliding segment which of its 2^k (bit i: surface i on its second side),
+// else 0
+PWL_API int32_t pwl_result_configuration(const PwlResultHandle* res, int32_t piece, int32_t side, PwlConfiguration* out);
+
+// the states (count x N) at offsets from the start of a piece, and an output there, read at these states
+PWL_API int32_t pwl_result_piece_states(const PwlResultHandle* res, int32_t piece, const double* offsets, int32_t count,
+                                        double* out);
+PWL_API int32_t pwl_result_piece_values(const PwlResultHandle* res, int32_t piece, const double* coef, double c0,
+                                        const double* offsets, const double* states, int32_t count, double* out);
+
+// the whole result as bytes (out null: only their number), and a result from them, independent of any engine
+PWL_API int32_t pwl_result_save(const PwlResultHandle* res, char* out, int64_t* out_size);
+PWL_API int32_t pwl_result_load(const char* bytes, int64_t size, PwlResultHandle** out_res);
 
 // kind: 0 a piece in binary64, 1 one stepped in binary64 on tables from the exact stamps, 2 one of the precise flow, 3 a
 // sliding segment

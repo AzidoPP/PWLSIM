@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 12;   // the interface of c_api.h; a binding checks it before any other call
+    return 13;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
@@ -791,6 +791,37 @@ void copy_out(const std::vector<T>& values, T* out) {
     if (out && !values.empty()) std::memcpy(out, values.data(), values.size() * sizeof(T));
 }
 
+pwlsim::ConfigKey config_key(const pwlsim::CompiledNet& net, const int32_t* key, int32_t key_len) {
+    if (key_len != net.key_len())
+        throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "a configuration key of " + std::to_string(key_len) + " entries, not " +
+                                                              std::to_string(net.key_len()));
+    pwlsim::ConfigKey out;
+    out.vals.assign(key, key + key_len);
+    return out;
+}
+
+void put_configuration(pwlsim::ConfigurationCache& cache, const pwlsim::Alg& a, PwlConfiguration& out) {
+    const pwlsim::Matrix free = cache.free_directions(a);
+    out.n_ev = a.Cev.rows;
+    out.n_cons = a.cons.any() ? a.cons.x.rows : 0;
+    out.n_free = free.cols;
+    copy_out(a.M.data, out.M);
+    copy_out(a.Y.data, out.Y);
+    copy_out(a.Cev.data, out.Cev);
+    if (out.ev_id)
+        for (int32_t i = 0; i < out.n_ev; ++i) {
+            const pwlsim::EventId& id = a.ev_id[static_cast<size_t>(i)];
+            const int32_t entry[3] = {id.kind, id.el, id.sign};
+            std::copy_n(entry, 3, out.ev_id + 3 * i);
+        }
+    if (!out.n_cons) return;
+    copy_out(a.cons.x.data, out.cons_x);
+    copy_out(a.cons.u.data, out.cons_u);
+    copy_out(a.cons.P.data, out.cons_P);
+    copy_out(a.cons.kinds, out.cons_kind);
+    copy_out(free.data, out.free);
+}
+
 // the run of the endpoints below: from a given start, recorded by rec when given
 void run_engine(PwlEngineHandle& eng, const PwlRunStart* given, double t0, double t1, bool jac, int32_t section,
                 int32_t nsec, pwlsim::Recorder* rec, PwlRunOutput* out) {
@@ -1201,6 +1232,28 @@ int32_t pwl_engine_get_scales(
     return PWL_STATUS_OK;
 }
 
+int32_t pwl_engine_configuration(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, PwlConfiguration* out) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        put_configuration(*eng->cache, *eng->cache->lookup(config_key(*eng->net, key, key_len)), *out);
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_engine_consistent_key(PwlEngineHandle* eng, const double* z, const int32_t* key, int32_t key_len, int32_t* out_key) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        copy_out(run_context(*eng).resolve(z, config_key(*eng->net, key, key_len), {}).vals, out_key);
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_engine_start_gates(PwlEngineHandle* eng, const double* x0, double t0, const int32_t* gv0, int32_t* out_gv) {
+    return wrap_eng(eng, [&]() -> int32_t {
+        if (!eng->timing.discrete) throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "the network has no discrete layer");
+        copy_out(pwlsim::start_gates(run_context(*eng), {.x0 = x0, .t0 = t0, .t1 = t0, .gv0 = gv0}), out_gv);
+        return PWL_STATUS_OK;
+    });
+}
+
 int32_t pwl_test_lookup_config(
     PwlEngineHandle* eng, const int32_t* key, int32_t key_len,
     int32_t* out_alg_id, double* out_rcond,
@@ -1546,7 +1599,7 @@ int32_t wrap_res(const PwlResultHandle* h, Fn&& fn) {
     }
 }
 
-template <class Piece>
+template <class Piece = pwlsim::RecordedPiece>
 const Piece& piece_of(const pwlsim::SimResult& r, int32_t index) {
     const auto* piece = index >= 0 && static_cast<size_t>(index) < r.pieces.size()
                             ? dynamic_cast<const Piece*>(r.pieces[static_cast<size_t>(index)].get()) : nullptr;
@@ -1820,6 +1873,52 @@ int32_t pwl_result_split(const PwlResultHandle* res, int32_t device, double* out
     });
 }
 
+int32_t pwl_result_configuration(const PwlResultHandle* res, int32_t piece, int32_t side, PwlConfiguration* out) {
+    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
+    return wrap_res(res, [&]() -> int32_t {
+        const auto& algs = piece_of(*res->res, piece).algs;
+        if (side < 0 || static_cast<size_t>(side) >= algs.size())
+            throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "no such configuration of the piece");
+        put_configuration(*res->res->cache, *algs[static_cast<size_t>(side)], *out);
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_result_piece_states(const PwlResultHandle* res, int32_t piece, const double* offsets, int32_t count, double* out) {
+    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
+    return wrap_res(res, [&]() -> int32_t {
+        res->res->piece_states(piece_of(*res->res, piece), offsets, count, out);
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_result_piece_values(const PwlResultHandle* res, int32_t piece, const double* coef, double c0, const double* offsets,
+                                const double* states, int32_t count, double* out) {
+    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_WAVE);
+    return wrap_res(res, [&]() -> int32_t {
+        res->res->piece_values(piece_of(*res->res, piece), coef, c0, offsets, states, count, out);
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_result_save(const PwlResultHandle* res, char* out, int64_t* out_size) {
+    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
+    return wrap_res(res, [&]() -> int32_t {
+        *out_size = static_cast<int64_t>(res->res->save(out));
+        return PWL_STATUS_OK;
+    });
+}
+
+int32_t pwl_result_load(const char* bytes, int64_t size, PwlResultHandle** out_res) {
+    pwlsim::timers::Scoped _timer(pwlsim::timers::API_RES_EXPORT);
+    return wrap_call([&]() -> int32_t {
+        auto handle = std::make_unique<PwlResultHandle>();
+        handle->res = pwlsim::SimResult::load(bytes, static_cast<size_t>(size));
+        *out_res = handle.release();
+        return PWL_STATUS_OK;
+    });
+}
+
 int32_t pwl_result_precise_ends(const PwlResultHandle* res, int32_t piece, double* out_start, double* out_end,
                                 int32_t* out_has_end) {
     return wrap_res(res, [&]() -> int32_t {
@@ -1858,10 +1957,7 @@ int32_t pwl_result_pieces_meta(
         const int32_t N = r.net->N;
         for (size_t i = 0; i < r.pieces.size(); ++i) {
             const auto& p = *r.pieces[i];
-            if (out_kind) {
-                const auto* precise = dynamic_cast<const pwlsim::PrecisePiece*>(&p);
-                out_kind[i] = p.sliding() ? 3 : precise ? (precise->extended ? 2 : 1) : 0;
-            }
+            if (out_kind) out_kind[i] = p.kind();
             if (out_duration) out_duration[i] = p.duration();
             if (out_ta) out_ta[i] = p.ta;
             if (out_tb) out_tb[i] = p.tb;

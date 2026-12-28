@@ -401,19 +401,36 @@ struct LinearExit {
 
 }  // namespace
 
-std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const std::vector<double>& z0,
-                                   const std::vector<double>& times) {
+void SlidingFlow::Step::at(double tau, double* out) const {
+    const double th = std::min(std::max((tau - t0) / h, 0.0), 1.0), th1 = 1.0 - th;
+    for (size_t i = 0; i < r[0].size(); ++i)
+        out[i] = r[0][i] + th * (r[1][i] + th1 * (r[2][i] + th * (r[3][i] + th1 * r[4][i])));
+}
+
+void SlidingFlow::operator()(double tau, double* out) const {
+    if (!MS.empty()) {
+        matvec(expm_full(MS, tau), z0.data(), out);
+    } else if (steps.empty()) {         // a segment of no length
+        std::copy(z0.begin(), z0.end(), out);
+    } else {
+        size_t k = 0;
+        while (k + 1 < steps.size() && steps[k + 1].t0 <= tau) ++k;
+        steps[k].at(tau, out);
+    }
+}
+
+std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const SlidingFlow& flow) {
     std::vector<double> edges{0.0};
     if (!(tau > 0.0)) return edges;
     if (!mode.affine) {
         for (int32_t i = 1; i <= SLIDING_PANELS; ++i) edges.push_back(tau * i / SLIDING_PANELS);
-        for (size_t i = 0; i < times.size(); i += SLIDING_PANEL_STEPS)
-            if (times[i] > 0.0 && times[i] < tau) edges.push_back(times[i]);
+        for (size_t i = 0; i < flow.steps.size(); i += SLIDING_PANEL_STEPS)
+            if (flow.steps[i].t0 > 0.0 && flow.steps[i].t0 < tau) edges.push_back(flow.steps[i].t0);
         std::sort(edges.begin(), edges.end());
         edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
         return edges;
     }
-    const std::vector<std::complex<double>> modes = excited_modes(mode, z0);
+    const std::vector<std::complex<double>> modes = excited_modes(mode, flow.z0);
     const double least = tau / SLIDING_PANEL_LIMIT, most = tau / SLIDING_PANELS;
     double h = std::max(longest_interval(modes, 0.0, most, 2), least);
     for (const double length : opening_intervals(modes, h)) edges.push_back(edges.back() + length);
@@ -426,7 +443,7 @@ std::vector<double> sliding_panels(const SlidingMode& mode, double tau, const st
 }
 
 Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges, const std::vector<double>& points,
-                      const std::vector<double>& z0, const std::function<void(double, double*)>& flow) {
+                      const SlidingFlow& flow) {
     const int32_t panels = static_cast<int32_t>(edges.size()) - 1, m = static_cast<int32_t>(points.size());
     Matrix out(panels * m, mode.N, 0.0);
     struct Table {
@@ -434,7 +451,7 @@ Matrix sliding_states(const SlidingMode& mode, const std::vector<double>& edges,
         Matrix whole;
     };
     std::map<double, Table> tables;
-    std::vector<double> z = z0, next(z0.size());
+    std::vector<double> z = flow.z0, next(z.size());
     for (int32_t j = 0; j < panels; ++j) {
         const double a = edges[static_cast<size_t>(j)], width = edges[static_cast<size_t>(j) + 1] - a;
         if (!mode.affine) {
@@ -898,12 +915,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     };
     int32_t hit_k = -1;
     if (affine) {
-        auto msp = std::make_shared<Matrix>(MS);
-        auto z0p = std::make_shared<std::vector<double>>(z0);
-        seg.flow = [msp, z0p](double tau, double* out) {
-            Matrix E = expm_full(*msp, tau);
-            matvec(E, z0p->data(), out);
-        };
+        seg.flow = {z0, MS, {}};
         seg.tau = tau_max;
         const int32_t nf = static_cast<int32_t>(v0.size());
         Matrix rows(nf, N, 0.0);
@@ -933,8 +945,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     // numerical: Dormand-Prince 5(4) with the variational equations when Jz is given; dense output per step
     const bool withJ = Jz && Jz->rows == N;
     const int32_t M = withJ ? N + N * N : N;
-    struct Step { double t0, h; std::vector<double> r1, r2, r3, r4, r5; };
-    auto steps = std::make_shared<std::vector<Step>>();
+    std::vector<SlidingFlow::Step> steps;
     auto rhs = [&](const std::vector<double>& y, std::vector<double>& f) {
         f.assign(M, 0.0);
         Matrix J;
@@ -960,11 +971,6 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
     rhs(y, rate[0]);
     double t = 0.0;
     double h = tau_max / 64.0;
-    auto dense_step = [](const Step& st, double tau, double* out) {
-        const double th = std::min(std::max((tau - st.t0) / st.h, 0.0), 1.0), th1 = 1.0 - th;
-        for (size_t i = 0; i < st.r1.size(); ++i)
-            out[i] = st.r1[i] + th * (st.r2[i] + th1 * (st.r3[i] + th * (st.r4[i] + th1 * st.r5[i])));
-    };
     double exit_at = 0.0;
     auto tol_of = [&](int32_t i, double a, double b) {
         const double sc = i < N ? scale[i] : 1.0;
@@ -992,54 +998,40 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
             if (h < 10.0 * (std::nextafter(t, INF) - t)) fail();
             continue;
         }
-        Step st;
-        st.t0 = t;
-        st.h = h;
-        st.r1.assign(y.begin(), y.begin() + N);
-        st.r2.resize(N);
-        st.r3.resize(N);
-        st.r4.resize(N);
-        st.r5.resize(N);
+        SlidingFlow::Step& last = steps.emplace_back();
+        last.t0 = t;
+        last.h = h;
+        for (auto& r : last.r) r.resize(static_cast<size_t>(N));
+        auto& [r1, r2, r3, r4, r5] = last.r;
         for (int32_t i = 0; i < N; ++i) {
-            st.r2[i] = y5[i] - y[i];
-            st.r3[i] = h * rate[0][i] - st.r2[i];
-            st.r4[i] = st.r2[i] - h * rate[6][i] - st.r3[i];
-            st.r5[i] = h * (d1 * rate[0][i] + d3 * rate[2][i] + d4 * rate[3][i] + d5 * rate[4][i] + d6 * rate[5][i] +
-                            d7 * rate[6][i]);
+            r1[i] = y[i];
+            r2[i] = y5[i] - y[i];
+            r3[i] = h * rate[0][i] - r2[i];
+            r4[i] = r2[i] - h * rate[6][i] - r3[i];
+            r5[i] = h * (d1 * rate[0][i] + d3 * rate[2][i] + d4 * rate[3][i] + d5 * rate[4][i] + d6 * rate[5][i] +
+                         d7 * rate[6][i]);
         }
-        steps->push_back(st);
         t += h;
         y_before.swap(y);
         rate_before.swap(rate[0]);
         y = method.y;
         rate[0] = rate[6];
-        const Step& last = steps->back();
-        if (first_exit([&](double tau, double* out) { dense_step(last, tau, out); }, last.t0, last.t0 + last.h,
+        if (first_exit([&](double tau, double* out) { last.at(tau, out); }, last.t0, last.t0 + last.h,
                        SLIDING_STEP_SAMPLES, exit_at, hit_k))
             break;
         h *= std::min(5.0, 0.9 * std::pow(std::max(err, 1e-10), -0.2));
     }
-    for (const Step& st : *steps) seg.times.push_back(st.t0);
-    seg.flow = [steps, dense_step, z0](double tau, double* out) {
-        const auto& S = *steps;
-        if (S.empty()) {                // a segment of no length
-            std::copy(z0.begin(), z0.end(), out);
-            return;
-        }
-        size_t k = 0;
-        while (k + 1 < S.size() && S[k + 1].t0 <= tau) ++k;
-        dense_step(S[k], tau, out);
-    };
     set_reason(hit_k);
     if (hit_k >= 0) {
         seg.tau = exit_at;
         // the state (and the variational matrix) at the exit: one step from the last step's start to the exit
         rate[0] = std::move(rate_before);
-        method.step(rhs, y_before, exit_at - steps->back().t0);
+        method.step(rhs, y_before, exit_at - steps.back().t0);
         y = method.y;
     } else {
         seg.tau = t;
     }
+    seg.flow = {z0, {}, std::move(steps)};
     seg.z.assign(y.begin(), y.begin() + N);
     project(seg.z);
     if (withJ) {

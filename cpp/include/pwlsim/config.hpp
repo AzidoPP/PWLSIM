@@ -345,6 +345,9 @@ public:
     // A singular trial is an outcome of a complementarity pivot. Other failures propagate.
     std::shared_ptr<const Alg> lookup_candidate(const ConfigKey& key);
     PreciseRows precise_rows(const Alg& alg);
+    // the directions of the unknowns (dim x k) that the redundant equations of a configuration with constraints leave free
+    // (ReduceBlock::Vn); of one without, none
+    Matrix free_directions(const Alg& alg);
     // the generator from the exact stamps of a stiff configuration (eps |M|_1 h above the event tolerance with its own
     // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
     // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only

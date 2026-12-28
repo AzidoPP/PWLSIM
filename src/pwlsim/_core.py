@@ -15,7 +15,7 @@ from .errors import (
     SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 
-_ABI = 12                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 13                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)
@@ -315,6 +315,24 @@ class PwlPeriodicOptions(ctypes.Structure):
     ]
 
 
+class PwlConfiguration(ctypes.Structure):
+    """one configuration: its counts and the arrays of the caller (null: not wanted)"""
+    _fields_ = [
+        ('n_ev', ctypes.c_int32),
+        ('n_cons', ctypes.c_int32),
+        ('n_free', ctypes.c_int32),
+        ('M', c_dptr),
+        ('Y', c_dptr),
+        ('Cev', c_dptr),
+        ('ev_id', c_i32p),
+        ('cons_x', c_dptr),
+        ('cons_u', c_dptr),
+        ('cons_P', c_dptr),
+        ('cons_kind', c_i32p),
+        ('free', c_dptr),
+    ]
+
+
 _LIB_LOCK = threading.Lock()
 _LIB = None
 _LOAD_ERROR = None
@@ -539,6 +557,13 @@ def _bind_signatures(lib) -> None:
     ]
     lib.pwl_engine_run_raw.restype = ctypes.c_int32
 
+    lib.pwl_engine_configuration.argtypes = [c_voidp, c_i32p, ctypes.c_int32, ctypes.POINTER(PwlConfiguration)]
+    lib.pwl_engine_configuration.restype = ctypes.c_int32
+    lib.pwl_engine_consistent_key.argtypes = [c_voidp, c_dptr, c_i32p, ctypes.c_int32, c_i32p]
+    lib.pwl_engine_consistent_key.restype = ctypes.c_int32
+    lib.pwl_engine_start_gates.argtypes = [c_voidp, c_dptr, ctypes.c_double, c_i32p, c_i32p]
+    lib.pwl_engine_start_gates.restype = ctypes.c_int32
+
     # Layer 4 Recorded Transient & SimResult API
     lib.pwl_engine_run_recorded.argtypes = [
         c_voidp, ctypes.POINTER(PwlRunStart), ctypes.c_double, ctypes.c_double, c_dptr, ctypes.c_int32,
@@ -612,6 +637,18 @@ def _bind_signatures(lib) -> None:
     lib.pwl_result_split.argtypes = [c_voidp, ctypes.c_int32, c_dptr]
     lib.pwl_result_split.restype = ctypes.c_int32
 
+    lib.pwl_result_configuration.argtypes = [c_voidp, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(PwlConfiguration)]
+    lib.pwl_result_configuration.restype = ctypes.c_int32
+    lib.pwl_result_piece_states.argtypes = [c_voidp, ctypes.c_int32, c_dptr, ctypes.c_int32, c_dptr]
+    lib.pwl_result_piece_states.restype = ctypes.c_int32
+    lib.pwl_result_piece_values.argtypes = [
+        c_voidp, ctypes.c_int32, c_dptr, ctypes.c_double, c_dptr, c_dptr, ctypes.c_int32, c_dptr,
+    ]
+    lib.pwl_result_piece_values.restype = ctypes.c_int32
+    lib.pwl_result_save.argtypes = [c_voidp, ctypes.c_char_p, c_i64p]
+    lib.pwl_result_save.restype = ctypes.c_int32
+    lib.pwl_result_load.argtypes = [ctypes.c_char_p, ctypes.c_int64, c_voidpp]
+    lib.pwl_result_load.restype = ctypes.c_int32
     lib.pwl_result_precise_ends.argtypes = [c_voidp, ctypes.c_int32, c_dptr, c_dptr, c_i32p]
     lib.pwl_result_precise_ends.restype = ctypes.c_int32
     lib.pwl_result_sliding_mode.argtypes = [c_voidp, ctypes.c_int32, c_i32p, c_i32p, c_dptr, c_dptr, c_dptr]

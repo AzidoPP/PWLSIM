@@ -585,7 +585,7 @@ void slide_segment(Run& run, SlidingSegment& seg) {
             const bool ordered = earlier_id(s.pair.a, s.pair.b);
             names.emplace_back(run.sliding.name(ordered ? s.pair.a : s.pair.b), run.sliding.name(ordered ? s.pair.b : s.pair.a));
         }
-        run.rec->on_sliding(seg.mode, seg.configs, seg.t, run.t, seg.z.data(), run.z.data(), exit.flow, exit.times, names);
+        run.rec->on_sliding(seg.mode, seg.configs, seg.t, run.t, seg.z.data(), run.z.data(), exit.flow, names);
     }
     const bool at_stop = exit.reason == 0, by_guard = exit.reason == 3;
     const int32_t left = exit.reason == 1 || exit.reason == 2 ? exit.which : -1;

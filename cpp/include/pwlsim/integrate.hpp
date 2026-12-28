@@ -202,9 +202,8 @@ public:
     // [t_a, t_b]; surfaces: the trigger pair of each (python: record.RecordingSession.sliding)
     virtual void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                             double t_a, double t_b, const double* z_a, const double* z_b,
-                            const std::function<void(double, double*)>& flow, const std::vector<double>& times,
-                            const std::vector<std::pair<std::string, std::string>>& surfaces) {
-        (void)mode; (void)configs; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow; (void)times; (void)surfaces;
+                            const SlidingFlow& flow, const std::vector<std::pair<std::string, std::string>>& surfaces) {
+        (void)mode; (void)configs; (void)t_a; (void)t_b; (void)z_a; (void)z_b; (void)flow; (void)surfaces;
     }
 };
 
@@ -329,5 +328,10 @@ struct RunRequest {
 };
 
 RunOutput run_core(const RunContext& context, const RunRequest& request);
+
+// the gates a solve starts from at request.t0 with the state request.x0: those of the schedule and the clocks there (gv0 null:
+// a fresh start) or gv0 (the bits of an earlier orbit, the sequential ones kept), with the comparator levels and the
+// combinational outputs of the left limit; its runs settle the edges at t0 from there.  Only with a discrete layer
+std::vector<int32_t> start_gates(const RunContext& context, const RunRequest& request);
 
 } // namespace pwlsim

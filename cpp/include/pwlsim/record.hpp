@@ -125,6 +125,9 @@ struct FourierIntegrals {
     int32_t eform = 0;
 };
 
+// the kinds of pieces (c_api.h pwl_result_pieces_meta)
+enum : int32_t { PIECE_ORDINARY = 0, PIECE_STEPPED_ON_EXACT = 1, PIECE_PRECISE = 2, PIECE_SLIDING = 3 };
+
 // One recorded interval [ta, tb] with its end states za, zb, and what it answers (python: record.RecordedPiece, which
 // states the methods).  offsets are times from the start of the piece, states rows of N, extras the output extras in force.
 class RecordedPiece {
@@ -144,8 +147,10 @@ public:
                   double tb, const double* za, const double* zb);
     virtual ~RecordedPiece() = default;
 
+    virtual int32_t kind() const noexcept { return PIECE_ORDINARY; }
     virtual double duration() const noexcept { return tb - ta; }
-    virtual bool sliding() const noexcept { return false; }
+    // the states at offsets, a row of N each
+    virtual void states(const double* offsets, int32_t count, PeakSearch& search, double* out) const = 0;
     // int y dt of every output; int y_a y_b dt of pairs of outputs (b null: the squares)
     virtual void integrals(int32_t extras, std::vector<double>& out) const = 0;
     virtual void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
@@ -184,6 +189,7 @@ public:
     // the piece continued to tb_new (end state zb_new): its moments are those of the longer interval
     void extend(double tb_new, const double* zb_new);
 
+    void states(const double* offsets, int32_t count, PeakSearch& search, double* out) const override;
     void integrals(int32_t extras, std::vector<double>& out) const override;
     void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
                   std::vector<double>& out) const override;
@@ -265,6 +271,7 @@ public:
                  const double* za, const double* zb, double h, const Dyn& d, double duration, PairState start,
                  const PairState& end);
 
+    int32_t kind() const noexcept override { return extended ? PIECE_PRECISE : PIECE_STEPPED_ON_EXACT; }
     double duration() const noexcept override { return duration_; }
     void integrals(int32_t extras, std::vector<double>& out) const override;
     void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
@@ -341,12 +348,11 @@ private:
 // the stationary points along the flow.
 class SlidingPiece : public RecordedPiece {
 public:
-    using Flow = std::function<void(double, double*)>;
     SlidingPiece(std::shared_ptr<const CompiledNet> net, std::vector<std::shared_ptr<const Alg>> configurations,
-                 const SlidingMode& mode, double ta, double tb, const double* za, const double* zb, const Flow& flow,
-                 const std::vector<double>& times);
+                 SlidingMode mode, double ta, double tb, const double* za, const double* zb, SlidingFlow flow);
 
-    bool sliding() const noexcept override { return true; }
+    int32_t kind() const noexcept override { return PIECE_SLIDING; }
+    void states(const double* offsets, int32_t count, PeakSearch& search, double* out) const override;
     void integrals(int32_t extras, std::vector<double>& out) const override;
     void products(const std::vector<int32_t>& a, const std::vector<int32_t>* b, int32_t extras,
                   std::vector<double>& out) const override;
@@ -367,6 +373,7 @@ public:
     void lam_range(std::vector<double>& lo, std::vector<double>& hi) const;
 
     const SlidingMode mode;
+    const SlidingFlow flow;
 
 private:
     // Gauss-Legendre nodes of panels: offsets in the segment, weights, states, shares of the surfaces, weights of the
@@ -384,7 +391,6 @@ private:
     std::vector<double> at_nodes(const Expression& y) const;
     void extremes(const std::function<double(double)>& f, const std::vector<double>& at_nodes, double t[2], double v[2]) const;
 
-    Flow flow_;
     std::vector<double> edges_;
     Nodes nodes_;
 };
@@ -457,7 +463,7 @@ public:
     void on_end(double t, const double* z, const ConfigKey& key) override;
 
     void on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs, double t_a,
-                    double t_b, const double* z_a, const double* z_b, const std::function<void(double, double*)>& flow, const std::vector<double>& times,
+                    double t_b, const double* z_a, const double* z_b, const SlidingFlow& flow,
                     const std::vector<std::pair<std::string, std::string>>& surfaces) override;
 
     std::shared_ptr<const CompiledNet> net;

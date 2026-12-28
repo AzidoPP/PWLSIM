@@ -79,6 +79,8 @@ void PeakSearch::state(const OrdinaryPiece& piece, double offset, std::vector<do
 SimResult::SimResult(Recorder&& rec, double period)
     : net(std::move(rec.net)),
       cache(std::move(rec.cache)),
+      triggers(std::move(rec.triggers)),
+      options(cache->options()),
       pieces(std::move(rec.pieces)),
       samples(std::move(rec.samples)),
       events(std::move(rec.events)),
@@ -148,6 +150,16 @@ void SimResult::energies(double* out) const {
     for (size_t i = 0; i < sums.size(); ++i) of[net->el_vi_pairs[i].el_name] += sums[i];
     for (const auto& element : net->diag_elements)
         if (element.kind != 9) *out++ = of[element.name];      // (9: a coupling)
+}
+
+void SimResult::piece_states(const RecordedPiece& piece, const double* offsets, int32_t count, double* out) const {
+    PeakSearch search(*this);
+    piece.states(offsets, count, search, out);
+}
+
+void SimResult::piece_values(const RecordedPiece& piece, const double* coef, double c0, const double* offsets,
+                             const double* states, int32_t count, double* out) const {
+    piece.values(Expression(*net, coef, c0, extras), offsets, states, count, out);
 }
 
 void SimResult::wave(const double* coef, double c0, bool include_events,

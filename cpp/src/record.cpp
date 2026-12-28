@@ -202,6 +202,14 @@ void OrdinaryPiece::extend(double tb_new, const double* zb_new) {
     rotated_.clear();
 }
 
+void OrdinaryPiece::states(const double* offsets, int32_t count, PeakSearch& search, double* out) const {
+    std::vector<double> z;
+    for (int32_t i = 0; i < count; ++i) {
+        search.state(*this, offsets[i], z);
+        std::copy(z.begin(), z.end(), out + static_cast<size_t>(i) * z.size());
+    }
+}
+
 void OrdinaryPiece::observe(const double* row, double* out) const {
     const BalancedFlow& bf = alg->get_balanced_flow();
     const size_t na = bf.active.size();
@@ -1432,10 +1440,13 @@ std::vector<std::pair<double, double>> peak_brackets(const std::vector<double>& 
 } // namespace
 
 SlidingPiece::SlidingPiece(std::shared_ptr<const CompiledNet> net_, std::vector<std::shared_ptr<const Alg>> configurations,
-                           const SlidingMode& mode_, double ta_, double tb_, const double* za_, const double* zb_,
-                           const Flow& flow, const std::vector<double>& times)
-    : RecordedPiece(std::move(net_), std::move(configurations), ta_, tb_, za_, zb_), mode(mode_), flow_(flow),
-      edges_(sliding_panels(mode, tb - ta, za, times)), nodes_(on_panels(edges_)) {}
+                           SlidingMode mode_, double ta_, double tb_, const double* za_, const double* zb_, SlidingFlow flow_)
+    : RecordedPiece(std::move(net_), std::move(configurations), ta_, tb_, za_, zb_), mode(std::move(mode_)),
+      flow(std::move(flow_)), edges_(sliding_panels(mode, tb - ta, flow)), nodes_(on_panels(edges_)) {}
+
+void SlidingPiece::states(const double* offsets, int32_t count, PeakSearch&, double* out) const {
+    for (int32_t i = 0; i < count; ++i) flow(offsets[i], out + static_cast<size_t>(i) * za.size());
+}
 
 SlidingPiece::Nodes SlidingPiece::on_panels(const std::vector<double>& edges) const {
     double x[8], w[8];
@@ -1450,7 +1461,7 @@ SlidingPiece::Nodes SlidingPiece::on_panels(const std::vector<double>& edges) co
             nodes.weights.push_back(0.5 * h * w[i]);
         }
     }
-    nodes.states = sliding_states(mode, edges, points, za, flow_);
+    nodes.states = sliding_states(mode, edges, points, flow);
     const int32_t count = static_cast<int32_t>(nodes.offsets.size());
     nodes.shares = Matrix(count, mode.k, 0.0);
     nodes.mix = Matrix(count, 1 << mode.k, 0.0);
@@ -1615,7 +1626,7 @@ void SlidingPiece::extrema(const Expression& y, PeakSearch&, std::vector<double>
     offsets.resize(2);
     found.resize(2);
     extremes([&](double s) {
-        flow_(s, z.data());
+        flow(s, z.data());
         double value;
         values(y, nullptr, z.data(), 1, &value);
         return value;
@@ -1628,7 +1639,7 @@ void SlidingPiece::lam_range(std::vector<double>& lo, std::vector<double>& hi) c
         for (size_t q = 0; q < at_nodes.size(); ++q) at_nodes[q] = nodes_.shares(static_cast<int32_t>(q), i);
         double t[2], v[2];
         extremes([&](double s) {
-            flow_(s, z.data());
+            flow(s, z.data());
             mode.lam(z.data(), lam.data());
             return lam[static_cast<size_t>(i)];
         }, at_nodes, t, v);
@@ -1979,8 +1990,7 @@ void Recorder::on_event(
 
 void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared_ptr<const Alg>>& configs,
                           double t_a, double t_b, const double* z_a, const double* z_b,
-                          const std::function<void(double, double*)>& flow, const std::vector<double>& times,
-                          const std::vector<std::pair<std::string, std::string>>& surfaces) {
+                          const SlidingFlow& flow, const std::vector<std::pair<std::string, std::string>>& surfaces) {
     const int32_t N = net->N;
     // the segment starts at the first crossing of the alternation: the pieces and samples recorded after it and the
     // firings of its surfaces (the chattering reversals within the event resolution) are replaced by the segment; what
@@ -2008,7 +2018,7 @@ void Recorder::on_sliding(const SlidingMode& mode, const std::vector<std::shared
     for (auto& e : at_entry) events.push_back(std::move(e));
     ip = 0;
     while (ip < ts.size() && ts[ip] < t_a) ++ip;
-    const auto p = std::make_shared<SlidingPiece>(net, configs, mode, t_a, t_b, z_a, z_b, flow, times);
+    const auto p = std::make_shared<SlidingPiece>(net, configs, mode, t_a, t_b, z_a, z_b, flow);
     pieces.push_back(p);
     const int32_t pidx = static_cast<int32_t>(pieces.size()) - 1;
     RecordedEvent ev;

@@ -813,6 +813,25 @@ PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
     return precise_rows_locked(alg);
 }
 
+Matrix ConfigurationCache::free_directions(const Alg& alg) {
+    const int32_t dim = net_->dim;
+    if (!alg.cons.any()) return Matrix(dim, 0);
+    std::unique_lock<std::shared_mutex> lk(mtx_);
+    Matrix G, rhs;
+    assemble_locked(alg.key, G, rhs);
+    ConfigKey states;
+    states.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + (net_->nsw + net_->nd));
+    const ReduceStruct& structure = get_or_build_struct_locked(states, G, alg.key);
+    int32_t count = 0, at = 0;
+    for (const ReduceBlock& block : structure.blocks) count += block.Vn.cols;
+    Matrix free(dim, count);
+    for (const ReduceBlock& block : structure.blocks) {
+        for (int32_t i = 0; i < dim; ++i) std::copy_n(block.Vn.row(i), block.Vn.cols, free.row(i) + at);
+        at += block.Vn.cols;
+    }
+    return free;
+}
+
 double ConfigurationCache::base_step(const Alg& alg) const {
     alg.ensure_eigvals();
     double h = opts_.h_base;
