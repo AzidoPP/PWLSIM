@@ -4,6 +4,7 @@ any process reads back into a record that gives the same answers."""
 import ctypes
 import json
 import math
+import threading
 import weakref
 from dataclasses import dataclass
 from functools import cached_property
@@ -65,17 +66,20 @@ class SavedRecord(CoreRecord):
 
     def __init__(self, saved):
         self._saved = saved
+        self._reading = threading.Lock()
 
     def __getattr__(self, name):
         if name not in ('lib', 'handle'):
             raise AttributeError(name)
-        lib, handle = get_lib(), ctypes.c_void_p()
-        status = lib.pwl_result_load(self._saved, len(self._saved), ctypes.byref(handle))
-        if status != Status.OK:
-            raise_status(status, lib.pwl_last_error_message().decode('utf-8', errors='replace'), {})
-        self._hold(handle.value)
-        self._saved = None
-        return getattr(self, name)
+        with self._reading:
+            if self._saved is not None:             # else another thread has read it meanwhile
+                lib, handle = get_lib(), ctypes.c_void_p()
+                status = lib.pwl_result_load(self._saved, len(self._saved), ctypes.byref(handle))
+                if status != Status.OK:
+                    raise_status(status, lib.pwl_last_error_message().decode('utf-8', errors='replace'), {})
+                self._hold(handle.value)
+                self._saved = None
+        return self.__dict__[name]
 
     def __reduce__(self):
         return super().__reduce__() if self._saved is None else (SavedRecord, (self._saved,))
