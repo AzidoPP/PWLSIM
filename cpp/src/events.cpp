@@ -267,6 +267,7 @@ void bisect_event(
     };
     refresh_th_ta();
 
+    out_ev.resolved = false;
     double cap = (cap_in > 0.0) ? cap_in : (h * std::ldexp(1.0, -lev_in));
     double off = 0.0;
 
@@ -297,7 +298,10 @@ void bisect_event(
                     break;
                 }
             }
-            if (converged) break;
+            if (converged) {
+                out_ev.resolved = true;
+                break;
+            }
         }
         double tl = h * std::ldexp(1.0, -l);
         if (off + tl >= cap * (1.0 - 1e-15)) continue;
@@ -396,119 +400,101 @@ void bisect_event(
     out_ev.armed = std::move(armed);
 }
 
-// where guard j of the state out.z_star, whose rate has the sign `side` there, turns within a step of level l0: the last point
-// before it on the levels up to Lb, by bisection of the exact rate (out: z_star and dz_star moved there, path, cap)
-static void find_turn(const Alg& alg, const Dyn& dyn, int32_t j, double side, int32_t l0, int32_t Lb, HumpResult& out) {
+bool turns_twice(const Alg& alg, int32_t guard, double rate, const double* left, const double* right) {
+    const double* row = alg.CevM.row(guard);
+    auto curvature = [&](const double* z) { return dot_n(alg.A.rows, row, flow_rate(alg, z).data()); };
+    return rate * curvature(left) < 0.0 && rate * curvature(right) > 0.0;
+}
+
+// out goes on from its state in a step of level l0, on the levels up to Lb and less than `limit` from the start of the step, to
+// the last point at which `before` holds, a condition that ends once on the way
+template <class Before>
+static void advance_while(const Dyn& dyn, int32_t l0, int32_t Lb, double limit, const Before& before, HumpResult& out) {
     const int32_t n = dyn.n, N = dyn.N;
     std::vector<double> inc(n), zm(N);
-    out.path.clear();
-    out.cap = 0.0;
     for (int32_t l = l0 + 1; l <= Lb; ++l) {
+        const double step = dyn.h * std::ldexp(1.0, -l);
+        if (out.cap + step >= limit) continue;
         if (n > 0) BlasLapack::instance().gemv(false, n, N, 1.0, dyn.E(l).ptr(), out.z_star.data(), 0.0, inc.data());
         for (int32_t c = 0; c < n; ++c) zm[c] = out.z_star[c] + inc[c];
         for (int32_t c = n; c < N; ++c) zm[c] = out.z_star[c];
-        if (side * dot_n(N, alg.CevM.row(j), zm.data()) > 0.0) {
-            out.z_star.swap(zm);
-            for (int32_t c = 0; c < n; ++c) out.dz_star[c] += inc[c];
-            out.path.push_back(l);
-            out.cap += dyn.h * std::ldexp(1.0, -l);
-        }
+        if (!before(zm)) continue;
+        out.z_star.swap(zm);
+        for (int32_t c = 0; c < n; ++c) out.dz_star[c] += inc[c];
+        out.path.push_back(l);
+        out.cap += step;
     }
 }
 
-HumpResult interior_minimum(
-    const Alg& alg, const Dyn& dyn,
+// the extremum e (1: maximum, -1: minimum) of guard j inside a step of level l0 from the state z (dz: its increment) to z_right,
+// d0, d1 its rates at the ends: between two ends of rates of different sign, or of a function that turns twice, on that side of
+// the least rate, found first, on which it lies.  False where there is none
+static bool find_extremum(const Alg& alg, const Dyn& dyn, int32_t j, double e, const double* z, const double* dz,
+                          const double* z_right, double d0, double d1, int32_t l0, int32_t Lb, HumpResult& out) {
+    const int32_t N = dyn.N;
+    const double* row = alg.CevM.row(j);
+    auto rate = [&](const std::vector<double>& at) { return dot_n(N, row, at.data()); };
+    auto start = [&] {
+        out.z_star.assign(z, z + N);
+        out.dz_star.assign(dz, dz + N);
+        out.path.clear();
+        out.cap = 0.0;
+    };
+    start();
+    double limit = dyn.h * std::ldexp(1.0, -l0);
+    if (d0 * d1 > 0.0) {
+        const double s = d0 > 0.0 ? 1.0 : -1.0;
+        auto falls = [&](const std::vector<double>& at) {
+            return s * dot_n(dyn.n, row, flow_rate(alg, at.data()).data()) < 0.0;
+        };
+        if (!turns_twice(alg, j, s, z, z_right)) return false;
+        advance_while(dyn, l0, Lb, limit, falls, out);
+        if (!(s * rate(out.z_star) < 0.0)) return false;
+        if (s == e) {
+            limit = out.cap;
+            start();
+        }
+    }
+    advance_while(dyn, l0, Lb, limit, [&](const std::vector<double>& at) { return e * rate(at) > 0.0; }, out);
+    return true;
+}
+
+HumpResult interior_turn(
+    const Alg& alg, const Dyn& dyn, double e,
     const double* Rz, const double* Rd, const double* G, const double* D,
     const double* TOL, int32_t m_intervals, const int32_t* lev,
-    const uint8_t* armed0, int32_t Lb) {
+    const uint8_t* armed0, const uint8_t* supp_or_null, int32_t Lb) {
     HumpResult first;
     const int32_t nev = alg.Cev.rows, N = dyn.N;
-    std::vector<uint8_t> waits(static_cast<size_t>(nev));
-    for (int32_t j = 0; j < nev; ++j) waits[j] = alg.ev_kind[j] == EV_TRIG && !armed0[j];
+    std::vector<uint8_t> armed(armed0, armed0 + nev);
     for (int32_t i = 0; i < m_intervals && !first.found; ++i) {
-        const size_t left = static_cast<size_t>(i) * nev, right = left + nev;
+        const size_t left = static_cast<size_t>(i) * nev, right = left + nev, z = static_cast<size_t>(i) * N;
         const double dt = dyn.h * std::ldexp(1.0, -lev[i]);
         for (int32_t j = 0; j < nev; ++j) {
-            waits[j] = waits[j] && !(G[left + j] < -TOL[left + j]);
-            if (!waits[j] || lev[i] >= Lb || !(D[left + j] < 0.0 && D[right + j] > 0.0)) continue;
-            if (G[right + j] < -TOL[right + j]) continue;                  // armed at that point
-            // the tangents of both ends meet below a convex function; half as far again for one that is not
-            const double g0 = G[left + j], g1 = G[right + j], d0 = D[left + j], d1 = D[right + j];
-            const double at = std::clamp((g1 - g0 - d1 * dt) / (d0 - d1), 0.0, dt);
-            if (2.0 * (g0 + d0 * at) - std::min(g0, g1) >= 0.0) continue;
-            HumpResult dip;
-            dip.z_star.assign(Rz + static_cast<size_t>(i) * N, Rz + static_cast<size_t>(i + 1) * N);
-            dip.dz_star.assign(Rd + static_cast<size_t>(i) * N, Rd + static_cast<size_t>(i + 1) * N);
-            find_turn(alg, dyn, j, -1.0, lev[i], Lb, dip);
-            if (!(dot_n(N, alg.Cev.row(j), dip.z_star.data()) < -TOL[left + j]) || (first.found && first.cap <= dip.cap)) continue;
-            first = std::move(dip);
+            const double tolerance = TOL[left + j];
+            armed[j] = armed[j] || G[left + j] < -tolerance;
+            if (lev[i] >= Lb) continue;
+            double target = 0.0;
+            if (e < 0.0) {
+                if (armed[j] || alg.ev_kind[j] != EV_TRIG) continue;
+                target = -tolerance;
+            } else if (!armed[j]) {
+                if (supp_or_null && supp_or_null[j]) continue;
+                target = UNARMED_THRESHOLD_FACTOR * tolerance;
+            }
+            const double d0 = D[left + j], d1 = D[right + j];
+            HumpResult turn;
+            if (!can_turn(e, G[left + j], G[right + j], d0, d1, dt, target) ||
+                !find_extremum(alg, dyn, j, e, Rz + z, Rd + z, Rz + z + N, d0, d1, lev[i], Lb, turn) ||
+                !(e * dot_n(N, alg.Cev.row(j), turn.z_star.data()) > e * target) || (first.found && first.cap <= turn.cap))
+                continue;
+            first = std::move(turn);
             first.found = true;
             first.guard = j;
             first.interval_idx = i + 1;
         }
     }
     return first;
-}
-
-HumpResult interior_maximum(
-    const Alg& alg, const Dyn& dyn,
-    const double* Rz, const double* Rd, const double* G, const double* D,
-    const double* TOL, int32_t m_intervals, const int32_t* lev,
-    const uint8_t* armed0, const uint8_t* supp_or_null, int32_t Lb) {
-    HumpResult out;
-    const int32_t nev = alg.Cev.rows;
-    const int32_t N = dyn.N;
-    if (m_intervals < 1 || nev == 0) return out;
-
-    // cum[r * nev + j]: arming status AT OR BEFORE row r
-    std::vector<uint8_t> cum(static_cast<size_t>(m_intervals + 1) * nev);
-    for (int32_t j = 0; j < nev; ++j) {
-        bool arm = (armed0[j] != 0) || (G[j] < -TOL[j]);
-        cum[j] = arm ? 1 : 0;
-        for (int32_t r = 1; r <= m_intervals; ++r) {
-            size_t idx = static_cast<size_t>(r) * nev + j;
-            arm = arm || (G[idx] < -TOL[idx]);
-            cum[idx] = arm ? 1 : 0;
-        }
-    }
-
-    for (int32_t i = 0; i < m_intervals; ++i) {
-        int32_t l0 = lev[i];
-        if (l0 >= Lb) continue;
-        double dt = dyn.h * std::ldexp(1.0, -l0);
-        const double* g0p = G + static_cast<size_t>(i) * nev;
-        const double* g1p = G + static_cast<size_t>(i + 1) * nev;
-        const double* d0p = D + static_cast<size_t>(i) * nev;
-        const double* d1p = D + static_cast<size_t>(i + 1) * nev;
-        const double* t0p = TOL + static_cast<size_t>(i) * nev;
-        const uint8_t* arm_i = cum.data() + static_cast<size_t>(i) * nev;
-
-        for (int32_t j = 0; j < nev; ++j) {
-            if (!(d0p[j] > 0.0 && d1p[j] < 0.0)) continue;
-            if (!arm_i[j] && supp_or_null && supp_or_null[j]) continue;
-            double thr_j = arm_i[j] ? 0.0 : (UNARMED_THRESHOLD_FACTOR * t0p[j]);
-            if (!(g0p[j] < thr_j && g1p[j] < thr_j)) continue;
-
-            double g0 = g0p[j], g1 = g1p[j], d0 = d0p[j], d1 = d1p[j];
-            double s = (g1 - g0 - d1 * dt) / (d0 - d1);
-            if (!std::isfinite(s)) s = 0.0;
-            s = std::clamp(s, 0.0, dt);
-            double gt = g0 + d0 * s;
-            if (2.0 * gt - std::max(g0, g1) < thr_j) continue;
-
-            out.z_star.assign(Rz + static_cast<size_t>(i) * N, Rz + static_cast<size_t>(i + 1) * N);
-            out.dz_star.assign(Rd + static_cast<size_t>(i) * N, Rd + static_cast<size_t>(i + 1) * N);
-            find_turn(alg, dyn, j, 1.0, l0, Lb, out);
-            const double gmax = dot_n(N, alg.Cev.row(j), out.z_star.data());
-            if (gmax >= thr_j && (gmax > 0.0 || thr_j > 0.0)) {
-                out.found = true;
-                out.guard = j;
-                out.interval_idx = i + 1;
-                return out;
-            }
-        }
-    }
-    return out;
 }
 
 void unresolved_contacts(

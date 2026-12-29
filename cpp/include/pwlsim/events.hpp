@@ -24,6 +24,7 @@ struct EventCrossing {
     std::vector<uint8_t> armed;
     std::vector<int32_t> path_hi;
     int32_t bracketed_guard = -1;
+    bool resolved = false;  // the states move by less than bisect_rtol of their scales between zlo and z
     PairState precise_z;
     PairState precise_zlo;
     PairState field_z;      // binary64 stepping on tables from the exact stamps: the pair state at the crossing
@@ -58,6 +59,8 @@ public:
     // sum_k T_k u^k (projected)
     PairState combine(const std::vector<PairState>& terms, double u) const;
     void observe(const PairState& z, double* value, double* slope, double* scale) const;
+    // the second derivative of a guard along the flow
+    double curvature(const PairState& z, int32_t guard) const;
     // the guard values of the Taylor terms of a tile, guard i and term k at (i, k)
     void observe_terms(const std::vector<PairState>& terms, Matrix& hi, Matrix& lo) const;
     // |guard| and |slope| rows times the pair spread of a state (pair_envelope)
@@ -277,19 +280,39 @@ struct HumpResult {
     double cap = 0.0;
 };
 
-HumpResult interior_maximum(
-    const Alg& alg, const Dyn& dyn,
+// Whether a guard with the values g0, g1 and the rates d0, d1 at the ends of a step dt can lie beyond `target` inside it although
+// both ends do not (e 1: above, -1: below), judged by its tangents; of a maximum also where the guard turns twice and the right
+// end lies beyond: the first of three crossings
+inline bool can_turn(double e, double g0, double g1, double d0, double d1, double dt, double target) noexcept {
+    g0 *= e, g1 *= e, d0 *= e, d1 *= e, target *= e;
+    if (!(g0 < target)) return false;
+    // A function that turns twice: its concave part lies below the tangent of the end that part is at, and a rate that touches
+    // zero between its ends, a parabola, has at most a third of the larger one as its mean (a half is asked for).  The first of
+    // three crossings when the far end lies beyond the target
+    if (d0 * d1 > 0.0 && std::abs(g1 - g0) > 0.5 * std::max(std::abs(d0), std::abs(d1)) * dt) return false;
+    if (d0 > 0.0 && d1 > 0.0) return (g1 < target || e > 0.0) && g0 + d0 * dt >= target;
+    if (!(g1 < target)) return false;
+    if (d0 > 0.0 && d1 < 0.0) {
+        // the tangents of both ends meet above a concave function; half as far again for one that is not
+        const double at = std::clamp((g1 - g0 - d1 * dt) / (d0 - d1), 0.0, dt);
+        return 2.0 * (g0 + d0 * at) - std::max(g0, g1) >= target;
+    }
+    return d0 < 0.0 && d1 < 0.0 && g1 - d1 * dt >= target;
+}
+// ... and, where its rate has one sign at both ends, whether it can turn twice between the states left and right: its second
+// derivative takes the rate towards zero at the left end and away from it at the right end
+bool turns_twice(const Alg& alg, int32_t guard, double rate, const double* left, const double* right);
+
+// The first extremum inside one of the intervals between the points Rz (Rd: their increments; G, D, TOL: the guards, their rates
+// and event tolerances; lev: the level of each interval).  e = 1: a maximum at which a guard crosses.  e = -1: a minimum at which a
+// trigger that is not armed lies below zero by more than its event tolerance: it is armed there, and crosses where its
+// function comes back.  Extrema are looked for between points where the rate changes its sign, and where the guard turns twice
+// between two points (its second derivative changes its sign)
+HumpResult interior_turn(
+    const Alg& alg, const Dyn& dyn, double e,
     const double* Rz, const double* Rd, const double* G, const double* D,
     const double* TOL, int32_t m_intervals, const int32_t* lev,
     const uint8_t* armed0, const uint8_t* supp_or_null, int32_t Lb);
-
-// the first minimum inside an interval, with the arguments of interior_maximum, at which a trigger that is not armed lies below
-// zero by more than its event tolerance: it is armed there, and crosses where its function comes back
-HumpResult interior_minimum(
-    const Alg& alg, const Dyn& dyn,
-    const double* Rz, const double* Rd, const double* G, const double* D,
-    const double* TOL, int32_t m_intervals, const int32_t* lev,
-    const uint8_t* armed0, int32_t Lb);
 
 void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,

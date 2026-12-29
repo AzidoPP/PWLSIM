@@ -55,18 +55,22 @@ public:
 
     PairState state(int64_t j) const { return flow_.combine(terms_, std::ldexp(static_cast<double>(j), -bits_)); }
 
-    // the minimum of the polynomial of guard i that falls at 0 and rises at the grid point `limit`: (its value, the grid point
-    // before it); the value INF where it does not
-    std::pair<double, int64_t> minimum(int32_t i, int64_t limit) const {
+    // the grid point before the first minimum of the polynomial of guard i below `level`, up to the grid point `limit`; -1: none
+    int64_t minimum(int32_t i, int64_t limit, double level) const {
+        constexpr int32_t P = 16;
         const double* c = hi_.row(i);
         const int32_t K = count();
-        double a = 0.0, b = std::ldexp(static_cast<double>(limit), -bits_);
-        if (!(polyder(c, K, a) < 0.0 && polyder(c, K, b) > 0.0)) return {INF, 0};
-        for (int32_t it = 0; it < 53; ++it) {
-            const double u = 0.5 * (a + b);
-            (polyder(c, K, u) < 0.0 ? a : b) = u;
+        const double end = std::ldexp(static_cast<double>(limit), -bits_);
+        for (int32_t p = 0; p < P; ++p) {
+            double a = end * p / P, b = end * (p + 1) / P;
+            if (!(polyder(c, K, a) < 0.0 && polyder(c, K, b) > 0.0)) continue;
+            for (int32_t it = 0; it < 53; ++it) {
+                const double u = 0.5 * (a + b);
+                (polyder(c, K, u) < 0.0 ? a : b) = u;
+            }
+            if (polyval(c, K, a) < level) return static_cast<int64_t>(std::ldexp(a, bits_));
         }
-        return {polyval(c, K, a), static_cast<int64_t>(std::ldexp(a, bits_))};
+        return -1;
     }
 
     // the first grid point j (1 .. grid) at which crossed_at(j) holds, searched where the polynomials of the guards
@@ -309,6 +313,13 @@ std::vector<PairState> PreciseFlow::series(const PairState& z, int32_t level) co
     return pair_series(*dyn_.exact.generator, n_, std::ldexp(dyn_.h, -level), z, SERIES_TERMS);
 }
 
+double PreciseFlow::curvature(const PairState& z, int32_t guard) const {
+    thread_local PairState rate;
+    rate = PairState(N_);
+    pair_apply(*dyn_.exact.generator, n_, N_, z.hi.data(), z.lo.data(), rate.hi.data(), rate.lo.data());
+    return dot_n(n_, slopes_.hi.row(guard), rate.hi.data());
+}
+
 void PreciseFlow::envelope(const double* z, double* out) const { pair_envelope(roots_, n_, N_, z, out); }
 
 PairState PreciseFlow::combine(const std::vector<PairState>& terms, double u) const {
@@ -518,8 +529,8 @@ bool PreciseScan::resolve(const PreciseGuardPoint& left, std::vector<int32_t>& p
     std::pair<int64_t, int32_t> dip{j >= 1 && j <= limit ? j : limit, -1};
     for (int32_t i = 0; i < nev; ++i) {
         if (!waits(i)) continue;
-        const auto [value, at_j] = tile.minimum(i, limit);
-        if (value < -left.tolerance[i] && at_j >= 1 && at_j < dip.first) dip = {at_j, i};
+        const int64_t low = tile.minimum(i, limit, -left.tolerance[i]);
+        if (low >= 1 && low < dip.first) dip = {low, i};
     }
     if (dip.second >= 0) {
         const PreciseGuardPoint low = sample(tile.state(dip.first));
@@ -565,18 +576,21 @@ bool PreciseScan::search(const PreciseGuardPoint& left, const PreciseGuardPoint&
                      right.slope[i] < -noise_ * right.slope_spread[i] && (armed_[i] || !supp_ || !supp_[i]);
         candidate |= maximum[i] != 0;
     }
-    // a waiting trigger whose function falls at the left end and rises at the right end, and whose end tangents, half as far
-    // again, meet below zero: a minimum that can arm it
-    bool dips = false;
-    const double dt = std::ldexp(flow_.dyn().h, -level);
-    for (int32_t i = 0; i < nev && !dips; ++i) {
-        const double g0 = left.value[i], g1 = right.value[i], d0 = left.slope[i], d1 = right.slope[i];
-        if (!waits(i) || !(d0 < 0.0 && d1 > 0.0) || g1 < -right.tolerance[i]) continue;
-        const double meet = std::clamp((g1 - g0 - d1 * dt) / (d0 - d1), 0.0, dt);
-        dips = 2.0 * (g0 + d0 * meet) - std::min(g0, g1) < 0.0;
-    }
     const bool maybe = candidate && !hit ? maximum_can_cross(left, level, maximum) : candidate;
-    if (hit || maybe || dips) {
+    // a minimum that can arm a waiting trigger, and an extremum of a guard that turns twice (its second derivative changes its
+    // sign between the ends)
+    bool turns = false;
+    const double dt = std::ldexp(flow_.dyn().h, -level);
+    for (int32_t i = 0; hump_ && !hit && !maybe && i < nev && !turns; ++i) {
+        const double g0 = left.value[i], g1 = right.value[i], d0 = left.slope[i], d1 = right.slope[i];
+        const bool dip = waits(i) && can_turn(-1.0, g0, g1, d0, d1, dt, -left.tolerance[i]);
+        if (d0 * d1 > 0.0)
+            turns = (dip || ((armed_[i] || !supp_ || !supp_[i]) && can_turn(1.0, g0, g1, d0, d1, dt, 0.0))) &&
+                    d0 * flow_.curvature(left.z, i) < 0.0 && d0 * flow_.curvature(right.z, i) > 0.0;
+        else
+            turns = dip;
+    }
+    if (hit || maybe || turns) {
         if (level < F) {
             const auto before = path.size();
             const PreciseGuardPoint mid = sample(flow_.step(left.z, level + 1));

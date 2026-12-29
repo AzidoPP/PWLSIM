@@ -33,7 +33,8 @@ struct IntegratorWorkspace {
     // a chunk of steps: increments, states and their magnitudes, guard values, scales, tolerances and rates
     std::vector<double> inc, Z, Z_abs, G, S, TOL, Dz;
     // the points of a chunk with its start before them (interior_maximum)
-    std::vector<double> Gr, Rd, Rz, Tr;
+    std::vector<double> here, Rd, Rz, Tr;
+    std::vector<size_t> waiting;
     std::vector<uint8_t> armed_next;
     std::vector<double> scale, state_scale;
     // the points of the start scan, and the Taylor jet of its fine levels

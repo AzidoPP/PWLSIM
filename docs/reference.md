@@ -144,7 +144,7 @@ analysis, continuation and sweeps.  Every run needs the core: without the librar
   logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit; a run that starts
   at a section crossing keeps the crossing's bits.
 - A trigger fires once per crossing.  It is ready again when its function has gone below zero, by more than its event tolerance and also between two
-  points of the event search (the interior minimum of a waiting trigger, `events.cpp` `interior_minimum`), or stands at zero (within
+  points of the event search (the interior minimum of a waiting trigger, `events.cpp` `interior_turn`), or stands at zero (within
   its event tolerance) without rising at the start or the end of an interval between events, or where a sliding segment
   ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance before a
   run starts (at a fresh start: at its first state) waits until it has.  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x
@@ -330,6 +330,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     instants compare configurations with each other and read all of them from the binary64 solve; a trigger that has fired
     is armed again by the rows of the interval.
 - Interval grid: the base step h resolves every oscillatory mode that survives a step (`n_osc` steps per half period).
+  Between two points a guard is searched for an extremum beyond its threshold where its rate changes its sign, and where its second derivative does
+  (a maximum and a minimum inside one step); of several guards the earliest extremum is taken (`events.cpp` `interior_turn`).
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
   (`tiers.cpp` `choose_stride`).  The modes are taken in clusters
   (`tiers.cpp` `decay_clusters`, `build_step_tiers`, once per configuration):

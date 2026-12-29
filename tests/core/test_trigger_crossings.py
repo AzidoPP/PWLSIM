@@ -13,6 +13,8 @@ Checks:
 - a function that waits above its threshold and dips below it between two points of the search, by 1e-8 to 1e-2 of its
   amplitude, fires where it comes back, one that turns above the threshold does not: against the roots of the closed form,
   with other edges and triggers in between, in every arithmetic;
+- a ramp with a sine turns twice, 1e-3 to 0.2 rad about the point of its least slope, inside one step of the search: the
+  trigger fires at the first of the three crossings between the turns, and one that waits is armed between them;
 - a comparator just below the maximum of a slow voltage read behind a fast branch fires where the voltage reaches it.
 
 usage: python -B -m tests.core.test_trigger_crossings"""
@@ -316,11 +318,47 @@ def test_dip_between_two_points():
     print('[PASS] a dip below the threshold between two points arms the trigger: %d runs, %d crossings' % (count, fired))
 
 
+def test_two_turns_inside_a_step():
+    """v = A sin(w t) + b t with the least slope A w (cos(half) - 1) at w t = pi: a maximum and a minimum at pi -+ half.  A level
+    between them is crossed upwards before the maximum and after the minimum"""
+    w = 2 * np.pi
+    count = 0
+    for half in np.geomspace(1e-3, .2, 14):
+        b = w * np.cos(half)
+
+        def v(t):
+            return b * t + np.sin(w * t)
+        top, bottom = (np.pi - half) / w, (np.pi + half) / w
+        for share in (.1, .5, .9):
+            level = v(bottom) + share * (v(top) - v(bottom))
+            want = roots(lambda t: v(t) - level, np.array([0.0, top, bottom, .9]))
+            for steps in (25, 27, 41, 201):                          # the least slope lies in the middle of a step
+                for stiff in (False, True):
+                    c = P.Circuit()
+                    c.V('v', 'in', '0', P.PWL([0, 2 * T], [0, 2 * b]) + P.Sine(1.0, 1 / T))
+                    c.R('r', 'in', '0', 1e3)
+                    monitored(c)
+                    if stiff:
+                        c.C('cf', 'f', '0', 1e-9)
+                        c.R('rf', 'f', '0', 1e-7)
+                        c.R('rg', 'f', 'in', 1e3)
+                    sim = P.Simulator(c, T, {'m': 0}, steps=steps, precision='full' if stiff else 'required')
+                    sim.add_trigger('up', 'v(in)', 'm', 1, direction=1, const=-level)
+                    r = sim.transient(.9 * T, nsamp=2)
+                    got = np.array(firings(r, 'up'))
+                    # level and guard are resolved to about 1e-10 of 3 V; the slope between the turns is half^2 / 2
+                    if v(top) - v(bottom) > 1e-8:
+                        assert len(got) == 2 and np.all(np.abs(got - want) <= 1e-8 + 1e-9 / half ** 2), (half, share, steps, got, want)
+                        count += 1
+    print('[PASS] two turns inside a step: %d runs, the first and the last of three crossings' % count)
+
+
 def main():
     failed = 0
     for test in (test_settled_above, test_gate_written_back_at_the_crossing, test_falling_through_beside_a_held_node,
                  test_tolerance_that_grows_after_a_cut, test_write_across_a_cut, test_settled_trigger_in_an_orbit,
-                 test_dip_between_two_points, test_below_a_slow_maximum):
+                 test_dip_between_two_points, test_two_turns_inside_a_step,
+                 test_below_a_slow_maximum):
         try:
             test()
         except Exception as e:  # noqa: BLE001
