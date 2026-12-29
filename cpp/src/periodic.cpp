@@ -1724,11 +1724,13 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
         picard.emplace_back(x, o.F);
         if (picard.size() > 6) picard.erase(picard.begin());
         const int32_t N_ = static_cast<int32_t>(x.size()), columns = static_cast<int32_t>(picard.size()) - 1;
+        // in the scales s of the iterate; an image with other pending actions in its own: its unknowns are not those of s
+        auto measured = [&](const Evaluation& t) { return global_residual(t, t.F.size() == s.size() ? s : measure_scales(t.ms, t.F)); };
         std::optional<Evaluation> next;
         auto attempt = [&](OrbitState from, bool any) {
             try {
                 Evaluation t = map.evaluate(std::move(from), along());
-                if (any || global_residual(t, s) < 2.0 * picard_best) next = std::move(t);
+                if (any || measured(t) < 2.0 * picard_best) next = std::move(t);
             } catch (const PwlException& err) {
                 failures.add(err);
             }
@@ -1757,7 +1759,7 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
             return;
         }
         o = std::move(*next);
-        const double reached = global_residual(o, s);
+        const double reached = measured(o);
         if (reached < 0.9 * picard_best) {
             picard_best = reached;
             picard_stall = 0;
