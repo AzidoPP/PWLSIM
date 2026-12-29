@@ -144,8 +144,12 @@ def plecs(case, out):
 
 
 def own_slew(text, K, rise=4000., fall=5000., eps=1e-12):
-    lines = [l for l in text.splitlines() if not re.match(r"(C_erl_x0|Erl_u|Erl_x|G_erl_k|\.MODEL M_g_erl|!R_erl_g|"
-                                                          r"F_erl_g|Erl) ", l) and not l.startswith("+ Y3")]
+    lines, own = [], False
+    for line in text.splitlines():
+        if not line.startswith("+"):
+            own = re.match(r"(Cerl_x0|Erl_u|Erl_x|Gerl_k|\.MODEL Merl_g|!Rerl_g|Ferl_g|Erl) ", line)
+        if not own:
+            lines.append(line)
     xs = [-fall/K - 1., -fall/K, rise/K, rise/K + 1.]
     ys = [-fall - eps*K, -fall, rise, rise + eps*K]
     model = ".MODEL M_slew VPWLR NSEG=3 " + " ".join(f"X{i}={x:.17g} Y{i}={y:.17g}" for i, (x, y) in enumerate(zip(xs, ys)))

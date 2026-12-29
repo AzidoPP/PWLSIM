@@ -7,6 +7,7 @@ import numpy as np
 
 from tests.support import bars
 from .checks import agree, bits, close, run
+from .target_laws import simplis_model
 import pwlsim as P
 from pwlx.netlist import (elaborate, parse, simulator, to_circuit, write,
                           write_ngspice, write_simplis)
@@ -151,13 +152,12 @@ def simplis_ideal_limits():
     d = elaborate(parse("V1 a 0 PWL(0 0 1m 5)\nR1 a b 1k\nS1 b 0 a 0 sw\n.model sw SW(ron=0 roff=inf vt=2.5)\n"
                         "D1 b c dd\n.model dd D(vf=0 ron=0 roff=inf)\nR2 c 0 1k\n.tran 1m"))
     for r_min in (1e-6, 1e-10):
-        out = re.sub(r"\n\+\s+", " ", write_simplis(d, r_min=r_min))
-        model = next(l for l in out.splitlines() if l.startswith(".MODEL M_sense_"))
-        assert f"RON={r_min:g}" in model and "ROFF=1000000000000" in model and "TH=2.5" in model, model
-        assert "HYSTWD=2.5e-09" in model, model
-        diode = next(l for l in out.splitlines() if " VPWLR " in l and "MD_" in l)
-        slope = float(re.search(r"X2=1 Y2=([^ ]+)", diode)[1])
-        close(slope, 1. / r_min, scale=1. / r_min, tol=1e-12)
+        out = write_simplis(d, r_min=r_min)
+        model = {k: float(v) for k, v in simplis_model(out, "S1").items() if k != "LOGIC"}
+        assert model == dict(RON=r_min, ROFF=1e12, TH=2.5, HYSTWD=2.5e-9), model
+        diode = {k: float(v) for k, v in simplis_model(out, "!Rd1").items()}
+        assert diode["X2"] == 1. and diode["X1"] == diode["Y1"] == 0., diode
+        close(diode["Y2"], 1. / r_min, scale=1. / r_min, tol=1e-12)
     return 0.
 
 

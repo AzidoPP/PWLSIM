@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 from .checks import close, run
-
+from .target_laws import simplis_model
 
 from pwlx.netlist import elaborate, parse, simulator, write, write_ngspice, write_simplis
 from pwlx.netlist.syntax import ExportError
@@ -107,7 +107,7 @@ def reset_card():
     res = simulator(again, steps=64).transient(1.05e-3, nsamp=8)
     worst = max(worst, close([res.value("v(y)", "end")], [.45], tol=1e-13))
     plecs = lambda dk: build_model(dk, "m", ("v(y)",), duration=1.05e-3)[0]
-    for writer, words in {write_ngspice: ("aswitch", "rstv_ar"), write_simplis: ("M_reset_ar", "VCSW"),
+    for writer, words in {write_ngspice: ("aswitch", "rstv_ar"), write_simplis: ("rst_ar", "VCSW"),
                           plecs: ("Integrator", "Step")}.items():
         out = writer(deck)
         assert all(w in out for w in words), (writer, words)
@@ -135,8 +135,8 @@ def simplis_pop_clock():
     text = "Vin in 0 12\nAck CLOCK 10u 0 0.5\nAc COMP in 0 VT=1\nAq LATCH ack ac\nAo LSRC o 0 aq 0 1 ROUT=1\nRo o 0 1k\n.period 10u"
     tran = write_simplis(elaborate(parse(text + "\n.tran 50u")))
     pop = write_simplis(elaborate(parse(text + "\n.steady")))
-    assert "V_start_ack" in tran and "V_clk_ack" in tran, tran
-    assert "V_start_ack" not in pop and "V_clk_ack" in pop and ".POP " in pop, pop
+    assert "start_ack" in tran and "clk_ack" in tran, tran
+    assert "start_ack" not in pop and "clk_ack" in pop and ".POP " in pop, pop
     return 0.
 
 
@@ -145,9 +145,8 @@ def simplis_bit_switch_floor():
     deck = elaborate(parse("Vin in 0 12\nAck CLOCK 10u 0 0.5\nS1 in o ack sw\n.model sw SW (ron=0 roff=inf)\n"
                            "Ro o 0 1k\n.period 10u\n.tran 50u"))
     for r_min in (1e-6, 1e-8):
-        line = next(q for q in write_simplis(deck, r_min=r_min).splitlines() if q.startswith(".MODEL M_bit_s1 "))
-        values = dict(q.split("=") for q in line.split()[3:])
-        assert float(values["RON"]) == r_min and float(values["ROFF"]) == 1e12, (r_min, line)
+        values = simplis_model(write_simplis(deck, r_min=r_min), "S1")
+        assert float(values["RON"]) == r_min and float(values["ROFF"]) == 1e12, (r_min, values)
     return 0.
 
 

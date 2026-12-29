@@ -68,6 +68,11 @@ def _lines(card):
     return out
 
 
+def hysteresis_width(width, threshold):
+    """HYSTWD of a comparison: SIMPLIS needs it positive, so no hysteresis is 1e-9 of the threshold (of 1 at least)"""
+    return width or 1e-9 * max(1.0, abs(threshold))
+
+
 def table(points):
     """the NSEG, X0, Y0, X1 ... parameters of a piecewise-linear curve"""
     out = {"NSEG": len(points) - 1}
@@ -166,6 +171,36 @@ class DeckBuilder:
         """one device card: name, fields, KEY=value parameters; returns the name"""
         self.cards.append(_card((name, *fields), params))
         return name
+
+    def bounded(self, ron, roff):
+        """the resistances of a switch or diode within the floor and the ceiling of the deck"""
+        return max(ron, self.r_min), min(roff, self.r_max)
+
+    def switch_model(self, hint, ron, roff, threshold, hysteresis=0.0, logic="POS", current=False):
+        """model of a simple switch closed above the threshold (logic NEG: below) of a voltage, or of a current"""
+        return self.model("ICSW" if current else "VCSW", hint, RON=float(ron), ROFF=float(roff), TH=float(threshold),
+                          HYSTWD=hysteresis_width(hysteresis, threshold), LOGIC=logic)
+
+    def pwl_source(self, name, plus, minus, points):
+        """a V or I source that runs once through the points (t, value)"""
+        if len(points) == 2:
+            (t0, y0), (t1, y1) = points
+            points = [points[0], (t0 + (t1 - t0) / 2, y0 + (y1 - y0) / 2), points[1]]
+        if not 3 <= len(points) <= 254:
+            raise ExportError("SIMPLIS PWL sources allow 2 to 253 segments")
+        return self.add(name, plus, minus, "PWL", **table(points))
+
+    def pwl_resistor(self, name, plus, minus, points, start=-math.inf):
+        """a !R whose current plus -> minus is the PWL function of its voltage through the points; it starts on the
+        segment that holds `start` volts"""
+        segment = sum(x <= start for x, _ in points[1:-1]) + 1
+        return self.add(self.dev("!R", name), plus, minus, self.model("VPWLR", name, **table(points)), IC=segment)
+
+    def sawtooth(self, name, node, period, delay, low=0.0, high=1.0, running=True):
+        """a SAW source low -> high to ground that restarts at `delay`; running: periodic in its phase before the
+        delay, else low until then"""
+        return self.add(name, node, 0, "SAW", V1=low, V2=high, FREQ=1 / period, DELAY=float(delay),
+                        OFF_UNTIL_DELAY="NO" if running else "YES")
 
     def windows(self, name, node, spans, period, high):
         """0 / `high` volts on `node`: PUL sources in series to ground, one per on-interval (start, width), periodic in

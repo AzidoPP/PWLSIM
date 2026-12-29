@@ -108,6 +108,13 @@ def _independent(fields,time):
     return lo+(hi-lo)*phase
 
 
+def simplis_model(text, device):
+    """parameters of the model that the device of a SIMPLIS deck names"""
+    cards = {f[0]: f for f in map(str.split, logical(text)) if f}
+    models = {f[1]: f for f in map(str.split, logical(text)) if f and f[0] == ".MODEL"}
+    return _attrs(next(models[x] for x in cards[device] if x in models)[3:])
+
+
 def simplis_source(text, source, times):
     """Propagate known voltage differences through generated signal sources and their buffers."""
     lines = logical(text)

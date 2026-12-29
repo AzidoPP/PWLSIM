@@ -32,9 +32,16 @@ period or more; a RESET clocked by a bit that is not a CLOCK card.
 """
 import math
 
-from .discrete import block_law, clock_law, function_of, pid_linear
+import numpy as np
 
-_RIN, _ROUT = 1e15, 1e-9
+from pwlx.simplis.cards import hysteresis_width
+
+from .discrete import block_law, clock_law, function_of, pid_linear, reset_law
+from .syntax import ExportError
+from .timing import gate_intervals
+
+_BIT = dict(VOL=0, VOH=1, RIN=1e15, ROUT=1e-9)
+_EDGE = {1: "0_TO_1", 2: "1_TO_0"}
 _FLOPS = {"dff": "CLK_DFF", "jkff": "CLK_JKFF", "tff": "CLK_TFF", "srff": "CLK_SRFF"}
 _TACQ = 1e-7
 _START = 1e-9           # the start edge of a clock that has one at t = 0, in clock periods
@@ -77,7 +84,6 @@ def refusal(d, layer):
 def reset_capacitance(layer):
     """{element: farad of its state capacitors} for the blocks a RESET card sets (time constant T_ACQ / 40 behind the
     1e-6 ohm reset switch)"""
-    from .discrete import reset_law
     out = {}
     for d in layer.devices:
         if function_of(d) == "reset" and layer.instants(d) is not None:
@@ -86,117 +92,98 @@ def reset_capacitance(layer):
 
 
 class Context:
-    """the bit nodes of one deck and the SIMPLIS cards of its A cards (cards: simplis._Cards)"""
+    """the bit nodes of one deck and the SIMPLIS cards of its A cards, added to the DeckBuilder b"""
 
-    def __init__(self, layer, cards, num, gate_spans, r_min, r_max, pop=False):
-        """num(value) formats a number; gate_spans(bit): on-intervals and period of a schedule gate; r_min / r_max:
-        floor of a switch's on-resistance and ceiling of its off-resistance; pop: the deck is a periodic operating
-        point (no start at t = 0)"""
-        self.layer, self.cards, self.num, self.gate_spans, self.pop = layer, cards, num, gate_spans, pop
-        self.r_min, self.r_max = r_min, r_max
+    def __init__(self, layer, b, deck, T, pop=False):
+        """deck, T: the source of the schedule gates and their period; pop: the deck is a periodic operating point
+        (no start at t = 0)"""
+        self.layer, self.b, self.pop = layer, b, pop
+        self.gates = gate_intervals(deck.gates, T) if deck.period else deck.gates
+        self.deck, self.T = deck, T
         self._bit = {}
-        self._models = {}
-        self._const = {}
         self.block_states = {}     # element -> state nodes of its LAPLACE / INTEG realisation (filled by the writer)
         self._resets = []
 
     # ------------------------------------------------------------------ nodes and primitives
-    def bit(self, b):
+    def bit(self, name):
         """0 / 1 V node of a bit"""
-        if b not in self._bit:
-            self._bit[b] = self.cards.fresh()
-            if self.layer.function(b) is None:
-                self._schedule(b)
-        return self._bit[b]
+        if name not in self._bit:
+            self._bit[name] = self.b.internal("bit_" + name)
+            if self.layer.function(name) is None:
+                self._schedule(name)
+        return self._bit[name]
 
-    def const(self, value):
-        if value not in self._const:
-            n = self.cards.fresh()
-            self.cards.add(self.cards.dev("V", f"const{len(self._const)}"), n, 0, "DC", self.num(value))
-            self._const[value] = n
-        return self._const[value]
+    def model(self, kind, delay, **params):
+        """a logic device model with 0 / 1 V output; no DELAY card field without a delay"""
+        return self.b.model(kind, kind, **params, **_BIT, **({"DELAY": delay} if delay else {}))
 
-    def model(self, kind, delay=0., hyst=1e-3, extra=()):
-        key = (kind, delay, hyst, extra)
-        if key not in self._models:
-            name = self.cards.models.allocate(f"M_{kind}_{len(self._models)}")
-            fields = [] if kind == "COMP" else ["TH=0.5"]
-            fields += ["HYSTWD=" + self.num(hyst), "VOL=0", "VOH=1", "RIN=" + self.num(_RIN), "ROUT=" + self.num(_ROUT)]
-            if kind not in ("COMP", "INV"):
-                fields.append("LOGIC=POS")
-            fields += list(extra)
-            if delay:
-                fields.append("DELAY=" + self.num(delay))
-            self.cards.add(".MODEL", name, kind, *fields)
-            self._models[key] = name
-        return self._models[key]
-
-    def gate(self, stem, kind, ins, out=None, delay=0., ic=0, extra=(), outputs=1):
-        out = out if out is not None else self.cards.fresh()
-        outs = [out] + [self.cards.fresh() for _ in range(outputs - 1)]
-        self.cards.add(self.cards.dev("!D", stem), *outs, 0, *ins, self.model(kind, delay, extra=extra),
-                       f"IC={int(ic)}")
-        return out
+    def gate(self, stem, kind, ins, out=None, delay=0., ic=0, trigger=None, outputs=1):
+        b = self.b
+        outs = [b.internal(stem) if out is None else out] + [b.internal(stem) for _ in range(outputs - 1)]
+        extra = {} if kind == "INV" else dict(LOGIC="POS")
+        if trigger is not None:
+            extra["TRIG_COND"] = _EDGE[trigger]
+        b.add(b.dev("!D", stem), *outs, 0, *ins, self.model(kind, delay, TH=0.5, HYSTWD=1e-3, **extra), IC=int(ic))
+        return outs[0]
 
     def comparator(self, stem, plus, minus, hyst, delay=0., out=None, init=0):
-        out = out if out is not None else self.cards.fresh()
-        self.cards.add(self.cards.dev("!D", stem), out, 0, plus, minus, self.model("COMP", delay, hyst), f"IC={init}")
+        b = self.b
+        out = b.internal(stem) if out is None else out
+        b.add(b.dev("!D", stem), out, 0, plus, minus, self.model("COMP", delay, HYSTWD=hyst), IC=init)
         return out
 
     def shifted(self, stem, plus, minus, offset):
         """node at v(plus, minus) - offset (E source and a DC source in series)"""
-        mid = self.cards.fresh()
-        self.cards.add(self.cards.dev("E", stem), mid, 0, plus, minus, "1")
+        b, mid = self.b, self.b.internal(stem)
+        b.add(b.dev("E", stem), mid, 0, plus, minus, 1)
         if not offset:
             return mid
-        out = self.cards.fresh()
-        self.cards.add(self.cards.dev("V", stem), out, mid, "DC", self.num(-offset))
+        out = b.internal(stem)
+        b.add(b.dev("V", stem), out, mid, "DC", -offset)
         return out
 
     def chain(self, stem, terms, const=0.):
         """node at sum c v(node) + const (E sources in series to ground)"""
-        terms = [(c, n) for c, n in terms if c]
-        top = self.cards.fresh()
-        x = top
+        b, terms = self.b, [(c, n) for c, n in terms if c]
+        top = x = b.internal(stem)
         for k, (c, n) in enumerate(terms):
-            y = self.cards.fresh() if (k < len(terms) - 1 or const) else 0
-            self.cards.add(self.cards.dev("E", stem), x, y, n, 0, self.num(c))
+            y = b.internal(stem) if (k < len(terms) - 1 or const) else 0
+            b.add(b.dev("E", stem), x, y, n, 0, float(c))
             x = y
         if const or not terms:
-            self.cards.add(self.cards.dev("V", stem), x, 0, "DC", self.num(const))
+            b.add(b.dev("V", stem), x, 0, "DC", float(const))
         return top
+
+    def contact(self, stem, plus, minus, control, logic="POS", ic="OPEN"):
+        """a 1e-6 ohm switch (open 1e15 ohm) closed while the bit node `control` is high (logic NEG: low)"""
+        b = self.b
+        b.add(b.dev("S", stem), plus, minus, control, 0, b.switch_model("contact", 1e-6, 1e15, 0.5, 1e-3, logic), IC=ic)
 
     def timer(self, stem, enable, duration):
         """node rising when the bit node 'enable' has been high for 'duration': a ramp capacitor of 'duration' farad
         fed by G = 1 S from the enable node (1 V / duration), shorted through 1e-6 ohm (time constant 1e-6 duration)
         while enable is low, and a COMP at 1 V"""
-        ramp = self.cards.fresh()
-        self.cards.add(self.cards.dev("C", stem), ramp, 0, self.num(duration), "IC=0")
-        self.cards.add(self.cards.dev("G", stem), 0, ramp, enable, 0, "1")
-        model = self.cards.models.allocate(f"M_reset_{stem}")
-        self.cards.add(".MODEL", model, "VCSW", "RON=1e-6", "ROFF=1e15", "TH=0.5",
-                       "HYSTWD=1e-3", "LOGIC=NEG")
-        self.cards.add(self.cards.dev("S", stem), ramp, 0, enable, 0, model, "IC=CLOSE")
-        return self.comparator(stem + "_end", ramp, self.const(1.), 1e-9)
+        b, ramp = self.b, self.b.internal(stem)
+        b.add(b.dev("C", stem), ramp, 0, duration, IC=0)
+        b.add(b.dev("G", stem), 0, ramp, enable, 0, 1)
+        self.contact(stem, ramp, 0, enable, logic="NEG", ic="CLOSE")
+        return self.comparator(stem + "_end", ramp, b.reference(1.), 1e-9)
 
     def inertial(self, stem, x, delay, out, init=0):
         """out follows x once x has differed from it for 'delay' (an inertial delay, exact)"""
         m = self.gate(stem + "_m", "XOR", [x, out])
         end = self.timer(stem, m, delay)
-        self.gate(stem, "CLK_TFF", [self.const(1.), end], out=out, ic=init, extra=("TRIG_COND=0_TO_1",), outputs=2)
+        self.gate(stem, "CLK_TFF", [self.b.reference(1.), end], out=out, ic=init, trigger=1, outputs=2)
 
-    def _schedule(self, b):
-        spans, period = self.gate_spans(b)
-        n = self._bit[b]
+    def _schedule(self, name):
+        if name not in self.gates:
+            raise ExportError(self.deck.pos, f"bit {name!r} is read by an A card but neither written by one nor a "
+                                             "scheduled gate")
+        spans, node = self.gates[name], self._bit[name]
         if isinstance(spans, int):
-            self.cards.add(self.cards.dev("V", "gate_" + b), n, 0, "DC", str(spans))
-            return
-        x = n
-        for k, (a, e) in enumerate(spans):
-            y = self.cards.fresh() if k < len(spans) - 1 else 0
-            self.cards.add(self.cards.dev("V", "gate_" + b), x, y, "PUL", "V1=0", "V2=1", "FREQ=" + self.num(1 / period),
-                           "DRATIO=" + self.num((e - a) / period), "DELAY=" + self.num(a), "OFF_UNTIL_DELAY=NO")
-            x = y
+            self.b.add(self.b.dev("V", "gate_" + name), node, 0, "DC", spans)
+        else:
+            self.b.windows("gate_" + name, node, [(t0, t1 - t0) for t0, t1 in spans], self.T, 1.)
 
     # ------------------------------------------------------------------ cards
     def card(self, d, dev, nm):
@@ -212,15 +199,14 @@ class Context:
                              "flop" if f in _FLOPS else "sampled" if f in ("zoh", "dtf", "quant", "adc", "pid")
                              else f))(d)
 
-    def output(self, d, stem, kind, ins, ic=0, extra=(), outputs=1):
+    def output(self, d, stem, kind, ins, ic=0):
         """the card's bit from a primitive with the card's DELAY (transport) or INERTIAL delay"""
         p = dict(d.params)
         delay = p.get("delay", 0.)
         if int(p.get("inertial", 0)):
-            raw = self.gate(stem + "_raw", kind, ins, extra=extra, outputs=outputs)
-            self.inertial(stem, raw, delay, self.bit(d.name), ic)
+            self.inertial(stem, self.gate(stem + "_raw", kind, ins), delay, self.bit(d.name), ic)
         else:
-            self.gate(stem, kind, ins, out=self.bit(d.name), delay=delay, ic=ic, extra=extra, outputs=outputs)
+            self.gate(stem, kind, ins, out=self.bit(d.name), delay=delay, ic=ic)
 
     def _clock(self, d):
         period, offset, high = clock_law(d)
@@ -239,32 +225,27 @@ class Context:
         # a POP holds an aperiodic source (the start ramp) at its value at POP entry (Reference Manual 10.3) and
         # its cycle has no start: the clock alone is the periodic law there
         if before != after and not self.pop:
-            node, ramp = self.cards.fresh(), self.cards.fresh()
-            w = 2 * _START * period
-            levels = (0, 1) if after else (1, 0)
-            self.cards.add(self.cards.dev("V", "start_" + d.name), ramp, 0, "PWL", "NSEG=2",
-                           "X0=0", f"Y0={levels[0]}", "X1=" + self.num(w / 2), "Y1=0.5", "X2=" + self.num(w),
-                           f"Y2={levels[1]}")
+            node, ramp = self.b.internal("clk_" + d.name), self.b.internal("start_" + d.name)
+            w = _START * period
+            self.b.pwl_source(self.b.dev("V", "start_" + d.name), ramp, 0, [(0., 1 - after), (w, 0.5), (2 * w, after)])
             self.gate(d.name + "_start", "AND2" if after else "OR2", [node, ramp], out=self.bit(d.name), ic=before)
-        self.cards.add(self.cards.dev("V", "clk_" + d.name), node, 0, "PUL", "V1=0", "V2=1",
-                       "FREQ=" + self.num(1 / period), "DRATIO=" + self.num(high / period),
-                       "DELAY=" + self.num(phase), "OFF_UNTIL_DELAY=NO")
+        self.b.windows("clk_" + d.name, node, [(phase, high)], period, 1.)
 
     def _comp(self, d):
         p = dict(d.params)
-        vt, vh = p.get("vt", 0.), p.get("vh", 0.)
-        x = self.shifted(d.name, self.cards.node(d.nodes[0]), self.cards.node(d.nodes[1]), vt)
-        self.comparator(d.name, x, 0, 2 * vh if vh else 1e-9 * max(1., abs(vt)), p.get("delay", 0.),
-                        out=self.bit(d.name), init=int(p.get("init", 0)))
+        self._compare(d, self.b.node(d.nodes[0]), self.b.node(d.nodes[1]), p.get("vt", 0.), p.get("vh", 0.))
 
     def _icomp(self, d, dev):
         p = dict(d.params)
-        it, ih = p.get("it", 0.), p.get("ih", 0.)
-        sensed = self.cards.fresh()
-        self.cards.add(self.cards.dev("H", "sense_" + d.name), sensed, 0, dev[d.refs[0]], "1")
-        x = self.shifted(d.name, sensed, 0, it)
-        self.comparator(d.name, x, 0, 2 * ih if ih else 1e-9 * max(1., abs(it)), p.get("delay", 0.),
-                        out=self.bit(d.name), init=int(p.get("init", 0)))
+        sensed = self.b.internal("sense_" + d.name)
+        self.b.add(self.b.dev("H", "sense_" + d.name), sensed, 0, dev[d.refs[0]], 1)
+        self._compare(d, sensed, 0, p.get("it", 0.), p.get("ih", 0.))
+
+    def _compare(self, d, plus, minus, threshold, half):
+        p = dict(d.params)
+        x = self.shifted(d.name, plus, minus, threshold)
+        self.comparator(d.name, x, 0, hysteresis_width(2 * half, threshold), p.get("delay", 0.), out=self.bit(d.name),
+                        init=int(p.get("init", 0)))
 
     def _gate(self, d):
         f = function_of(d)
@@ -304,74 +285,59 @@ class Context:
     def _flop(self, d):
         f, p = function_of(d), dict(d.params)
         data = [self.bit(x) for x in d.refs[1:]]
-        cond = "TRIG_COND=" + ("1_TO_0" if int(p.get("edge", 1)) == 2 else "0_TO_1")
         self.gate(d.name, _FLOPS[f], data + [self.bit(d.refs[0])], out=self.bit(d.name), delay=p.get("delay", 0.),
-                  ic=int(p.get("init", 0)), extra=(cond,), outputs=2)
+                  ic=int(p.get("init", 0)), trigger=int(p.get("edge", 1)), outputs=2)
 
     def _counter(self, d):
         p = dict(d.params)
         n, down, init = int(d.values[0]), int(p.get("down", 0)), int(p.get("init", 0))
-        cond = "TRIG_COND=" + ("1_TO_0" if int(p.get("edge", 1)) == 2 else "0_TO_1")
         clk = self.bit(d.refs[0])
         q = [self.bit(f"{d.name}.b{k}") for k in range(n)]
         lows = [self.gate(f"{d.name}_n{k}", "INV", [q[k]]) for k in range(n - 1)] if down else q
         for k in range(n):
             if k == 0:
-                t = self.const(1.)
+                t = self.b.reference(1.)
             elif k == 1:
                 t = lows[0]
             else:
                 t = self.gate(f"{d.name}_t{k}", f"AND{k}", lows[:k])
-            self.gate(f"{d.name}_b{k}", "CLK_TFF", [t, clk], out=q[k], ic=(init >> k) & 1, extra=(cond,), outputs=2)
+            self.gate(f"{d.name}_b{k}", "CLK_TFF", [t, clk], out=q[k], ic=(init >> k) & 1, trigger=int(p.get("edge", 1)),
+                      outputs=2)
 
     def _oneshot(self, d):
-        p = dict(d.params)
-        cond = "TRIG_COND=" + ("1_TO_0" if int(p.get("edge", 1)) == 2 else "0_TO_1")
         q = self.bit(d.name)
         nq = self.gate(d.name + "_nq", "INV", [q])
-        a = self.gate(d.name + "_a", "CLK_TFF", [nq, self.bit(d.refs[0])], extra=(cond,), outputs=2)
+        a = self.gate(d.name + "_a", "CLK_TFF", [nq, self.bit(d.refs[0])], trigger=int(dict(d.params).get("edge", 1)),
+                      outputs=2)
         end = self.timer(d.name, q, d.values[0])
-        b = self.gate(d.name + "_b", "CLK_TFF", [self.const(1.), end], extra=("TRIG_COND=0_TO_1",), outputs=2)
+        b = self.gate(d.name + "_b", "CLK_TFF", [self.b.reference(1.), end], trigger=1, outputs=2)
         self.gate(d.name, "XOR", [a, b], out=q)
 
     def _lsrc(self, d, nm):
-        p = dict(d.params)
+        b, rout = self.b, dict(d.params).get("rout", 0.)
         vol, voh = d.values[:2]
-        pos, neg = (self.cards.node(n) for n in d.nodes[:2])
-        rout = p.get("rout", 0.)
-        mid = self.cards.fresh() if rout else neg
+        pos, neg = (b.node(n) for n in d.nodes[:2])
+        mid = b.internal("lsrc_" + d.name) if rout else neg
         level = self.chain(d.name, [(voh - vol, self.bit(d.refs[0]))], vol)
-        self.cards.add(nm, pos, mid, level, 0, "1")
+        b.add(nm, pos, mid, level, 0, 1)
         if rout:
-            self.cards.add(self.cards.dev("R", "lsrc_" + d.name), mid, neg, self.num(rout))
+            b.add(b.dev("R", "lsrc_" + d.name), mid, neg, rout)
 
     def switch(self, d, nm):
         """a switch gated by a bit: VCSW on the bit node"""
-        p = dict(d.params)
-        ron = max(p["ron"], self.r_min)
-        roff = min(p["roff"], self.r_max)
-        model = self.cards.models.allocate("M_bit_" + d.name)
-        self.cards.add(".MODEL", model, "VCSW", "RON=" + self.num(ron), "ROFF=" + self.num(roff), "TH=0.5",
-                       "HYSTWD=1e-3", "LOGIC=POS")
-        self.cards.add(nm, *(self.cards.node(n) for n in d.nodes[:2]), self.bit(d.refs[0]), 0, model, "IC=OPEN")
+        b, p = self.b, dict(d.params)
+        model = b.switch_model("bit_" + d.name, *b.bounded(p["ron"], p["roff"]), 0.5, 1e-3)
+        b.add(nm, *(b.node(n) for n in d.nodes[:2]), self.bit(d.refs[0]), 0, model, IC="OPEN")
 
     def _sampled(self, d):
         from pwlsim.discrete import BLK_LINEAR, BLK_QUANT
-        law = block_law(d)
+        b, law = self.b, block_law(d)
         period, phases = self.layer.instants(d)
         delay = float(dict(d.params).get("delay", 0.))
         w = _TACQ * period
-        u_node = self.shifted(d.name + "_u", self.cards.node(d.nodes[0]), self.cards.node(d.nodes[1]), 0.)
-        regs = [self.cards.fresh() for _ in law["regs"]]
-        if law["btype"] == BLK_LINEAR:
-            F, f0 = law["F"], law["f0"]
-        elif law["btype"] == BLK_QUANT:
-            F, f0 = None, None
-        else:
-            Fr, Fu = pid_linear(law["params"])
-            import numpy as np
-            F, f0 = np.hstack([Fr, Fu]), np.zeros(3)
-        if F is None:
+        u_node = self.shifted(d.name + "_u", b.node(d.nodes[0]), b.node(d.nodes[1]), 0.)
+        regs = [b.internal(f"{d.name}_{r}") for r in law["regs"]]
+        if law["btype"] == BLK_QUANT:
             step, off, kmin, kmax, flo, code = law["params"]
             levels = []
             for j in range(int(kmin) + 1, int(kmax) + 1):
@@ -381,43 +347,33 @@ class Context:
             gain = 1. if code else step
             targets = [self.chain(d.name + "_t", [(gain, n) for n in levels], kmin if code else off + step * kmin)]
         else:
+            if law["btype"] == BLK_LINEAR:
+                F, f0 = law["F"], law["f0"]
+            else:
+                F, f0 = np.hstack(pid_linear(law["params"])), np.zeros(3)
             targets = [self.chain(f"{d.name}_t{i}", list(zip(F[i], regs + [u_node])), f0[i]) for i in range(len(regs))]
-        acq = self._windows(d.name + "_acq", [(t, t + w) for t in phases], period)
-        upd = self._windows(d.name + "_upd", [(t + w + delay, t + 2 * w + delay) for t in phases], period)
-        model = self.cards.models.allocate("M_track_" + d.name)
-        self.cards.add(".MODEL", model, "VCSW", "RON=1e-6", "ROFF=1e15", "TH=0.5", "HYSTWD=1e-3",
-                       "LOGIC=POS")
+        acq = self._windows(d.name + "_acq", phases, w, period)
+        upd = self._windows(d.name + "_upd", [t + w + delay for t in phases], w, period)
         for k, (x, target, r0) in enumerate(zip(regs, targets, law["r0"])):
-            m = self.cards.fresh()
-            self.cards.add(self.cards.dev("C", f"{d.name}_m{k}"), m, 0, self.num(w / 40e-6), "IC=" + self.num(r0))
-            self.cards.add(self.cards.dev("S", f"{d.name}_m{k}"), target, m, acq, 0, model, "IC=OPEN")
+            m = b.internal(f"{d.name}_m{k}")
+            b.add(b.dev("C", f"{d.name}_m{k}"), m, 0, w / 40e-6, IC=float(r0))
+            self.contact(f"{d.name}_m{k}", target, m, acq)
             mb = self.chain(f"{d.name}_mb{k}", [(1., m)])
-            self.cards.add(self.cards.dev("C", f"{d.name}_r{k}"), x, 0, self.num(w / 40e-6), "IC=" + self.num(r0))
-            self.cards.add(self.cards.dev("S", f"{d.name}_r{k}"), mb, x, upd, 0, model, "IC=OPEN")
-        self.cards.add(self.cards.dev("E", "dac_" + d.name), self.cards.node(d.nodes[2]), 0, regs[law["outputs"][0]], 0,
-                       "1")
+            b.add(b.dev("C", f"{d.name}_r{k}"), x, 0, w / 40e-6, IC=float(r0))
+            self.contact(f"{d.name}_r{k}", mb, x, upd)
+        b.add(b.dev("E", "dac_" + d.name), b.node(d.nodes[2]), 0, regs[law["outputs"][0]], 0, 1)
 
     def resets(self):
         """the switches of the RESET cards onto their block states"""
-        from .discrete import reset_law
         for d in self._resets:
             element, state, value, _ = reset_law(d)
             period, phases = self.layer.instants(d)
             w = _TACQ * period
-            win = self._windows(d.name + "_rst", [((t - w) % period, (t - w) % period + w) for t in phases], period)
-            model = self.cards.models.allocate("M_reset_" + d.name)
-            self.cards.add(".MODEL", model, "VCSW", "RON=1e-6", "ROFF=1e15", "TH=0.5", "HYSTWD=1e-3", "LOGIC=POS")
-            self.cards.add(self.cards.dev("S", "rst_" + d.name), self.const(value), self.block_states[element][state],
-                           win, 0, model, "IC=OPEN")
+            self.contact("rst_" + d.name, self.b.reference(value), self.block_states[element][state],
+                         self._windows(d.name + "_rst", [t - w for t in phases], w, period))
 
-    def _windows(self, stem, spans, period):
-        """0 / 1 V node high on the spans (mod period): PUL sources in series"""
-        top = self.cards.fresh()
-        x = top
-        for k, (a, b) in enumerate(spans):
-            y = self.cards.fresh() if k < len(spans) - 1 else 0
-            self.cards.add(self.cards.dev("V", stem), x, y, "PUL", "V1=0", "V2=1", "FREQ=" + self.num(1 / period),
-                           "DRATIO=" + self.num((b - a) / period), "DELAY=" + self.num(math.fmod(a, period) % period),
-                           "OFF_UNTIL_DELAY=NO")
-            x = y
-        return top
+    def _windows(self, stem, starts, width, period):
+        """0 / 1 V node high for `width` from each start (mod period)"""
+        node = self.b.internal(stem)
+        self.b.windows(stem, node, [(t, width) for t in starts], period, 1.)
+        return node

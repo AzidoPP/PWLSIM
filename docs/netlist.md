@@ -141,8 +141,8 @@ require(name: str);  skip_reason(name: str) -> 'str | None';  version(name: str,
 
 ## pwlx.simplis_bridge
 
-The SIMPLIS tool layer under `pwlx.netlist.write_simplis`: deck export, running the solver, reading its tables, comparison
-with the engine. Its `ExportError` is the bridge's own (a `SimplisError`), not `pwlx.netlist.ExportError`. Signatures
+The SIMPLIS tool layer under `pwlx.netlist.write_simplis` (both fill one `pwlx.simplis.cards.DeckBuilder`): deck export, running
+the solver, reading its tables, comparison with the engine. Its `ExportError` is the bridge's own (a `SimplisError`), not `pwlx.netlist.ExportError`. Signatures
 below; the docstrings are the specification.
 
 ```python
