@@ -143,7 +143,8 @@ analysis, continuation and sweeps.  Every run needs the core: without the librar
   gate vector carried over from another state, as an orbit solver's iterate): that bit takes its input's level and the
   logic settles on it.  A comparator that has just fired is within its tolerance and keeps its bit; a run that starts
   at a section crossing keeps the crossing's bits.
-- A trigger fires once per crossing.  It is ready again when its function has gone below zero, or stands at zero (within
+- A trigger fires once per crossing.  It is ready again when its function has gone below zero, by more than its event tolerance and also between two
+  points of the event search (the interior minimum of a waiting trigger, `events.cpp` `interior_minimum`), or stands at zero (within
   its event tolerance) without rising at the start or the end of an interval between events, or where a sliding segment
   ends.  A function that turns above zero has not come back, and one that stands above 100 x its event tolerance before a
   run starts (at a fresh start: at its first state) waits until it has.  `final_suppress` and `info['suppress']` name the fired triggers whose function ends below 200 x

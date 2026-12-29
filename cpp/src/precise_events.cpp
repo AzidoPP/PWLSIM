@@ -55,6 +55,20 @@ public:
 
     PairState state(int64_t j) const { return flow_.combine(terms_, std::ldexp(static_cast<double>(j), -bits_)); }
 
+    // the minimum of the polynomial of guard i that falls at 0 and rises at the grid point `limit`: (its value, the grid point
+    // before it); the value INF where it does not
+    std::pair<double, int64_t> minimum(int32_t i, int64_t limit) const {
+        const double* c = hi_.row(i);
+        const int32_t K = count();
+        double a = 0.0, b = std::ldexp(static_cast<double>(limit), -bits_);
+        if (!(polyder(c, K, a) < 0.0 && polyder(c, K, b) > 0.0)) return {INF, 0};
+        for (int32_t it = 0; it < 53; ++it) {
+            const double u = 0.5 * (a + b);
+            (polyder(c, K, u) < 0.0 ? a : b) = u;
+        }
+        return {polyval(c, K, a), static_cast<int64_t>(std::ldexp(a, bits_))};
+    }
+
     // the first grid point j (1 .. grid) at which crossed_at(j) holds, searched where the polynomials of the guards
     // rows can reach their targets; -1 where the bounds exclude every crossing
     template <class Crossed>
@@ -474,7 +488,7 @@ bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level
 }
 
 bool PreciseScan::resolve(const PreciseGuardPoint& left, std::vector<int32_t>& path, EventCrossing& event,
-                          int64_t limit, PreciseGuardPoint* end) {
+                          int64_t limit, PreciseGuardPoint* end, int64_t passed) {
     const int32_t F = flow_.top(), nev = flow_.guard_count();
     TaylorTile tile(flow_, left.z, F, L_);
     std::vector<int32_t> rows;
@@ -500,17 +514,31 @@ bool PreciseScan::resolve(const PreciseGuardPoint& left, std::vector<int32_t>& p
         return std::find(crossed.begin(), crossed.end(), uint8_t(1)) != crossed.end();
     };
     const int64_t j = rows.empty() ? -1 : tile.first_crossing(rows, target, crossed_at);
+    // the first minimum at which a waiting trigger is armed, before any crossing: the search goes on from there
+    std::pair<int64_t, int32_t> dip{j >= 1 && j <= limit ? j : limit, -1};
+    for (int32_t i = 0; i < nev; ++i) {
+        if (!waits(i)) continue;
+        const auto [value, at_j] = tile.minimum(i, limit);
+        if (value < -left.tolerance[i] && at_j >= 1 && at_j < dip.first) dip = {at_j, i};
+    }
+    if (dip.second >= 0) {
+        const PreciseGuardPoint low = sample(tile.state(dip.first));
+        arm(low);
+        armed_[static_cast<size_t>(dip.second)] = 1;
+        return resolve(low, path, event, limit - dip.first, end, passed + dip.first);
+    }
     if (j >= 1 && j <= limit) {
         const PreciseGuardPoint right = at(j);
         const PreciseGuardPoint before = j > 1 ? sample(tile.state(j - 1)) : left;
         arm(before);
         make_event(before, right, event);
         // the grid point j of the tile: the dyadic bits of j at levels F + 1 .. L, or the whole tile
-        if (j == tile.grid()) {
+        const int64_t point = passed + j;
+        if (point == tile.grid()) {
             path.push_back(F);
         } else {
             for (int32_t b = L_ - F - 1; b >= 0; --b)
-                if (j & (int64_t{1} << b)) path.push_back(L_ - b);
+                if (point & (int64_t{1} << b)) path.push_back(L_ - b);
         }
         previous_ = right;
         return true;
@@ -537,8 +565,18 @@ bool PreciseScan::search(const PreciseGuardPoint& left, const PreciseGuardPoint&
                      right.slope[i] < -noise_ * right.slope_spread[i] && (armed_[i] || !supp_ || !supp_[i]);
         candidate |= maximum[i] != 0;
     }
+    // a waiting trigger whose function falls at the left end and rises at the right end, and whose end tangents, half as far
+    // again, meet below zero: a minimum that can arm it
+    bool dips = false;
+    const double dt = std::ldexp(flow_.dyn().h, -level);
+    for (int32_t i = 0; i < nev && !dips; ++i) {
+        const double g0 = left.value[i], g1 = right.value[i], d0 = left.slope[i], d1 = right.slope[i];
+        if (!waits(i) || !(d0 < 0.0 && d1 > 0.0) || g1 < -right.tolerance[i]) continue;
+        const double meet = std::clamp((g1 - g0 - d1 * dt) / (d0 - d1), 0.0, dt);
+        dips = 2.0 * (g0 + d0 * meet) - std::min(g0, g1) < 0.0;
+    }
     const bool maybe = candidate && !hit ? maximum_can_cross(left, level, maximum) : candidate;
-    if (hit || maybe) {
+    if (hit || maybe || dips) {
         if (level < F) {
             const auto before = path.size();
             const PreciseGuardPoint mid = sample(flow_.step(left.z, level + 1));

@@ -10,6 +10,9 @@ Checks:
   lies across the period boundary has the averages of the closed form;
 - a trigger that fired and whose function has settled far above its threshold is no part of the discrete state of an
   orbit: a two-level current oscillator beside it keeps its closed-form period;
+- a function that waits above its threshold and dips below it between two points of the search, by 1e-8 to 1e-2 of its
+  amplitude, fires where it comes back, one that turns above the threshold does not: against the roots of the closed form,
+  with other edges and triggers in between, in every arithmetic;
 - a comparator just below the maximum of a slow voltage read behind a fast branch fires where the voltage reaches it.
 
 usage: python -B -m tests.core.test_trigger_crossings"""
@@ -249,11 +252,75 @@ def test_below_a_slow_maximum():
     print('[PASS] a comparator below a slow maximum behind a fast branch: %d runs' % count)
 
 
+def two_tones(rng):
+    """v(t) of two sines in t / T, its minima and maxima in (0, 3)"""
+    p, q, a = rng.uniform(0, 2 * np.pi), rng.uniform(0, 2 * np.pi), rng.uniform(.1, .8)
+    w = 2 * np.pi
+
+    def v(t):
+        return np.sin(w * t + p) + a * np.sin(3 * w * t + q)
+
+    def slope(t):
+        return w * np.cos(w * t + p) + 3 * w * a * np.cos(3 * w * t + q)
+    fine = np.linspace(0.0, 3.0, 6001)
+    return (p, q, a), v, roots(slope, fine), roots(lambda t: -slope(t), fine)
+
+
+def roots(f, t):
+    """the zeros at which f rises, one at most between two of the points t"""
+    below = f(t) < 0
+    at = np.flatnonzero(below[:-1] & ~below[1:])
+    lo, hi = t[at], t[at + 1]
+    for _ in range(60):
+        mid = .5 * (lo + hi)
+        left = f(mid) < 0
+        lo, hi = np.where(left, mid, lo), np.where(left, hi, mid)
+    return hi
+
+
+def test_dip_between_two_points():
+    rng = np.random.default_rng(5)
+    count = fired = 0
+    for n in range(160):
+        (p, q, a), v, minima, maxima = two_tones(rng)
+        turns = np.sort(np.concatenate([[0.0, 3.0], minima, maxima]))
+        c = P.Circuit()
+        law = P.Sine(1.0, 1 / T, phase=np.degrees(p)) + P.Sine(a, 3 / T, phase=np.degrees(q))
+        c.V('v', 'in', '0', law)
+        c.R('r', 'in', '0', 1e3)
+        monitored(c)
+        c.SW('g', 'm1', 'e', 1.0, P.INF, 'e')                    # edges elsewhere cut the grid of the search
+        c.R('re', 'e', '0', 1e3)
+        if n % 2:                                                # a stiff node: the precise flow with precision='full'
+            c.C('cf', 'f', '0', 1e-9)
+            c.R('rf', 'f', '0', 1e-7)
+            c.R('rg', 'f', 'in', 1e3)
+        edges = np.sort(rng.uniform(0, 1, 2)) * T
+        sim = P.Simulator(c, T, {'m': 0, 'e': [tuple(edges)]}, steps=(200, 12, 5)[n % 3],
+                          precision=('required', 'full')[n // 2 % 2])
+        depth = 10.0 ** rng.uniform(-8, -2)
+        inside = minima[(minima > .2) & (minima < 2.8)]
+        level = v(inside[rng.integers(len(inside))])
+        levels = {'dip': level + depth, 'above': level - depth, 'other': level + rng.uniform(0, 3) * depth}
+        for name, at in levels.items():
+            sim.add_trigger(name, 'v(in)', 'm', 1, direction=1, const=-at)
+        r = sim.transient(3 * T, nsamp=2)
+        for name, at in levels.items():
+            want = roots(lambda t: v(t) - at, turns)
+            got = np.array(firings(r, name))
+            assert len(got) == len(want), (n, name, depth, got, want)
+            # located to 1e-9 T; the slope vanishes with the depth of the dip
+            assert np.all(np.abs(got - want) <= 1e-8), (n, name, depth, got - want)
+            fired += len(want)
+        count += 1
+    print('[PASS] a dip below the threshold between two points arms the trigger: %d runs, %d crossings' % (count, fired))
+
+
 def main():
     failed = 0
     for test in (test_settled_above, test_gate_written_back_at_the_crossing, test_falling_through_beside_a_held_node,
                  test_tolerance_that_grows_after_a_cut, test_write_across_a_cut, test_settled_trigger_in_an_orbit,
-                 test_below_a_slow_maximum):
+                 test_dip_between_two_points, test_below_a_slow_maximum):
         try:
             test()
         except Exception as e:  # noqa: BLE001

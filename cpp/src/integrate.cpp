@@ -748,10 +748,47 @@ static bool turns(const double* D, int32_t m, int32_t nev) {
     return false;
 }
 
+// ... and whether one of the triggers that are not armed falls and then rises: a minimum that can arm it
+static bool dips(const Interval& s, const uint8_t* armed, const double* D, int32_t m) {
+    for (int32_t j = 0; j < s.nev; ++j) {
+        if (armed[j] || s.a.ev_kind[j] != EV_TRIG) continue;
+        for (int32_t i = 0; i < m; ++i)
+            if (D[static_cast<size_t>(i) * s.nev + j] < 0.0 && D[static_cast<size_t>(i + 1) * s.nev + j] > 0.0) return true;
+    }
+    return false;
+}
+
+// whether the minimum comes before the maximum
+static bool earlier(const HumpResult& dip, const HumpResult& peak) {
+    return dip.found && (!peak.found || std::tie(dip.interval_idx, dip.cap) < std::tie(peak.interval_idx, peak.cap));
+}
+
+// the current point, the left end of a step of `level`, goes to the minimum inside the step, where the trigger that waited is
+// armed: the event is what crosses between there and the right end (z_hi, dz_hi, path_hi), where that trigger stands above
+// zero, or a crossing before the minimum
+static void locate_after_dip(Interval& s, int32_t level, const HumpResult& dip, const double* z_hi, const double* dz_hi,
+                             const std::vector<int32_t>& path_hi) {
+    GuardReading at;
+    at.read(s.a, dip.z_star.data(), s.run.context.viq(), s.knees);
+    for (int32_t j = 0; j < s.nev; ++j) {
+        if (s.armed[j] ? at.value[j] >= 0.0 : (!s.suppressed || !s.suppressed[j]) && at.above(j)) {
+            locate_crossing(s, level, dip);
+            return;
+        }
+        if (at.clear_below(j)) s.armed[j] = 1;
+    }
+    s.armed[dip.guard] = 1;
+    s.z = dip.z_star;
+    s.dz = dip.dz_star;
+    s.path.insert(s.path.end(), dip.path.begin(), dip.path.end());
+    locate_crossing(s, level, z_hi, dz_hi, path_hi, s.h * std::ldexp(1.0, -level) - dip.cap);
+}
+
 // the first interior maximum that crosses between the current point and the m points Z that the state rows inc lead to from
-// it, steps of `level` apart; G, D: the guards and their rates, those of the current point first
+// it, steps of `level` apart; G, D: the guards and their rates, those of the current point first; dip: the first minimum there
+// that arms a waiting trigger
 static HumpResult maximum_after(Interval& s, int32_t m, const double* Z, const double* inc, const double* G, const double* D,
-                                const double* TOL, int32_t level) {
+                                const double* TOL, int32_t level, HumpResult& dip) {
     const size_t n = static_cast<size_t>(s.n), N = static_cast<size_t>(s.N), nev = static_cast<size_t>(s.nev);
     std::vector<double>&Rz = s.ws.Rz, &Rd = s.ws.Rd, &Tr = s.ws.Tr;
     Rz.assign(s.z.begin(), s.z.end());
@@ -763,6 +800,7 @@ static HumpResult maximum_after(Interval& s, int32_t m, const double* Z, const d
     tolerance_at(s, s.z.data(), s.ws.scale, Tr.data());
     std::copy_n(TOL, m * nev, Tr.data() + nev);
     const std::vector<int32_t> levels(static_cast<size_t>(m), level);
+    dip = interior_minimum(s.a, s.d, Rz.data(), Rd.data(), G, D, Tr.data(), m, levels.data(), s.armed.data(), s.Lb);
     return interior_maximum(s.a, s.d, Rz.data(), Rd.data(), G, D, Tr.data(), m, levels.data(), s.armed.data(), s.suppressed,
                             s.Lb);
 }
@@ -913,7 +951,7 @@ static void scan_initial_dyadics(Interval& s) {
     std::vector<uint8_t>& armed = ws.armed_next;
     armed.resize(nev);
     int32_t k = first_crossing(G.data(), TOL.data(), cnt, nev, s.armed.data(), s.suppressed, armed.data());
-    HumpResult peak;
+    HumpResult peak, dip;
     if (s.opts.hump) {
         // scan intervals (Z[i-1], Z[i]) of level lv[i-1] = L - i + 1; only those coarser than the time-resolution level Lb can
         // hide a maximum that matters
@@ -925,13 +963,29 @@ static void scan_initial_dyadics(Interval& s) {
             D.resize(static_cast<size_t>(m + 1) * nev);
             s.bl.gemm(false, true, m + 1, nev, N, 1.0, Z.data() + static_cast<size_t>(j0) * N, N, a.CevM.ptr(), N, 0.0,
                       D.data(), nev);
-            if (turns(D.data(), m, nev)) {
+            if (turns(D.data(), m, nev) || dips(s, s.armed.data(), D.data(), m)) {
                 std::vector<uint8_t> before(static_cast<size_t>(nev));
                 first_crossing(G.data(), TOL.data(), j0, nev, s.armed.data(), s.suppressed, before.data());
                 const size_t o_z = static_cast<size_t>(j0) * N, o_g = static_cast<size_t>(j0) * nev;
                 peak = interior_maximum(a, s.d, Z.data() + o_z, dZ.data() + o_z, G.data() + o_g, D.data(), TOL.data() + o_g, m,
                                         lv.data() + j0, before.data(), s.suppressed, s.Lb);
-                if (peak.found) {
+                dip = interior_minimum(a, s.d, Z.data() + o_z, dZ.data() + o_z, G.data() + o_g, D.data(), TOL.data() + o_g, m,
+                                       lv.data() + j0, before.data(), s.Lb);
+                if (earlier(dip, peak)) {
+                    peak.found = false;
+                    k = dip.interval_idx + j0;         // a minimum between Z[k-1] and Z[k]
+                    first_crossing(G.data(), TOL.data(), k, nev, s.armed.data(), s.suppressed, armed.data());
+                    if (G[static_cast<size_t>(k) * nev + dip.guard] < 0.0) {      // the trigger comes back later
+                        dip.found = false;
+                        armed[dip.guard] = 1;
+                        const std::vector<uint8_t> from = armed;
+                        const size_t o_k = static_cast<size_t>(k) * nev;
+                        const int32_t next = first_crossing(G.data() + o_k, TOL.data() + o_k, cnt - k, nev, from.data(),
+                                                            s.suppressed, armed.data());
+                        k = next < 0 ? -1 : k + next;
+                    }
+                } else if (peak.found) {
+                    dip.found = false;
                     k = peak.interval_idx + j0;        // a maximum between Z[k-1] and Z[k]
                     first_crossing(G.data(), TOL.data(), k, nev, s.armed.data(), s.suppressed, armed.data());
                 }
@@ -947,6 +1001,8 @@ static void scan_initial_dyadics(Interval& s) {
     }
     if (peak.found)
         locate_crossing(s, lv[k - 1], peak);
+    else if (dip.found)
+        locate_after_dip(s, lv[k - 1], dip, Z.data() + row, dZ.data() + row, {lv[k]});
     else if (k >= 0)
         locate_crossing(s, lv[std::max(k - 1, 0)], Z.data() + row, dZ.data() + row, {lv[k]});
 }
@@ -1003,20 +1059,22 @@ static void scan_standard_steps(Interval& s) {
         int32_t k = first_crossing(G.data(), TOL.data(), kc, nev, s.armed.data(), s.suppressed, armed.data());
         track_diode_currents(s.scales.diode_maximum, a, G.data(), k >= 0 ? k + 1 : kc);
 
-        HumpResult peak;
+        HumpResult peak, dip;
+        int32_t passed = kc;                           // steps before the event, or of a chunk that is cut
         if (s.opts.hump) {
             const int32_t m = (k >= 0 ? k : kc - 1) + 1;        // steps up to the crossing or the end of the chunk
             D.resize(static_cast<size_t>(m + 1) * nev);
             s.bl.gemv(false, nev, N, 1.0, a.CevM.ptr(), s.z.data(), 0.0, D.data());
             s.bl.gemm(false, true, m, nev, N, 1.0, Z.data(), N, a.CevM.ptr(), N, 0.0, D.data() + nev, nev);
-            if (turns(D.data(), m, nev)) {
+            const bool arms = dips(s, s.armed.data(), D.data(), m);
+            if (arms || turns(D.data(), m, nev)) {
                 std::vector<double>& Gr = ws.Gr;
                 Gr.resize(static_cast<size_t>(m + 1) * nev);
                 s.bl.gemv(false, nev, N, 1.0, a.Cev.ptr(), s.z.data(), 0.0, Gr.data());
                 std::copy_n(G.data(), static_cast<size_t>(m) * nev, Gr.data() + nev);
                 // necessary condition for a maximum that can reach a threshold >= 0: tangent-line bound with the factor-2
                 // margin of interior_maximum
-                bool reaches = false;
+                bool reaches = arms;
                 for (size_t i = 0; i < static_cast<size_t>(m) * nev && !reaches; ++i) {
                     const double ga = Gr[i], gb = Gr[i + nev], da = D[i], db = D[i + nev];
                     if (!(da > 0.0 && db < 0.0)) continue;
@@ -1025,15 +1083,28 @@ static void scan_standard_steps(Interval& s) {
                     at = std::clamp(at, 0.0, h);
                     reaches = 2.0 * (ga + da * at) - std::max(ga, gb) >= 0.0;
                 }
-                if (reaches) peak = maximum_after(s, m, Z.data(), inc.data(), Gr.data(), D.data(), TOL.data(), 0);
+                if (reaches) peak = maximum_after(s, m, Z.data(), inc.data(), Gr.data(), D.data(), TOL.data(), 0, dip);
             }
         }
-        if (peak.found) {
-            k = peak.interval_idx - 1;                 // a maximum before Z[k], after Z[k - 1] or the current point (k = 0)
+        const bool dipped = earlier(dip, peak);
+        if (dipped || peak.found) {
+            // a turn before Z[k], after Z[k - 1] or the current point (k = 0)
+            k = (dipped ? dip : peak).interval_idx - 1;
             first_crossing(G.data(), TOL.data(), k, nev, s.armed.data(), s.suppressed, armed.data());
+            if (dipped && G[static_cast<size_t>(k) * nev + dip.guard] < 0.0) {      // the trigger comes back later
+                const std::vector<uint8_t> from = armed;
+                const int32_t here = first_crossing(G.data() + static_cast<size_t>(k) * nev, TOL.data() + static_cast<size_t>(k) * nev,
+                                                    1, nev, from.data(), s.suppressed, armed.data());
+                armed[dip.guard] = 1;
+                dip.found = false;
+                if (here < 0) {
+                    passed = k + 1;
+                    k = -1;
+                }
+            }
         }
         s.armed.swap(armed);
-        const int32_t passed = k >= 0 ? k : kc;        // steps before the event
+        if (k >= 0) passed = k;
         if (passed > 0) {
             s.transport(powers->row_block(passed - 1));
             s.keep(Z.data(), passed);
@@ -1047,11 +1118,13 @@ static void scan_standard_steps(Interval& s) {
                 s.move(inc.data() + static_cast<size_t>(k - 1) * n);
                 std::copy_n(Z.data() + static_cast<size_t>(k - 1) * N, N, s.z.data());
             }
-            if (peak.found) locate_crossing(s, 0, peak);
-            else locate_crossing(s, 0, Z.data() + static_cast<size_t>(k) * N, ws.dz_next.data(), {0});
+            const double* right = Z.data() + static_cast<size_t>(k) * N;
+            if (dipped && dip.found) locate_after_dip(s, 0, dip, right, ws.dz_next.data(), {0});
+            else if (!dipped && peak.found) locate_crossing(s, 0, peak);
+            else locate_crossing(s, 0, right, ws.dz_next.data(), {0});
             return;
         }
-        s.move(inc.data() + static_cast<size_t>(kc - 1) * n);
+        s.move(inc.data() + static_cast<size_t>(passed - 1) * n);
         kc_lim = std::min(2 * kc_lim, width);
     }
 }
@@ -1095,15 +1168,26 @@ static void pass_remainder(Interval& s, const std::vector<int32_t>& bits, bool m
                 turning = left.rate[j] > 0.0 && right.rate[j] < 0.0 &&
                           left.value[j] < UNARMED_THRESHOLD_FACTOR * left.tolerance[j] &&
                           gn[j] < UNARMED_THRESHOLD_FACTOR * tn[j];
+            for (int32_t j = 0; j < nev && !turning; ++j)
+                turning = s.a.ev_kind[j] == EV_TRIG && !s.armed[j] && left.rate[j] < 0.0 && right.rate[j] > 0.0;
             if (turning) {
                 auto rows = [](const std::vector<double>& p, const std::vector<double>& q) {
                     std::vector<double> both(p);
                     both.insert(both.end(), q.begin(), q.end());
                     return both;
                 };
+                HumpResult dip;
                 const HumpResult peak = maximum_after(s, 1, z.data(), ws.inc.data(), rows(left.value, right.value).data(),
-                                                      rows(left.rate, right.rate).data(), tn, l);
-                if (peak.found) {
+                                                      rows(left.rate, right.rate).data(), tn, l, dip);
+                if (earlier(dip, peak)) {
+                    if (gn[dip.guard] >= 0.0) {
+                        std::vector<int32_t> path_hi = s.path;
+                        path_hi.push_back(l);
+                        locate_after_dip(s, l, dip, z.data(), dz.data(), path_hi);
+                        return;
+                    }
+                    s.armed[dip.guard] = 1;                    // it comes back later
+                } else if (peak.found) {
                     locate_crossing(s, l, peak);
                     return;
                 }
@@ -1145,7 +1229,8 @@ static void scan_dyadic_remainder(Interval& s) {
     s.bl.gemv(false, s.nev, s.N, 1.0, s.a.CevM.ptr(), ws.z_start.data(), 0.0, rate.data());
     bool turning = false;
     for (int32_t j = 0; j < s.nev && !turning; ++j)
-        turning = rate[j] > 0.0 && end.rate[j] < 0.0 && end.value[j] < UNARMED_THRESHOLD_FACTOR * end.tolerance[j];
+        turning = (rate[j] > 0.0 && end.rate[j] < 0.0 && end.value[j] < UNARMED_THRESHOLD_FACTOR * end.tolerance[j]) ||
+                  (s.a.ev_kind[j] == EV_TRIG && !s.armed[j] && rate[j] < 0.0 && end.rate[j] > 0.0);
     if (!turning) return;
     s.z.swap(ws.z_start);
     s.dz.swap(ws.dz_start);

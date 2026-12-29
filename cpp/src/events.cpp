@@ -396,6 +396,60 @@ void bisect_event(
     out_ev.armed = std::move(armed);
 }
 
+// where guard j of the state out.z_star, whose rate has the sign `side` there, turns within a step of level l0: the last point
+// before it on the levels up to Lb, by bisection of the exact rate (out: z_star and dz_star moved there, path, cap)
+static void find_turn(const Alg& alg, const Dyn& dyn, int32_t j, double side, int32_t l0, int32_t Lb, HumpResult& out) {
+    const int32_t n = dyn.n, N = dyn.N;
+    std::vector<double> inc(n), zm(N);
+    out.path.clear();
+    out.cap = 0.0;
+    for (int32_t l = l0 + 1; l <= Lb; ++l) {
+        if (n > 0) BlasLapack::instance().gemv(false, n, N, 1.0, dyn.E(l).ptr(), out.z_star.data(), 0.0, inc.data());
+        for (int32_t c = 0; c < n; ++c) zm[c] = out.z_star[c] + inc[c];
+        for (int32_t c = n; c < N; ++c) zm[c] = out.z_star[c];
+        if (side * dot_n(N, alg.CevM.row(j), zm.data()) > 0.0) {
+            out.z_star.swap(zm);
+            for (int32_t c = 0; c < n; ++c) out.dz_star[c] += inc[c];
+            out.path.push_back(l);
+            out.cap += dyn.h * std::ldexp(1.0, -l);
+        }
+    }
+}
+
+HumpResult interior_minimum(
+    const Alg& alg, const Dyn& dyn,
+    const double* Rz, const double* Rd, const double* G, const double* D,
+    const double* TOL, int32_t m_intervals, const int32_t* lev,
+    const uint8_t* armed0, int32_t Lb) {
+    HumpResult first;
+    const int32_t nev = alg.Cev.rows, N = dyn.N;
+    std::vector<uint8_t> waits(static_cast<size_t>(nev));
+    for (int32_t j = 0; j < nev; ++j) waits[j] = alg.ev_kind[j] == EV_TRIG && !armed0[j];
+    for (int32_t i = 0; i < m_intervals && !first.found; ++i) {
+        const size_t left = static_cast<size_t>(i) * nev, right = left + nev;
+        const double dt = dyn.h * std::ldexp(1.0, -lev[i]);
+        for (int32_t j = 0; j < nev; ++j) {
+            waits[j] = waits[j] && !(G[left + j] < -TOL[left + j]);
+            if (!waits[j] || lev[i] >= Lb || !(D[left + j] < 0.0 && D[right + j] > 0.0)) continue;
+            if (G[right + j] < -TOL[right + j]) continue;                  // armed at that point
+            // the tangents of both ends meet below a convex function; half as far again for one that is not
+            const double g0 = G[left + j], g1 = G[right + j], d0 = D[left + j], d1 = D[right + j];
+            const double at = std::clamp((g1 - g0 - d1 * dt) / (d0 - d1), 0.0, dt);
+            if (2.0 * (g0 + d0 * at) - std::min(g0, g1) >= 0.0) continue;
+            HumpResult dip;
+            dip.z_star.assign(Rz + static_cast<size_t>(i) * N, Rz + static_cast<size_t>(i + 1) * N);
+            dip.dz_star.assign(Rd + static_cast<size_t>(i) * N, Rd + static_cast<size_t>(i + 1) * N);
+            find_turn(alg, dyn, j, -1.0, lev[i], Lb, dip);
+            if (!(dot_n(N, alg.Cev.row(j), dip.z_star.data()) < -TOL[left + j]) || (first.found && first.cap <= dip.cap)) continue;
+            first = std::move(dip);
+            first.found = true;
+            first.guard = j;
+            first.interval_idx = i + 1;
+        }
+    }
+    return first;
+}
+
 HumpResult interior_maximum(
     const Alg& alg, const Dyn& dyn,
     const double* Rz, const double* Rd, const double* G, const double* D,
@@ -403,7 +457,6 @@ HumpResult interior_maximum(
     const uint8_t* armed0, const uint8_t* supp_or_null, int32_t Lb) {
     HumpResult out;
     const int32_t nev = alg.Cev.rows;
-    const int32_t n = dyn.n;
     const int32_t N = dyn.N;
     if (m_intervals < 1 || nev == 0) return out;
 
@@ -418,9 +471,6 @@ HumpResult interior_maximum(
             cum[idx] = arm ? 1 : 0;
         }
     }
-
-    const auto& bl = BlasLapack::instance();
-    std::vector<double> inc(n), z, dz, zm(N);
 
     for (int32_t i = 0; i < m_intervals; ++i) {
         int32_t l0 = lev[i];
@@ -446,31 +496,14 @@ HumpResult interior_maximum(
             double gt = g0 + d0 * s;
             if (2.0 * gt - std::max(g0, g1) < thr_j) continue;
 
-            // Bisect exact derivative CevM[j]
-            z.assign(Rz + static_cast<size_t>(i) * N, Rz + static_cast<size_t>(i + 1) * N);
-            dz.assign(Rd + static_cast<size_t>(i) * N, Rd + static_cast<size_t>(i + 1) * N);
-            std::vector<int32_t> path;
-            double off = 0.0;
-            const double* cevm_j = alg.CevM.row(j);
-            for (int32_t l = l0 + 1; l <= Lb; ++l) {
-                if (n > 0) bl.gemv(false, n, N, 1.0, dyn.E(l).ptr(), z.data(), 0.0, inc.data());
-                for (int32_t c = 0; c < n; ++c) zm[c] = z[c] + inc[c];
-                for (int32_t c = n; c < N; ++c) zm[c] = z[c];
-                if (dot_n(N, cevm_j, zm.data()) > 0.0) {
-                    z.swap(zm);
-                    for (int32_t c = 0; c < n; ++c) dz[c] += inc[c];
-                    path.push_back(l);
-                    off += dyn.h * std::ldexp(1.0, -l);
-                }
-            }
-            double gmax = dot_n(N, alg.Cev.row(j), z.data());
+            out.z_star.assign(Rz + static_cast<size_t>(i) * N, Rz + static_cast<size_t>(i + 1) * N);
+            out.dz_star.assign(Rd + static_cast<size_t>(i) * N, Rd + static_cast<size_t>(i + 1) * N);
+            find_turn(alg, dyn, j, 1.0, l0, Lb, out);
+            const double gmax = dot_n(N, alg.Cev.row(j), out.z_star.data());
             if (gmax >= thr_j && (gmax > 0.0 || thr_j > 0.0)) {
                 out.found = true;
+                out.guard = j;
                 out.interval_idx = i + 1;
-                out.path = std::move(path);
-                out.z_star = std::move(z);
-                out.dz_star = std::move(dz);
-                out.cap = off;
                 return out;
             }
         }

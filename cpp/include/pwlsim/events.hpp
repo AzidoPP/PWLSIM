@@ -107,8 +107,11 @@ public:
 private:
     bool search(const PreciseGuardPoint& left, const PreciseGuardPoint& right, int32_t level,
                 std::vector<int32_t>& path, EventCrossing& event);
+    // the crossing in the Taylor tile that starts at left, up to its grid point limit; passed: the grid points before left
     bool resolve(const PreciseGuardPoint& left, std::vector<int32_t>& path, EventCrossing& event,
-                 int64_t limit, PreciseGuardPoint* end);
+                 int64_t limit, PreciseGuardPoint* end, int64_t passed = 0);
+    // a trigger that is not armed: it fires once its function has been below zero
+    bool waits(int32_t i) const { return hump_ && alg_.ev_kind[i] == EV_TRIG && !armed_[i]; }
     bool maximum_can_cross(const PreciseGuardPoint& left, int32_t level, const std::vector<uint8_t>& maximum) const;
     void crossing(const PreciseGuardPoint& p, std::vector<uint8_t>& crossed) const;
     void arm(const PreciseGuardPoint& p);
@@ -266,6 +269,7 @@ void bisect_event(
 
 struct HumpResult {
     bool found = false;
+    int32_t guard = -1;
     int32_t interval_idx = 0; // 1-based index into Rz (i + 1)
     std::vector<int32_t> path;
     std::vector<double> z_star;
@@ -278,6 +282,14 @@ HumpResult interior_maximum(
     const double* Rz, const double* Rd, const double* G, const double* D,
     const double* TOL, int32_t m_intervals, const int32_t* lev,
     const uint8_t* armed0, const uint8_t* supp_or_null, int32_t Lb);
+
+// the first minimum inside an interval, with the arguments of interior_maximum, at which a trigger that is not armed lies below
+// zero by more than its event tolerance: it is armed there, and crosses where its function comes back
+HumpResult interior_minimum(
+    const Alg& alg, const Dyn& dyn,
+    const double* Rz, const double* Rd, const double* G, const double* D,
+    const double* TOL, int32_t m_intervals, const int32_t* lev,
+    const uint8_t* armed0, int32_t Lb);
 
 void unresolved_contacts(
     const Alg& alg, const EventCrossing& crossing,
