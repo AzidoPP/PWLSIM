@@ -2,6 +2,8 @@
 the switching instants of a sampled SIMPLIS table."""
 import numpy as np
 
+from pwlsim.netlist import edge_band
+
 
 def sample_clusters(t, T, rel=1e-15):
     """SIMPLIS writes every switching instant as a cluster of samples (before / after, ~1e-21 s apart; several for
@@ -106,8 +108,8 @@ def pwl_state_at(res, t):
 
 def state_key_after(res, t, tol=None):
     """(state vector, configuration key) of a Result just after time t, i.e. after every event at t (the last piece
-    starting within tol = 1e-12 T of t, else the piece containing t): the start of a pwlsim transient at t0 = t"""
-    tol = 1e-12 * float(res.span) if tol is None else tol
+    starting within tol, by default edge_band, of t, else the piece containing t): the start of a pwlsim transient at t0 = t"""
+    tol = edge_band(float(res.span)) if tol is None else tol
     tas = np.array([p.ta for p in res.pieces])
     near = np.nonzero(np.abs(tas - t) <= tol)[0]
     if len(near):

@@ -510,11 +510,16 @@ def _gate_snapshot(gates, gate_names):
     return values
 
 
+def edge_band(T):
+    """edges of a schedule or clock of the period T that lie within this time of each other are one instant"""
+    return 1e-12 * T
+
+
 def _compile_gates(gates, T, gate_names):
     """-> (g0, edges): g0 = gate vector at t = 0+ (after the edges at t = 0), edges = sorted list
     of (t in (0,T), gate index, value).  Interval ends are reduced modulo T independently (an
     interval may start beyond T or wrap past it), an interval of length >= T keeps the gate on for
-    the whole period, and edge times that agree to 1e-12 T are snapped together (simultaneous
+    the whole period, and edge times that agree within edge_band are snapped together (simultaneous
     complementary edges stay simultaneous).  A schedule for a gate the circuit does not have is
     refused."""
     idx = {g: i for i, g in enumerate(gate_names)}
@@ -523,7 +528,7 @@ def _compile_gates(gates, T, gate_names):
     if unknown:
         V.refuse('gate schedule', 'gates', sorted(unknown), 'are not gates of the circuit (gates: %s)'
                  % list(gate_names))
-    eps = 1e-12 * T
+    eps = edge_band(T)
 
     def red(t):
         r = t - math.floor(t / T) * T
@@ -664,7 +669,7 @@ class GateTiming:
             for bit, value in discrete.init.items():
                 self.initial[bit] = value
             for (bit, P, off, high) in self.clocks:
-                self.initial[bit] = clock_level((bit, P, off, high), 0.0, 1e-12 * self.period)
+                self.initial[bit] = clock_level((bit, P, off, high), 0.0, edge_band(self.period))
         self.compiled_inputs = _gate_snapshot(gates, gate_names) if track_edits else None
         self.refresh_tolerance(tol_event)
         self.checked = False
@@ -750,8 +755,8 @@ class TriggerRegistry:
 
 
 def gates_at(T, initial, edges, t, clocks=()):
-    """the gate vector at t+: the edges at t (within 1e-12 T, as edges_at) have acted"""
-    eps = 1e-12 * T
+    """the gate vector at t+: the edges at t (within edge_band, as edges_at) have acted"""
+    eps = edge_band(T)
     ph = t - math.floor(t / T) * T
     if ph >= T - eps:
         ph = 0.0
@@ -762,15 +767,15 @@ def gates_at(T, initial, edges, t, clocks=()):
         else:
             break
     for c in clocks:
-        gv[c[0]] = clock_level(c, t, 1e-12 * T)
+        gv[c[0]] = clock_level(c, t, eps)
     return gv
 
 
 def edges_at(T, initial, edges, tm, clocks=()):
-    """scheduled gate changes at time tm (mod T): [(gate index, value), ...]; clock edges within 1e-12 T of tm
+    """scheduled gate changes at time tm (mod T): [(gate index, value), ...]; clock edges within edge_band of tm
     included"""
     ph = tm - math.floor(tm / T) * T
-    eps = 1e-12 * T
+    eps = edge_band(T)
     if ph <= eps or ph >= T - eps:
         gend = initial.copy()
         for (te, gi, v) in edges:
@@ -785,11 +790,11 @@ def edges_at(T, initial, edges, tm, clocks=()):
 
 def interior_edges(T, initial, edges, t0, t1, clocks=()):
     """grouped gate edges strictly inside (t0, t1): [(t, [(gate, value), ...]), ...]; clock edges join the group
-    of a schedule edge within 1e-12 T.  An edge within 1e-12 T of t0 or t1 is at that end (edges_at), not inside"""
+    of a schedule edge within edge_band.  An edge within edge_band of t0 or t1 is at that end (edges_at), not inside"""
     out = _schedule_edges(T, initial, edges, t0, t1)
     if not clocks:
         return out
-    eps = 1e-12 * T
+    eps = edge_band(T)
     extra = sorted((ce for c in clocks for ce in clock_edges(c, t0, t1, eps)), key=lambda e: e[0])
     merged = []
     i = 0
@@ -823,7 +828,7 @@ def _schedule_edges(T, initial, edges, t0, t1):
         else:
             groups.append((te, [(gi, v)]))
     out = []
-    eps = 1e-12 * T
+    eps = edge_band(T)
     k = math.floor(t0 / T)
     while k * T < t1:
         base = k * T

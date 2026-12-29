@@ -327,7 +327,7 @@ def part_b():
           0.0, atol=1e-5)
     sm = SB.small_signal(ckt, mod, ["v(o)"], ref["f_m"], ref["f_m"] * (1 + 1e-7), n=2, x0=res.x0, sweep="LIN",
                          out_dir=rd("b7fx"))
-    print("  (SIMPLIS-FX phase vs exact at f_sw/50, D 0.4, dead 0: %+.4f deg -- README sec. 6.6, not asserted)" %
+    print("  (SIMPLIS-FX phase vs exact at f_sw/50, D 0.4, dead 0: %+.4f deg, not asserted)" %
           float(np.angle(complex(sm["H"]["duty"]["v(o)"][0]) / Hr, 1)))
 
     print("B6 run(): refuses a non-empty directory, parses solver errors, timeout kills its own solver")

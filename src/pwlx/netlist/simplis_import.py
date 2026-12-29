@@ -11,33 +11,19 @@ import re
 import warnings
 
 from .elaborate import elaborate
+from .expression import decimal
 from .parser import parse
 from .syntax import NetlistSyntaxError, Position
 
 
-_SUFFIX = {"f": -15, "p": -12, "n": -9, "u": -6, "m": -3,
-           "k": 3, "meg": 6, "g": 9, "t": 12}
-
-
 def simplis_number(text: str, *, infinite: bool = False) -> float:
-    """Number of a SIMPLIS deck or SIMetrix schematic field, with one optional engineering suffix.
-
-    Any other tail (a unit) is a ValueError; ``infinite=True`` also accepts ``inf`` (a resistance).
-    """
-    value = text.strip().rstrip(",")
-    if value.startswith("="):
-        value = value[1:]
+    """Number of a SIMPLIS deck or SIMetrix schematic field: a signed expression.decimal, after an optional '='.
+    ``infinite=True`` also accepts ``inf`` (a resistance)."""
+    value = text.strip().rstrip(",").removeprefix("=")
     if infinite and value.lower() in ("inf", "+inf"):
         return math.inf
-    match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?)([A-Za-z]+)?", value)
-    if not match or (match[2] and match[2].lower() not in _SUFFIX):
-        raise ValueError(value)
-    mantissa, suffix = match.groups()
-    scale = 1.0 if not suffix else 10.0 ** _SUFFIX[suffix.lower()]
-    result = float(mantissa) * scale
-    if not math.isfinite(result):
-        raise ValueError(value)
-    return result
+    size = decimal(value[1:] if value[:1] in ("+", "-") else value)
+    return -size if value.startswith("-") else size
 
 
 def _field(token: str) -> str:
@@ -356,6 +342,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
         except (KeyError, ValueError):
             fail(line_no, f"cannot import SIMPLIS card {line!r}")
 
+    # a transient after the POP setup stays the requested run
     if pop and analysis is None:
         if pul_period is None:
             if strict:
@@ -363,10 +350,6 @@ def read_simplis(text, filename="<string>", *, strict=False):
         else:
             period = pul_period
             analysis = ".steady"
-    elif pop and analysis is not None and analysis.startswith(".tran"):
-        # A deck may contain both POP setup and a post-POP transient.  The
-        # canonical representation retains the transient as the requested run.
-        pass
     if period is None and pop and pul_period is not None:
         period = pul_period
     if unsupported and strict:
@@ -386,11 +369,7 @@ def read_simplis(text, filename="<string>", *, strict=False):
     if analysis is not None:
         lines.append(analysis)
     lines.append(".end")
-    canonical = "\n".join(lines) + "\n"
-    try:
-        return elaborate(parse(canonical, filename))
-    except NetlistSyntaxError:
-        raise
+    return elaborate(parse("\n".join(lines) + "\n", filename))
 
 
 parse_simplis = read_simplis

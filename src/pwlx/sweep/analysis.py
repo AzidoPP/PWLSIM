@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import itertools
 import math
 
@@ -11,7 +11,7 @@ from scipy.optimize import minimize
 
 from pwlx import stats, smallsignal
 
-from .execution import SweepPlan, SweepRecord, SweepResult, SweepRunner
+from .execution import SweepResult, SweepRunner
 from .parameters import ParameterSpace
 
 

@@ -1,4 +1,4 @@
-﻿"""Reader for SIMetrix schematic text files (``.sxsch``).
+"""Reader for SIMetrix schematic text files (``.sxsch``).
 
 The reader is intentionally independent of SIMetrix.  It extracts the symbol
 library, placed instances, wires and the simulator command text from a
@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Iterable, Mapping
+from typing import Mapping
 
 
 _ATTR_RE = re.compile(r'(?P<key>[A-Za-z_][\w$]*)=(?P<val>"(?:\\.|[^"\\])*"|[^\s]+)')
@@ -224,68 +224,14 @@ class SXDocument:
         return SXConnectivity(tuple(floating), tuple(sorted(set(unknown))), tuple(mismatches), unnamed)
 
     def cards(self) -> tuple[str, ...]:
-        """Return conservative SPICE-like cards for directly supported symbols.
-
-        Unsupported vendor blocks are omitted from this view and are listed by
-        :func:`unsupported_instances`.  This method never invokes SIMetrix.
-        """
-        cards: list[str] = []
-        for instance in self.instances:
-            symbol = self.symbol_for(instance)
-            if symbol is None:
-                continue
-            model = (instance.property("MODEL") or symbol.property("MODEL") or "").strip().upper()
-            ref = instance.property("REF") or instance.name
-            resolved = self.resolved_netnames(instance)
-            nets = tuple(resolved.get(f"pin{i}", "0") for i in range(1, len(symbol.pins) + 1))
-            value = (instance.property("VALUE") or "").strip()
-            if model in {"R", "C", "L", "D", "!R"} and len(nets) >= 2 and value:
-                # IC is an instance property in SIMPLIS and is emitted as a
-                # separate initial condition by a target writer.
-                value = re.sub(r"\s+IC(?:ANAL)?\s*=\s*[^\s]+", "", value, flags=re.I).strip()
-                cards.append("{} {} {} {}".format(ref.lstrip("!") or (model[0] + "1"), nets[0], nets[1], value))
-                continue
-            source = (instance.property("SOURCE_MODEL") or "").upper()
-            if model == "V" and len(nets) >= 2 and value:
-                cards.append(f"{ref} {nets[0]} {nets[1]} {value}")
-                continue
-            if model == "X" and source.endswith("SOURCE") and len(nets) >= 2:
-                params = _kv_pairs(instance.property("SIMPLIS_VALUE") or "")
-                if source.startswith("SIN"):
-                    v1 = params.get("_V1", "0")
-                    v2 = params.get("_V2", v1)
-                    freq = params.get("_FREQ", "0")
-                    a, b = _parse_value(v1), _parse_value(v2)
-                    if a is not None and b is not None:
-                        offset, amp = (a + b) / 2.0, (b - a) / 2.0
-                        cards.append(f"V{ref.lstrip('V')} {nets[0]} {nets[1]} SIN({offset:g} {amp:g} {freq})")
-                    else:
-                        cards.append(f"V{ref.lstrip('V')} {nets[0]} {nets[1]} SIN(0 {v2} {freq})")
-                elif source.startswith("SQU") or source.startswith("PUL"):
-                    v1 = params.get("_V1", "0")
-                    v2 = params.get("_V2", "0")
-                    freq = params.get("_FREQ", "0")
-                    duty = _parse_value(params.get("_DRATIOx100", "50"))
-                    hz = _parse_value(freq)
-                    period = 1.0 / hz if hz and hz > 0 else None
-                    width = period * duty / 100.0 if period is not None and duty is not None else None
-                    if width is not None and period is not None:
-                        cards.append(f"V{ref.lstrip('V')} {nets[0]} {nets[1]} PULSE({v1} {v2} 0 0 0 {width:g} {period:g})")
-                    else:
-                        cards.append(f"V{ref.lstrip('V')} {nets[0]} {nets[1]} PULSE({v1} {v2} 0 0 0)")
-        return tuple(cards)
+        """deck cards of the symbols that sxsch_convert.convert_sxsch supports"""
+        from .sxsch_convert import convert_sxsch
+        return convert_sxsch(self).cards
 
     def unsupported_instances(self) -> tuple[str, ...]:
-        supported = set(self.cards())
-        del supported
-        result: list[str] = []
-        for instance in self.instances:
-            symbol = self.symbol_for(instance)
-            model = ((instance.property("MODEL") if instance else None) or (symbol.property("MODEL") if symbol else None) or "").upper()
-            if model in {"R", "C", "L", "D", "X"} and (model != "X" or instance.property("SOURCE_MODEL")):
-                continue
-            result.append(instance.name or instance.type)
-        return tuple(result)
+        """references of the placed parts that convert_sxsch leaves out"""
+        from .sxsch_convert import convert_sxsch
+        return convert_sxsch(self).unsupported
 
 
 def _number(value: str | None) -> float | None:
@@ -295,22 +241,6 @@ def _number(value: str | None) -> float | None:
         return float(value)
     except ValueError:
         return None
-
-
-def _parse_value(text: str) -> float | None:
-    try:
-        value = text.strip().lower()
-        suffixes = {"meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}
-        for suffix, scale in suffixes.items():
-            if value.endswith(suffix):
-                return float(value[:-len(suffix)]) * scale
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _kv_pairs(text: str) -> dict[str, str]:
-    return {m.group(1): m.group(2) for m in re.finditer(r"([A-Za-z_][\w]*)=([^\s]+)", text)}
 
 
 def parse_sxsch(text: str, *, path: str = "<string>") -> SXDocument:
@@ -415,8 +345,6 @@ def parse_sxsch(text: str, *, path: str = "<string>") -> SXDocument:
         if marker == "Netnames" and block == "instance":
             instance_nets.update(_attrs(line))
             continue
-        if block == "wire" and marker == "Wire":
-            wire_attrs.update(_attrs(line))
     if block == "symbol": finish_symbol()
     if block == "instance": finish_instance()
     if block == "wire": finish_wire()

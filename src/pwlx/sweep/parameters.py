@@ -8,9 +8,8 @@ space retains units, roles, ranges and tolerance laws for result metadata.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import inspect
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 import numpy as np
 

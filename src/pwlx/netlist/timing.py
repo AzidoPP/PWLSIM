@@ -1,12 +1,14 @@
 """Scheduled gate states with the engine's modulo and simultaneous-edge conventions."""
 import math
 
+from pwlsim.netlist import edge_band
+
 
 def normal_gate(timing, period):
     """Return 0, 1 or disjoint on-intervals clipped to [0,T]."""
     if isinstance(timing, int):
         return timing
-    eps = period * 1e-12
+    eps = edge_band(period)
 
     def phase(x):
         t = x - math.floor(x / period) * period
@@ -55,7 +57,7 @@ def gate_changes(gates, period):
                 raw.append((b, 0, name))
     groups = []
     for t, value, name in sorted(raw):
-        if not groups or t - groups[-1][0] > 1e-12 * period:
+        if not groups or t - groups[-1][0] > edge_band(period):
             groups.append((t, []))
         groups[-1][1].append((value, name))
     return first, [(t, {name: val for val, name in sorted(changes)}) for t, changes in groups]

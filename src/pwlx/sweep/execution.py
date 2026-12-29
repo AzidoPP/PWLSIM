@@ -8,7 +8,7 @@ import inspect
 import math
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 import numpy as np
 from pwlsim import RunState

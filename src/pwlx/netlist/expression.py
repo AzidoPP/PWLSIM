@@ -19,24 +19,32 @@ _FUNCTIONS = {
 }
 
 
+def decimal(text):
+    """Value of an unsigned decimal literal with one optional engineering suffix; ValueError for any other tail (a
+    unit) and beyond the finite range.  One decimal conversion makes 10u bit-identical to the Python literal 10e-6."""
+    match = _NUMBER.fullmatch(text)
+    if not match:
+        raise ValueError(f"expected decimal number with a known suffix, found {text!r}")
+    mantissa, exponent, suffix = match.groups()
+    exponent = exponent or "0"
+    digits = exponent.lstrip("+-").lstrip("0")
+    power = int(digits[:8] or "0")
+    if exponent.startswith("-"):
+        power = -power
+    value = float(f"{mantissa}e{power + _EXPONENT[(suffix or '').lower()]}")
+    if not math.isfinite(value):
+        raise ValueError("numeric literal exceeds the finite range")
+    return value
+
+
 def _atom(cursor):
     t = cursor.token
     name = cursor.name("number or parameter")
     if t.kind == "word" and (name[0].isdigit() or name.startswith(".")):
-        match = _NUMBER.fullmatch(name)
-        if not match:
-            raise NetlistSyntaxError(t.pos, f"expected decimal number with a known suffix, found {t.text!r}")
-        mantissa, exponent, suffix = match.groups()
-        # One decimal conversion also makes 10u bit-identical to the Python literal 10e-6.
-        exponent = exponent or "0"
-        digits = exponent.lstrip("+-").lstrip("0")
-        power = int(digits[:8] or "0")
-        if exponent.startswith("-"):
-            power = -power
-        value = float(f"{mantissa}e{power + _EXPONENT[suffix or '']}")
-        if not math.isfinite(value):
-            raise NetlistSyntaxError(t.pos, "numeric literal exceeds the finite range")
-        return Expr("number", t.pos, value)
+        try:
+            return Expr("number", t.pos, decimal(t.text))
+        except ValueError as error:
+            raise NetlistSyntaxError(t.pos, str(error)) from None
     return Expr("name", t.pos, name)
 
 

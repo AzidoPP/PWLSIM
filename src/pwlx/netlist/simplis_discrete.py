@@ -34,6 +34,7 @@ import math
 
 import numpy as np
 
+from pwlsim.netlist import edge_band
 from pwlx.simplis.cards import hysteresis_width
 
 from .discrete import (FLOP_DATA, SAMPLED, block_law, clock_law, edge_of, function_of, on_both_edges, pid_linear,
@@ -216,7 +217,7 @@ class Context:
         # 0): SIMPLIS settles its logic at t = 0 without an edge, so the bit holds the level before 0 until a start
         # ramp crosses the logic threshold at _START x period (AND2 with the ramp for a rise, OR2 with its
         # complement for a fall) and the devices on the bit see that edge
-        eps = 1e-12 * period                            # the clock-edge simultaneity
+        eps = edge_band(period)
         x = (period - phase) % period                   # the clock's phase at t = 0
         if x > period - eps:
             x = 0.

@@ -1,6 +1,6 @@
 import numpy as np
 from .errors import InputError, PWLError
-from .netlist import Circuit
+from .netlist import Circuit, edge_band
 
 
 class SymmetryState:
@@ -217,7 +217,7 @@ def check_half_schedule(period, edges, gate_names, values_at, sym):
     ts.append(T)
     gp = sym['gperm']
     for t_a, t_b in zip(ts[:-1], ts[1:]):
-        if t_b - t_a <= 1e-12 * T:
+        if t_b - t_a <= edge_band(T):
             continue
         tm = 0.5 * (t_a + t_b)
         g1 = values_at(tm)

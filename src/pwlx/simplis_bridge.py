@@ -981,7 +981,7 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
                convergence: the POP criterion (largest relative change of a state over one period), written as
                CONVERGENCE= on the .POP line (SIMPLIS 8.40 accepts 1e-14 ... 1e-6 there; '.OPTIONS POP_CONVERGENCE'
                of the manual is rejected, error 1102); None = SIMPLIS default 1e-14 (nothing written).  From pass
-               floor(itrmax/2) + 1 on, SIMPLIS also accepts a pass whose change is below ~1e-12 (README sec. 6.3):
+               floor(itrmax/2) + 1 on, SIMPLIS also accepts a pass whose change is below ~1e-12:
                circuits whose double-precision floor lies between 1e-14 and 1e-12 (wide state ranges: kV and pA s)
                stop there, a floor above ~1e-12 ends in error 5019 -- set convergence at the floor (e.g. 1e-11).
     tran       dict(t_stop, t_save=0)
@@ -2202,7 +2202,7 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
     probe with reference offset, exact for switched currents with fast transients), 'trapz' (trapezoid of the
     printed samples, best for smooth voltages) or 'auto' (probe if expr has a current term).
     Time origin: SIMPLIS starts the TRAN after POP at the POP trigger, pwlsim t = deck.t_trig (PWM as the only gate
-    driver: its phase; README sec. 5.1), and the step is at t_s after it; the pwlsim transient therefore starts at
+    driver: its phase), and the step is at t_s after it; the pwlsim transient therefore starts at
     t0 = t_trig from the periodic state at that instant.  Times in the result ('t', 't_step') are SIMPLIS times (from the trigger).
     A res0 of a Simulator with state triggers is refused (ExportError).  precision: the Simulator setting of the
     pwlsim run (else PWLSIM_PRECISION, else InputError).
@@ -2439,8 +2439,8 @@ def simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None,
     in series with the modulator's control input, the transient started from the periodic state at t = 0 (res.x0 of
     the pwlsim steady state under mod.schedule() merged with the fixed gates, or x0), H = 2 c / (-j amp),
     c = Fourier coefficient of expr at f_m over n_meas whole modulation cycles after t_settle (rounded up to whole
-    cycles; default 10 cycles).  SIMPLIS's exact time-domain engine, independent of SIMPLIS-FX: the check of
-    README sec. 6.6 without a pwlsim transient (to O(amp^2); compare two amplitudes).
+    cycles; default 10 cycles).  SIMPLIS's exact time-domain engine, independent of SIMPLIS-FX and of a
+    pwlsim transient (to O(amp^2); compare two amplitudes).
     method  'probe' (default): expr through a filtered probe (exact for switched currents; reference offset
             res.avg(expr) when res is given): x - x_ref = tau_f dV_p/dt + V_p/R_p, so over the window
             X = V_p(w)/R_p + tau_f [j w V_p(w) + (V_p(t1) e^{-j w t1} - V_p(t0) e^{-j w t0}) / (t1 - t0)];

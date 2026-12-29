@@ -1,8 +1,8 @@
 """Convert directly supported SIMetrix schematic records to text decks.
 
 The converter consumes :class:`SXDocument` data only.  It never starts the
-SIMetrix GUI and leaves vendor files untouched.  Primitive passives, sources,
-and two-segment voltage PWL resistors are emitted.  Other symbols are listed
+SIMetrix GUI and leaves vendor files untouched.  Primitive passives, DC, sine and
+pulse sources and two-segment voltage PWL resistors are emitted.  Other symbols are listed
 in the returned diagnostics so a caller can classify the schematic before
 running a solver.
 """
@@ -61,29 +61,35 @@ def _pwlr_model(ref: str, points):
 
 
 def _source(instance: SXInstance, model: str, ref: str, nodes):
-    if len(nodes) < 2:
-        raise ValueError(f"{ref}: source needs two connected pins")
+    """(SIMPLIS card, deck card) of a DC, sine or pulse source symbol.  An AC source is left out: alone between two
+    parts that have no card it makes the deck of an otherwise convertible schematic float."""
     p, n = nodes[:2]
     value = (instance.property("VALUE") or "").strip()
-    sim_value = instance.property("SIMPLIS_VALUE") or ""
     source_model = (instance.property("SOURCE_MODEL") or "").upper()
+    simplis, deck = f"{ref} {p} {n}", f"v{ref.lstrip('V')} {p} {n}"
+
+    def sine(off, amp, freq):
+        off, amp, freq = map(_fmt, (off, amp, freq))
+        return (f"{simplis} SIN VOFFSET={off} APEAK={amp} FREQ={freq} TDELAY=0 OFF_UNTIL_DELAY=NO DAMP_COEF=0",
+                f"{deck} SIN({off} {amp} {freq} 0 0 0)")
     if model == "V" and value.upper().startswith("SIN"):
-        parts = value.split()[1:]
-        off, amp, freq = (parts + ["0", "0", "0"])[:3]
-        return f"{ref} {p} {n} SIN VOFFSET={off} APEAK={amp} FREQ={freq} TDELAY=0 OFF_UNTIL_DELAY=NO DAMP_COEF=0"
-    if model == "X" and source_model.endswith("SOURCE"):
-        params = dict(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)", sim_value))
-        if source_model.startswith("SIN"):
-            v1, v2 = simplis_number(params.get("_V1", "0")), simplis_number(params.get("_V2", "0"))
-            return (f"{ref} {p} {n} SIN VOFFSET={_fmt((v1 + v2) / 2)} "
-                    f"APEAK={_fmt((v2 - v1) / 2)} FREQ={params.get('_FREQ', '0')} "
-                    "TDELAY=0 OFF_UNTIL_DELAY=NO DAMP_COEF=0")
-        if source_model.startswith(("SQU", "PUL")):
-            v1, v2 = params.get("_V1", "0"), params.get("_V2", "1")
-            freq = simplis_number(params.get("_FREQ", "1"))
-            duty = simplis_number(params.get("_DRATIOx100", "50")) / 100.0
-            return f"{ref} {p} {n} PUL V1={v1} V2={v2} FREQ={_fmt(freq)} DRATIO={_fmt(duty)} DELAY=0 OFF_UNTIL_DELAY=NO"
-    raise ValueError(f"{ref}: unsupported source symbol")
+        return sine(*map(simplis_number, (value.split()[1:] + ["0", "0", "0"])[:3]))
+    if model == "V":
+        dc = _fmt(simplis_number(value))
+        return f"{simplis} DC {dc}", f"{deck} {dc}"
+    params = dict(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)", instance.property("SIMPLIS_VALUE") or ""))
+    pulse = source_model.startswith(("SQU", "PUL"))
+    if not source_model.endswith("SOURCE") or not (pulse or source_model.startswith("SIN")):
+        raise ValueError(f"{ref}: unsupported source symbol")
+    low, high = simplis_number(params.get("_V1", "0")), simplis_number(params.get("_V2", "1" if pulse else "0"))
+    freq = simplis_number(params.get("_FREQ", "1" if pulse else "0"))
+    if not pulse:
+        return sine((low + high) / 2, (high - low) / 2, freq)
+    if not freq > 0:
+        raise ValueError(f"{ref}: a pulse source needs a positive frequency")
+    duty = simplis_number(params.get("_DRATIOx100", "50")) / 100.0
+    return (f"{simplis} PUL V1={_fmt(low)} V2={_fmt(high)} FREQ={_fmt(freq)} DRATIO={_fmt(duty)} DELAY=0 "
+            "OFF_UNTIL_DELAY=NO", f"{deck} PULSE({_fmt(low)} {_fmt(high)} 0 0 0 {_fmt(duty / freq)} {_fmt(1.0 / freq)})")
 
 
 @dataclass(frozen=True)
@@ -91,6 +97,7 @@ class ConvertedSchematic:
     path: str
     simplis: str
     netlist: str
+    cards: tuple[str, ...]          # the element and model cards of netlist
     supported: tuple[str, ...]
     unsupported: tuple[str, ...]
     analyses: tuple[str, ...]
@@ -133,14 +140,8 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
                 supported.append(ref)
                 continue
             if model in {"V", "X"}:
-                card = _source(instance, model, ref, nodes)
-                if " SIN " not in card:
-                    # the canonical netlist has no PUL card here; a 0 V source in its place would be a
-                    # different circuit, so the source is reported unsupported for both decks
-                    raise ValueError(f"{ref}: pulse source not converted to the netlist")
-                simplis_cards.append(card)
-                m = re.search(r"VOFFSET=([^\s]+)\s+APEAK=([^\s]+)\s+FREQ=([^\s]+)", card)
-                netlist_cards.append(f"v{ref.lstrip('V')} {nodes[0]} {nodes[1]} SIN({_fmt(simplis_number(m[1])) if m else '0'} {_fmt(simplis_number(m[2])) if m else '0'} {_fmt(simplis_number(m[3])) if m else '0'} 0 0 0)")
+                for cards, card in zip((simplis_cards, netlist_cards), _source(instance, model, ref, nodes)):
+                    cards.append(card)
                 supported.append(ref)
                 continue
             if model == "!R" or instance.type.casefold() == "simplis_pwlr_box":
@@ -166,7 +167,7 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
             if len(fields) >= 2:
                 tran.append(f".tran {fields[1]}")
     netlist = "\n".join([f'.title "{title}"', *netlist_cards, *tran, ".end", ""])
-    return ConvertedSchematic(document.path, simplis, netlist, tuple(supported), tuple(unsupported), tuple(analyses))
+    return ConvertedSchematic(document.path, simplis, netlist, tuple(netlist_cards), tuple(supported), tuple(unsupported), tuple(analyses))
 
 
 def schematic_to_simplis(document: SXDocument | str) -> str:
