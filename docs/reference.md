@@ -108,7 +108,9 @@ analysis, continuation and sweeps.  Every run needs the core: without the librar
   with the trigger that writes its own bit back, so their order of declaration has no part in the motion.  A comparator
   resting exactly on its threshold keeps its bit through instants that do not move its input.  Recorded outputs are the averages of the chattering pair, (1 - lam) y_A + lam y_B, mean squares and
   products the averages (1 - lam) y_A^2 + lam y_B^2; `Result.events` has a `'sliding'` entry per segment (span, range
-  of lam) in place of the pair's own firings; every other event stays listed.  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
+  of lam) in place of the pair's own firings; every other event stays listed.  Where several comparators slide at once their
+  switchings are taken as independent: a mean square, product or energy of outputs that two of them switch depends on the phase between them,
+  which the sliding limit does not determine, and warns (`Result._warn_joint`).  The steady state shoots through segments (entry saltation, exact flow).  Refused (ChatteringError naming
   the reason): a comparator input that is not the same function of the state in the two configurations, a surface
   that is not attractive.
 - Start of a run.  A continued run (`start` or `key0` given) starts at an instant like every other.  A `RunState` holds the

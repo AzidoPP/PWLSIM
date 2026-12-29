@@ -753,6 +753,38 @@ def test_shares_of_two_surfaces():
     print('[PASS] two surfaces of independent loops: shares a / (a + b), the configurations with their products')
 
 
+def test_products_of_two_held_currents():
+    """two currents held at 1 A from one 3 V source, which carries them 1 / 4 and 3 / 4 of the time: the mean square of its current
+    lies between 1 A^2 and 1.5 A^2 with the phase of the two switchings.  A query that depends on it warns, one that does not is quiet:
+    averages, the power of the source, everything one loop has alone"""
+    c = P.Circuit()
+    c.V('v', 's', '0', 3.0)
+    for k, b in enumerate((1.0, 9.0)):
+        c.V('vb%d' % k, 'n%d' % k, '0', -b)
+        c.SW('hi%d' % k, 's', 'x%d' % k, 0.0, float('inf'), 'on%d' % k)
+        c.SW('lo%d' % k, 'x%d' % k, 'n%d' % k, 0.0, float('inf'), 'q%d' % k)
+        c.L('L%d' % k, 'x%d' % k, '0', 1.0, i0=1.0)
+        c.Comparator('q%d' % k, 'L%d.i' % k, 1.0)
+        c.Logic('on%d' % k, 'not', ['q%d' % k])
+    r = P.Simulator(c, 1.0, {}).transient(1.0, nsamp=2)
+
+    def asked(query):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            value = query(pickle.loads(pickle.dumps(r)))
+        return value, [str(w.message) for w in caught]
+    share = np.array([1 / 4, 3 / 4])
+    for query, want in ((lambda r: r.avg('v.i'), -share.sum()), (lambda r: r.power('v'), -3.0 * share.sum()),
+                        (lambda r: r.mean_square('hi0.i'), share[0]), (lambda r: r.balance()['rel'], 0.0)):
+        value, words = asked(query)
+        assert abs(value - want) <= bars.TOOL_RESOLUTION and not words, (value, want, words)
+    value, words = asked(lambda r: r.mean_square('v.i'))
+    assert 1.0 <= value <= 1.5 and len(words) == 1 and 'mean square of v.i' in words[0] and 'slide at once' in words[0], (value, words)
+    value, words = asked(lambda r: r.integral_prod('hi0.i', 'hi1.i'))
+    assert len(words) == 1 and 'hi0.i and hi1.i' in words[0], words
+    print('[PASS] products of what two sliding comparators switch are reported as not determined')
+
+
 def test_sliding_spectrum_and_competing_peaks():
     """A damped sinusoid with two almost equal maxima during one sliding segment."""
     span = 4e-6
@@ -1637,7 +1669,7 @@ def main():
                  test_continued_start_comparator, test_split_runs, test_comparator_on_switch_current,
                  test_comparator_resting_on_threshold, test_time_varying_load, test_lam_definition, test_comparator_delay,
                  test_small_hysteresis,
-                 test_shares_of_two_surfaces, test_exit_before_pole,
+                 test_shares_of_two_surfaces, test_products_of_two_held_currents, test_exit_before_pole,
                  test_guard_dips_inside_step, test_exit_where_the_grip_ends, test_surfaces_of_different_speed,
                  test_threshold_touched_from_above, test_segment_over_a_source_corner,
                  test_held_over_an_instant, test_orbit_held_at_its_boundary,

@@ -5,6 +5,7 @@ import ctypes
 import json
 import math
 import threading
+import warnings
 import weakref
 from dataclasses import dataclass
 from functools import cached_property
@@ -159,7 +160,7 @@ class Result:
     def __getstate__(self):
         """what is read from the record again is left out"""
         return dict({name: value for name, value in vars(self).items()
-                     if name not in ('events', 'pieces', 'samples_raw', '_vi')}, _coefficients={}, _views={})
+                     if name not in ('events', 'pieces', 'samples_raw', '_vi', '_joint')}, _coefficients={}, _views={})
 
     def extras_in_force(self):
         """{switch: bool} under which this Result evaluates its quantities (recorded at recording time)."""
@@ -282,9 +283,38 @@ class Result:
     def avg(self, expr):
         return self.integral(expr) / self.span
 
+    @cached_property
+    def _joint(self):
+        """[(piece, what its state gives of every output in the configuration of each side)] of the segments in which several
+        comparators slide at once, at the start and the end of each"""
+        if len(self.sim.triggers) < 4:                      # a comparator has two
+            return []
+        numbers = [e['piece'] for e in self.events if e['kind'] == 'sliding' and len(e['surfaces']) > 1]
+        return [(piece, np.array([self.piece_configuration(piece, side).Y @ z for side in range(len(piece.keys))]))
+                for piece in (self.pieces[n] for n in numbers) for z in (piece.za, piece.zb)]
+
+    def _warn_joint(self, what, a, b):
+        """warn where the integral of the product of the outputs with the coefficients a and b is not determined: two comparators
+        slide at once and each switches one of the two outputs, whose product then depends on the phase between them"""
+        for piece, sides in self._joint:
+            ya, yb = sides @ a, sides @ b
+            surfaces = [1 << i for i in range(len(sides).bit_length() - 1)]
+            da, db = (np.array([y[s] - y[0] for s in surfaces]) for y in (ya, yb))
+            joint = np.outer(da, db) + np.outer(db, da)
+            np.fill_diagonal(joint, 0.0)
+            if np.max(np.abs(joint)) > 1e-9 * np.max(np.abs(ya)) * np.max(np.abs(yb)):
+                warnings.warn(
+                    'Result: %s is switched by several comparators that slide at once (from t = %.6g s): its value depends on '
+                    'the phase between their switchings, which the sliding limit does not determine, and is that of independent '
+                    'switchings; states, averages and the power of constant sources do not depend on it' % (what, piece.ta),
+                    stacklevel=4)
+                return
+
     def integral_sq(self, expr):
         """exact int y^2 dt"""
-        return self._record.number('integral_sq', *self._coef(expr))
+        coefficients, constant = self._coef(expr)
+        self._warn_joint('the mean square of %s' % (expr,), coefficients, coefficients)
+        return self._record.number('integral_sq', coefficients, constant)
 
     def mean_square(self, expr):
         return self.integral_sq(expr) / self.span
@@ -294,7 +324,9 @@ class Result:
 
     def integral_prod(self, ea, eb):
         """exact int ya*yb dt"""
-        return self._record.number('integral_prod', *self._coef(ea), *self._coef(eb))
+        a, b = self._coef(ea), self._coef(eb)
+        self._warn_joint('the product of %s and %s' % (ea, eb), a[0], b[0])
+        return self._record.number('integral_prod', *a, *b)
 
     def power(self, name):
         """average power absorbed by an element (passive sign convention), exact."""
@@ -304,13 +336,20 @@ class Result:
         """energy absorbed by an element over the span (int v i dt), exact."""
         if name not in self.el_names:
             raise KeyError(name)
+        self._warn_energy(name)
         return self._record.number('energy_element', name.encode('utf-8'))
+
+    def _warn_energy(self, name):
+        if self._joint and self.observations.element_kinds[name] in ('R', 'SW', 'D', 'V', 'I'):
+            self._warn_joint('the energy of %s' % name, self._coef(name + '.v')[0], self._coef(name + '.i')[0])
 
     @cached_property
     def _vi(self):
         """{element: int v i dt, the energy it absorbs}"""
         energies = np.empty(len(self.el_names))
         self._record.call('energies', energies)
+        for name in self.el_names if self._joint else ():
+            self._warn_energy(name)
         return dict(zip(self.el_names, energies.tolist()))
 
     # ------------------------------------------------------------------ balance
