@@ -293,7 +293,9 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     weights, per unit of an energy-weighted initial state, per unit of its own effect for the other columns), P the
     spectral projector on the modes with eps |lambda| h within `_RTOL_G` (ordered real Schur form, Sylvester
     equation), L the doublings of the table; the L + 2 roundings (generator, Taylor base, one per doubling) each reach
-    the surviving modes by about eps h |P| |M| |P| and add like a random walk.  Within `_RTOL_G`: binary64 (a stiff
+    the surviving modes by about eps h |P| |M| |P| and add like a random walk.  There is no estimate, and the generator of (3) is taken, where
+    this error reaches the state itself (the table is rounding then) or the rounding eps |M| of the eigenvalues reaches the limit that
+    selects them (a resistance below about 1e-18 ohm between capacitors of 1 uF).  Within `_RTOL_G`: binary64 (a stiff
     mode that only decays to a fixed potential, e.g. a node capacitance through a small resistance to ground).
     (3) Above it: the generator from the exact resistor stamps (G0 and their two-sum low words G0_tail) in pair
     arithmetic (two binary64 words, error-free transformations, unit `PAIR_UNIT` = 2^-103: Gaussian elimination with

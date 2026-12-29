@@ -10,6 +10,8 @@
   generator's rounding does not reach the surviving modes: binary64 by the structural criterion), a switch and a plain
   resistor of 1e-9 / 1e-10 ohm between capacitors (tables from the exact stamps) and the near-ideal two-diode circuit of
   tests/repro (the precise flow);
+- a resistor between two capacitors from 1e-12 down to 1e-40 ohm: the closed form of the discharge, or a warning ('required',
+  'full': exact down to 1e-23 ohm); where 'fast' overflows, the refusal names the arithmetic;
 - steady states warn by the rule of the transients, with the reported error in the text;
 - a Simulator whose precision, base step or n_osc changes between runs gives the events and values of a fresh one
   (no propagator or field decision outlives the settings it was taken for)."""
@@ -38,9 +40,9 @@ def decay_to_ground():
     return el, {'g': [(0.25e-3, 0.75e-3)]}, 1e-3
 
 
-def small_resistor():
+def small_resistor(r=1e-10):
     el = [('C', 'C1', 'a', '0', 1e-6, 10.0), ('SW', 'S', 'a', 'b', 1e-9, float('inf'), 'g'),
-          ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', 1e-10), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
+          ('C', 'Cb', 'b', '0', 0.1e-6, 0.0), ('R', 'R2', 'b', 'c', r), ('C', 'Cc', 'c', '0', 1e-6, 0.0),
           ('R', 'Rl', 'c', '0', 1e4)]
     return el, {'g': [(0.5e-3, 1e-3)]}, 1e-3
 
@@ -152,6 +154,28 @@ def test_steady_state_warnings():
     print("[PASS] steady-state warnings: 'fast' above the event tolerance with its error and the remedy, 'required' quiet")
 
 
+def test_vanishing_resistor():
+    """C1 at 10 V joins two empty capacitors, 1e-9 ohm and r away: the charge stays, 10 V C1 / (C1 + Cb + Cc) that the load
+    discharges.  Below about 1e-18 ohm the binary64 table of a base step, and below 1e-21 ohm its eigenvalues, are rounding"""
+    want = 10.0 / 2.1 * np.exp(-0.5e-3 / (1e4 * 2.1e-6))
+    for precision in ('required', 'full', 'fast'):
+        for r in [10.0 ** (-k / 2) for k in range(24, 49)] + [1e-27, 1e-30, 1e-35, 1e-40]:
+            elements, gates, T = small_resistor(r)
+            sim = P.Simulator(mp_reference.to_pwlsim(P, elements), T, gates, precision=precision)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                try:
+                    error = np.max(np.abs(sim.transient(T, nsamp=2).x1 / want - 1.0))
+                except P.PWLError as e:
+                    assert 'overflow' in str(e) and "precision='required'" in str(e), (precision, r, e)
+                    assert precision == 'fast' or r < 0.9e-23, (precision, r, e)
+                    continue
+            warned = any('stiff configurations' in str(w.message) for w in caught)
+            assert warned or error < 1e-6, (precision, r, error)
+            assert not warned or precision == 'fast' or r < 0.9e-23, (precision, r)
+    print('[PASS] a resistor of 1e-12 .. 1e-40 ohm between capacitors: the closed form, a warning or a refusal')
+
+
 def test_settings_change_on_one_simulator():
     """No decision outlives a change of setting: a Simulator that ran under other settings and then switches
     precision, base step and n_osc gives the events and values of a fresh Simulator with the new settings (the
@@ -209,7 +233,7 @@ def test_switching_sequences():
 def main():
     failed = False
     for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full,
-                 test_steady_state_warnings, test_settings_change_on_one_simulator, test_switching_sequences):
+                 test_steady_state_warnings, test_vanishing_resistor, test_settings_change_on_one_simulator, test_switching_sequences):
         try:
             test()
         except Exception as e:  # noqa: BLE001

@@ -349,7 +349,12 @@ double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& 
         }
     }
     double worst = 0.0;
-    for (int32_t i : rows) denominator[i] = std::max(denominator[i], std::sqrt(net.w_diag[i]));
+    for (int32_t i : rows) {
+        // an error of the size of the state itself: the table, and what it says of its own effect, is rounding
+        const double unit = std::sqrt(net.w_diag[i]);
+        if (!(numerator[i] < unit)) return INF;
+        denominator[i] = std::max(denominator[i], unit);
+    }
     for (int32_t j = 0; j < N; ++j)
         if (denominator[j] > 0) worst = std::max(worst, numerator[j] / denominator[j]);
     return worst;
@@ -652,7 +657,8 @@ int64_t slow_eigenvalue(const double* re, const double* im) { return std::hypot(
 namespace {
 
 // |P| |M| |P| (state rows) of the slow projector P of M at the limit; none on a LAPACK failure (the reordering or the
-// Sylvester solve: an eigenvalue at the limit to rounding).  moduli: the eigenvalue moduli of the Schur form
+// Sylvester solve: an eigenvalue at the limit to rounding) and where the rounding of the eigenvalues, eps |M|, exceeds the
+// limit: a slow mode can then be found among the fast ones.  moduli: the eigenvalue moduli of the Schur form
 std::optional<Matrix> slow_bound(const CompiledNet& net, const Matrix& M, double limit, std::vector<double>& moduli) {
     const int32_t n = net.n, N = M.rows;
     // the slow projector: ordered real Schur form in energy coordinates (sqrt of the stored-energy weights)
@@ -661,6 +667,7 @@ std::optional<Matrix> slow_bound(const CompiledNet& net, const Matrix& M, double
     std::vector<double> a(static_cast<size_t>(N) * N), q(static_cast<size_t>(N) * N);   // column-major
     for (int32_t i = 0; i < N; ++i)
         for (int32_t j = 0; j < N; ++j) a[static_cast<size_t>(j) * N + i] = M(i, j) * w[i] / w[j];
+    if (!(MACHINE_EPSILON * std::sqrt(dot_n(N * N, a.data(), a.data())) <= limit)) return std::nullopt;
     slow_limit = limit;
     int32_t k = 0;
     std::vector<double> wr, wi;
