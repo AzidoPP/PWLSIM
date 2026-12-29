@@ -50,7 +50,7 @@ from pwlsim.netlist import _compile_gates, parse_linear_terms
 from pwlx.analysis._common import restored
 from pwlx.netlist.export_common import unwritable
 from pwlx.simplis.cards import (R_MAX_DEFAULT, R_MIN_DEFAULT, SMALLEST, DeckBuilder, ExportError, SimplisError, fnum,
-                                sanitize, table)
+                                hysteresis_width, sanitize, table)
 
 # run() defaults that a sweep can change for all runs it makes (e.g. RUN_DEFAULTS['keep_tables'] = False)
 RUN_DEFAULTS = dict(keep_tables=True)
@@ -195,7 +195,7 @@ def diode_vpwlr(vf, ron, roff, r_min=R_MIN_DEFAULT, r_max=R_MAX_DEFAULT):
     """VPWLR two-segment model of pwlsim's diode: off i = v / r_off (through the origin), on i = (v - v_F) / r_on.
     The breakpoint is the exact intersection v* = v_F r_off / (r_off - r_on) of the two branches, so each branch is
     reproduced exactly; pwlsim switches at v = v_F / i = 0 instead, i.e. inside a band of width v_F r_on / r_off
-    where the currents differ by at most v_F / r_off.  Returns dict(params, v_break, ron, roff)."""
+    where the currents differ by at most v_F / r_off.  Returns dict(params, points, v_break, ron, roff)."""
     ron = max(float(ron), r_min)
     roff = min(float(roff), r_max)
     if not roff > ron:
@@ -203,8 +203,8 @@ def diode_vpwlr(vf, ron, roff, r_min=R_MIN_DEFAULT, r_max=R_MAX_DEFAULT):
     vb = float(vf) * roff / (roff - ron)
     ib = vb / roff
     d = max(1.0, abs(vb))
-    p = dict(NSEG=2, X0=vb - d, Y0=(vb - d) / roff, X1=vb, Y1=ib, X2=vb + d, Y2=ib + d / ron)
-    return dict(params=p, v_break=vb, ron=ron, roff=roff)
+    points = [(vb - d, (vb - d) / roff), (vb, ib), (vb + d, ib + d / ron)]
+    return dict(params=table(points), points=points, v_break=vb, ron=ron, roff=roff)
 
 
 def _driven_source(b, source, label, node, back, value, ac=False, step=None, sine=None):
@@ -216,7 +216,7 @@ def _driven_source(b, source, label, node, back, value, ac=False, step=None, sin
         b.add(source, mid, back, "DC", value)
     else:
         t, after = float(step[0]), value + float(step[1])
-        b.add(source, mid, back, "PWL", **table([(0.0, value), (t, value), (t, after), (max(10 * t, 1.0), after)]))
+        b.pwl_source(source, mid, back, [(0.0, value), (t, value), (t, after), (max(10 * t, 1.0), after)])
     series = b.dev("V", "AC_" + label)
     if ac:
         b.add(series, node, mid, "AC", 1, 0)
@@ -304,11 +304,10 @@ def emit_circuit(b, ckt, gate_node, x0=None, x_names=None, tau_model="charge", x
         elif k in ("SW", "D"):
             ron, roff = float(e.p["ron"]), float(e.p["roff"])
             raised, lowered = raised + (ron < b.r_min), lowered + (roff > b.r_max)
-            el["ron"], el["roff"] = max(ron, b.r_min), min(roff, b.r_max)
+            el["ron"], el["roff"] = b.bounded(ron, roff)
             if k == "SW":
                 el["gate"] = e.p["gate"]
-                model = b.model("VCSW", "SW_" + e.name, RON=el["ron"], ROFF=el["roff"], TH=0.5 * LOGIC_V,
-                                HYSTWD=0.2 * LOGIC_V, LOGIC="POS")
+                model = b.switch_model("SW_" + e.name, el["ron"], el["roff"], *_THRESHOLD)
                 dev[e.name] = b.add(b.dev("S", e.name), *ends, gate_node[e.p["gate"]], 0, model, IC="OPEN")
                 continue
             tau = e.p.get("tau")
@@ -322,8 +321,7 @@ def emit_circuit(b, ckt, gate_node, x0=None, x_names=None, tau_model="charge", x
                                  "turn-off at q = -%.3g x tau; R_off switched in the off state only"
                                  % (e.name, tau, 0.5 * aux["h_v"], 0.5 * aux["h_q"]))
                 continue
-            model = b.model("VPWLR", "D_" + e.name, **diode_vpwlr(el["vf"], ron, roff, b.r_min, b.r_max)["params"])
-            dev[e.name] = b.add(b.dev("!R", e.name), *ends, model, IC=1)
+            dev[e.name] = b.pwl_resistor(e.name, *ends, diode_vpwlr(el["vf"], ron, roff, b.r_min, b.r_max)["points"])
             if tau is not None:
                 out.notes.append("%s: tau = %.4g s not represented (tau_model='none'): no reverse recovery"
                                  % (e.name, tau))
@@ -398,13 +396,14 @@ def _print_vars(prints, b, parts, probe_info):
     return list(out)
 
 
+_THRESHOLD = 0.5 * LOGIC_V, 0.2 * LOGIC_V                   # threshold and hysteresis of whatever reads a gate node
 _BIT = dict(VOL=0.0, VOH=LOGIC_V, RIN=1e12, ROUT=1.0)       # output and input of a generated logic device
 
 
 def _logic_model(b, kind):
     """a classic SIMPLIS logic model ('INV', 'AND2', 'OR2') of the generated control networks (0 / LOGIC_V levels)"""
     sense = {} if kind == "INV" else dict(LOGIC="POS")
-    return b.model(kind, kind, TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V, **sense, DELAY=0.0, **_BIT)
+    return b.model(kind, kind, TH=_THRESHOLD[0], HYSTWD=_THRESHOLD[1], **sense, DELAY=0.0, **_BIT)
 
 
 def _comp_model(b, hyst, delay=0.0, hint="CMP"):
@@ -426,16 +425,16 @@ def _emit_tau_diode(b, name, ends, el, q0, hyst_v):
     na, nk = ends
     nx, nctl = b.internal(name + "_x"), b.internal(name + "_on")
     vs = b.add(b.dev("V", name + "_s"), na, nx, "DC", 0)
-    logic = dict(TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V)
     if vf > 0:
-        model = b.model("VCQPOS", "QD_" + name, VSAT=vf, RSAT=ron, ROFF=R_OPEN, GAIN=1.0, **logic, LOGIC="POS", LEVEL=1)
+        model = b.model("VCQPOS", "QD_" + name, VSAT=vf, RSAT=ron, ROFF=R_OPEN, GAIN=1.0, TH=_THRESHOLD[0],
+                        HYSTWD=_THRESHOLD[1], LOGIC="POS", LEVEL=1)
     else:
-        model = b.model("VCSW", "SD_" + name, RON=ron, ROFF=R_OPEN, **logic, LOGIC="POS")
+        model = b.switch_model("SD_" + name, ron, R_OPEN, *_THRESHOLD)
     switch = b.add(b.dev("Q" if vf > 0 else "S", name + "_sw"), nx, nk, nctl, 0, model, IC="OPEN")
     ny = b.internal(name + "_y")
     ro = b.add(b.dev("R", name + "_off"), na, ny, roff)
     so = b.add(b.dev("S", name + "_off"), ny, nk, nctl, 0,
-               b.model("VCSW", "SOFF", RON=max(1e-9 * roff, 1e-6), ROFF=R_OPEN, **logic, LOGIC="NEG"), IC="CLOSE")
+               b.switch_model("SOFF", max(1e-9 * roff, 1e-6), R_OPEN, *_THRESHOLD, logic="NEG"), IC="CLOSE")
     # charge integrator
     nq = b.internal(name + "_q")
     b.add(b.dev("F", name + "_q"), 0, nq, vs, 1)
@@ -445,7 +444,7 @@ def _emit_tau_diode(b, name, ends, el, q0, hyst_v):
     nak, nvf = b.internal(name + "_ak"), b.internal(name + "_vf")
     b.add(b.dev("E", name + "_ak"), nak, 0, na, nk, 1)
     b.add(b.dev("V", name + "_vf"), nvf, 0, "DC", vf)
-    h_v = hyst_v if hyst_v else 1e-9 * max(abs(vf), 1.0)
+    h_v = hysteresis_width(hyst_v, vf)
     h_q = 1e-12
     s1, s2 = b.internal(name + "_s1"), b.internal(name + "_s2")
     b.add(b.dev("!D", name + "_von"), s1, 0, nak, nvf, _comp_model(b, h_v, hint="CMPV"), IC=0)
@@ -560,11 +559,11 @@ def _dead_time(b, q, dead, name):
     b.add(b.dev("!D", name + "_inv"), qn, 0, q, _logic_model(b, "INV"), IC=0)
     if dead <= 0:
         return q, qn
-    delay = _comp_model(b, 0.2 * LOGIC_V, dead, hint="DEAD")
+    delay = _comp_model(b, _THRESHOLD[1], dead, hint="DEAD")
     out = []
     for command, tail, gate in ((q, "", "h"), (qn, "n", "l")):
         delayed, on = b.internal(name + "_qd" + tail), b.internal(name + "_on" + gate)
-        b.add(b.dev("!D", name + "_dly" + tail), delayed, 0, command, b.reference(0.5 * LOGIC_V), delay, IC=0)
+        b.add(b.dev("!D", name + "_dly" + tail), delayed, 0, command, b.reference(_THRESHOLD[0]), delay, IC=0)
         b.add(b.dev("!D", name + "_and" + gate), on, 0, command, delayed, _logic_model(b, "AND2"), IC=0)
         out.append(on)
     return tuple(out)
@@ -595,7 +594,7 @@ def _ramp(b, name, node, T, delay, hyst, comp):
     Switching Cycle for a Driven System'), so a ramp edge against a level L would sit at L + h/2; the ramp offset h/2
     puts it at L exactly (the opposite transitions happen at the ramp reset, a jump)."""
     off = 0.5 * hyst if comp else 0.0
-    b.add(b.dev("V", name), node, 0, "SAW", V1=off, V2=1.0 + off, FREQ=1.0 / T, DELAY=delay % T, OFF_UNTIL_DELAY="NO")
+    b.sawtooth(b.dev("V", name), node, T, delay % T, off, 1.0 + off)
     return off, 1.0 + off
 
 
@@ -737,8 +736,7 @@ class VCO(Modulator):
         e1, dmid, e2, es = b.internal("vco_e1"), b.internal("vco_dm"), b.internal("vco_e2"), b.internal("vco_es")
         b.add(b.dev("E", "VCO_E1"), e1, 0, nc, 0, 1)
         b.add(b.dev("R", "VCO_RD"), e1, dmid, 128)
-        b.add(b.dev("S", "VCO_SW"), dmid, 0, qn, 0, b.model("VCSW", "VCOSW", RON=128.0, ROFF=384.0, TH=0.5 * LOGIC_V,
-                                                          HYSTWD=0.2 * LOGIC_V, LOGIC="POS"), IC="CLOSE")
+        b.add(b.dev("S", "VCO_SW"), dmid, 0, qn, 0, b.switch_model("VCOSW", 128, 384, *_THRESHOLD), IC="CLOSE")
         b.add(b.dev("E", "VCO_E2"), e2, 0, dmid, 0, 4)
         b.add(b.dev("E", "VCO_E3"), es, e2, nc, 0, -2)
         # discharge 2 G e_s out of the capacitor node (G n+ = osc: from osc through the source to 0)
@@ -780,8 +778,8 @@ def _pop_trigger(b, T, own, t_trig, edges):
         gap, mid = max(((nxt - a, 0.5 * (a + nxt)) for a, nxt in zip(ts, ts[1:] + [ts[0] + T])), key=lambda q: q[0])
         node = b.auxiliary("popclk", alias="pop_clk")
         b.windows("POPCLK", node, [(t, min(max(((mid - t) % T) / T, 0.02), 0.98) * T)], T, LOGIC_V)
-    return b.add(b.dev("!D", "POPTRIG"), b.auxiliary("poptrig", alias="pop_trig"), 0, node, b.reference(0.5 * LOGIC_V),
-                 _comp_model(b, 0.2 * LOGIC_V, hint="POPTRIG"), IC=0), t
+    return b.add(b.dev("!D", "POPTRIG"), b.auxiliary("poptrig", alias="pop_trig"), 0, node, b.reference(_THRESHOLD[0]),
+                 _comp_model(b, _THRESHOLD[1], hint="POPTRIG"), IC=0), t
 
 
 def emit_analyses(b, T, *, tran=None, pop=None, ac=None, own_trigger=None, t_trig=0.0, edges=(), npt=None, options=None,
