@@ -32,18 +32,6 @@ inline uint64_t fnv1a_vec(uint64_t h, const std::vector<T>& v) noexcept {
     return h;
 }
 
-void hstack_matrices(const Matrix& A, const Matrix& B, Matrix& out) {
-    const int32_t r = A.rows;
-    const int32_t ca = A.cols;
-    const int32_t cb = B.cols;
-    out.resize(r, ca + cb);
-    for (int32_t i = 0; i < r; ++i) {
-        double* op = out.row(i);
-        if (ca > 0) std::memcpy(op, A.row(i), static_cast<size_t>(ca) * sizeof(double));
-        if (cb > 0) std::memcpy(op + ca, B.row(i), static_cast<size_t>(cb) * sizeof(double));
-    }
-}
-
 Matrix sub_rows(const Matrix& M, const std::vector<int32_t>& rows) {
     Matrix out(static_cast<int32_t>(rows.size()), M.cols);
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -293,16 +281,12 @@ void CompiledNet::metric(const ConfigKey& key, Matrix& Wi, Matrix& Wih, Matrix& 
 
 size_t ReduceStruct::nbytes() const {
     size_t b = 0;
-    for (const auto& blk : blocks) {
-        b += blk.ri.size() * sizeof(int32_t);
-        b += blk.Yb.nbytes() + blk.low.nbytes() + blk.Y.nbytes() + blk.Vn.nbytes();
-        b += blk.dropped.size() * sizeof(int32_t);
-    }
+    for (const auto& blk : blocks)
+        b += (blk.rows.size() + blk.replaced.size()) * sizeof(int32_t) + 2 * blk.left.hi.nbytes() + blk.free.nbytes();
     return b;
 }
 
 size_t NormCons::nbytes() const {
-    if (!valid) return 0;
     return x.nbytes() + u.nbytes() + P.nbytes();
 }
 
@@ -575,18 +559,18 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
         ReduceBlock blk;
         blk.kind = kind;
         for (int32_t i = 0; i < dim; ++i)
-            if (kind == 2 || (rowV[i] != 0) == (kind == 0)) blk.ri.push_back(i);
-        const int32_t rows = static_cast<int32_t>(blk.ri.size()), count = static_cast<int32_t>(vectors.size());
+            if (kind == 2 || (rowV[i] != 0) == (kind == 0)) blk.rows.push_back(i);
+        const int32_t rows = static_cast<int32_t>(blk.rows.size()), count = static_cast<int32_t>(vectors.size());
         PairMatrix basis(rows, count);
         for (int32_t i = 0; i < rows; ++i)
             for (int32_t j = 0; j < count; ++j) {
-                basis.hi(i, j) = Y.hi(blk.ri[i], vectors[j]);
-                basis.lo(i, j) = Y.lo(blk.ri[i], vectors[j]);
+                basis.hi(i, j) = Y.hi(blk.rows[i], vectors[j]);
+                basis.lo(i, j) = Y.lo(blk.rows[i], vectors[j]);
             }
         Matrix scaled, Q, R;
         std::vector<double> dr, dc;
         std::vector<int32_t> order;
-        equilibrate_safe(sub_rows(G, blk.ri), scaled, dr, dc);
+        equilibrate_safe(sub_rows(G, blk.rows), scaled, dr, dc);
         Matrix weighted = basis.hi;
         for (int32_t i = 0; i < rows; ++i)
             for (int32_t j = 0; j < count; ++j) weighted(i, j) /= dr[i];
@@ -594,11 +578,10 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
         Matrix orthonormal(count, rows);
         for (int32_t i = 0; i < rows; ++i)
             for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * dr[i];
-        blk.dropped = pivots_tiesafe(orthonormal);                                // ties by row index, not by round-off
-        blk.dropped.resize(count);
-        PairMatrix block;
+        std::vector<int32_t> dropped = pivots_tiesafe(orthonormal);               // ties by row index, not by round-off
+        dropped.resize(count);
         if (kind == 2) {
-            block = echelon(basis, blk.dropped);                                  // mixed rows have no common unit
+            blk.left = echelon(basis, dropped);                                   // mixed rows have no common unit
         } else {
             // the states that the constraints hold, each to a largest entry of 1, and the solution per unit in each row, in the
             // node voltages for a cut-set and in the branch currents for a loop
@@ -615,11 +598,11 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
                 bool in = false;
                 for (int32_t j = 0; j < count && largest > 0.0; ++j) {
                     double sum = 0.0;
-                    for (int32_t i = 0; i < rows; ++i) sum += basis.hi(i, j) * (entry(blk.ri[i]) / largest);
+                    for (int32_t i = 0; i < rows; ++i) sum += basis.hi(i, j) * (entry(blk.rows[i]) / largest);
                     in = in || sum != 0.0;
                 }
                 if (!in) continue;
-                for (int32_t i = 0; i < rows; ++i) columns(i, held) = entry(blk.ri[i]) / largest;
+                for (int32_t i = 0; i < rows; ++i) columns(i, held) = entry(blk.rows[i]) / largest;
                 ++held;
             }
             Matrix states(rows, held);
@@ -627,150 +610,107 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
             int32_t at = 0;
             for (int32_t c = 0; c < dim; ++c) {
                 if (net.colV[c] != kind) continue;
-                for (int32_t i = 0; i < rows; ++i) read(at, i) = inverse(c, blk.ri[i]);
+                for (int32_t i = 0; i < rows; ++i) read(at, i) = inverse(c, blk.rows[i]);
                 ++at;
             }
-            block = least_cancelling(basis, states, read, blk.dropped);
+            blk.left = least_cancelling(basis, states, read, dropped);
         }
-        blk.Yb = std::move(block.hi);
-        blk.low = std::move(block.lo);
-        blk.Y.assign_zeros(dim, count);
-        for (int32_t i = 0; i < rows; ++i) std::copy_n(blk.Yb.row(i), count, blk.Y.row(blk.ri[i]));
-        blk.Vn.assign_zeros(dim, static_cast<int32_t>(free.size()));
+        for (int32_t row : dropped) blk.replaced.push_back(blk.rows[row]);
+        blk.free.assign_zeros(dim, static_cast<int32_t>(free.size()));
         for (size_t j = 0; j < free.size(); ++j) {
             double largest = 0.0;
             for (int32_t i = 0; i < dim; ++i) largest = std::max(largest, std::abs(V.hi(i, free[j])));
-            for (int32_t i = 0; i < dim; ++i) blk.Vn(i, static_cast<int32_t>(j)) = V.hi(i, free[j]) / largest;
+            for (int32_t i = 0; i < dim; ++i) blk.free(i, static_cast<int32_t>(j)) = V.hi(i, free[j]) / largest;
         }
         rs.blocks.push_back(std::move(blk));
     }
     return rs;
 }
 
-void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix& rhs,
-                          const ConfigKey& key, const ReduceStruct& rstruct,
-                          Matrix& G_out, Matrix& rhs_out, RawCons& cons_out) {
+PairMatrix constraint_rows(const CompiledNet& net, const ReduceStruct& structure, const Matrix& rhs) {
+    int32_t count = 0;
+    for (const auto& blk : structure.blocks) count += blk.left.cols();
+    PairMatrix out(count, net.N);
+    int32_t at = 0;
+    for (const auto& blk : structure.blocks) {
+        const int32_t rows = blk.left.rows(), k = blk.left.cols();
+        PairMatrix left(k, rows), sides(rows, net.N);
+        for (int32_t i = 0; i < rows; ++i) {
+            for (int32_t j = 0; j < k; ++j) {
+                left.hi(j, i) = blk.left.hi(i, j);
+                left.lo(j, i) = blk.left.lo(i, j);
+            }
+            std::copy_n(rhs.row(blk.rows[i]), net.N, sides.hi.row(i));
+        }
+        const PairMatrix part = pair_matmul(left, sides, k, rows);
+        for (int32_t j = 0; j < k; ++j, ++at) {
+            std::copy_n(part.hi.row(j), net.N, out.hi.row(at));
+            std::copy_n(part.lo.row(j), net.N, out.lo.row(at));
+        }
+    }
+    return out;
+}
+
+void reduce_configuration(const CompiledNet& net, const ConfigKey& key, const ReduceStruct& structure, const Matrix& K, const Matrix& G,
+                          Matrix& reduced, Matrix& rhs) {
     const auto& bl = BlasLapack::instance();
-    const int32_t n = net.n;
-    const int32_t m = net.m;
-    const int32_t dim = G.rows;
-    G_out = G;
-    rhs_out = rhs;
-    cons_out = RawCons{};
-    cons_out.valid = true;
-
-    // the rows of the configuration's modes (segments.hpp); a tracking rate limiter's derivative is not a row of the
-    // reduced network
-    Matrix Dsel_k, Ddir_k;
-    const bool own_rows = mode_flow_rows(net, key, Dsel_k, Ddir_k);
-    const Matrix& Dsel = own_rows ? Dsel_k : net.Dsel;
-    const Matrix& Ddir = own_rows ? Ddir_k : net.Ddir;
+    const int32_t n = net.n, N = net.N, dim = G.rows;
+    const FlowRows flow = flow_rows(net, key);
     const std::vector<int32_t> tracking = tracking_states(net, key);
-
-    int32_t total_k = 0;
-    for (const auto& blk : rstruct.blocks) total_k += blk.Y.cols;
-    cons_out.Cx.resize(total_k, n);
-    cons_out.Cu.resize(total_k, m);
-    cons_out.kinds.reserve(total_k);
-    cons_out.replaced.reserve(total_k);
-
-    int32_t row_off = 0;
-    for (const auto& blk : rstruct.blocks) {
-        const int32_t k = blk.Y.cols;
-        // Cx = Y^T @ rhs[:, :n], Cu = Y^T @ rhs[:, n:]
-        Matrix rhs_x(dim, n), rhs_u(dim, m);
-        for (int32_t i = 0; i < dim; ++i) {
-            const double* rp = rhs.row(i);
-            if (n > 0) std::memcpy(rhs_x.row(i), rp, static_cast<size_t>(n) * sizeof(double));
-            if (m > 0) std::memcpy(rhs_u.row(i), rp + n, static_cast<size_t>(m) * sizeof(double));
-        }
-        Matrix Cx_b(k, n, 0.0), Cu_b(k, m, 0.0);
-        if (k > 0 && n > 0) bl.gemm(true, false, k, n, dim, 1.0, blk.Y.ptr(), k, rhs_x.ptr(), n, 0.0, Cx_b.ptr(), n);
-        if (k > 0 && m > 0) bl.gemm(true, false, k, m, dim, 1.0, blk.Y.ptr(), k, rhs_u.ptr(), m, 0.0, Cu_b.ptr(), m);
-
-        if (!tracking.empty() && k > 0) {
-            std::vector<std::string> hit;
-            for (int32_t x : tracking) {
-                bool in = false;
-                for (int32_t j = 0; j < k && !in; ++j) {
-                    double big = 0.0;
-                    for (int32_t c = 0; c < n; ++c) big = std::max(big, std::abs(Cx_b(j, c)));
-                    in = std::abs(Cx_b(j, x)) > 1e-9 * big;
-                }
-                if (in) hit.push_back(net.x_names[x]);
+    int32_t at = 0;
+    for (const auto& blk : structure.blocks) {
+        const int32_t k = blk.free.cols;
+        Matrix C(k, n);                                     // the constraints on the states
+        for (int32_t j = 0; j < k; ++j, ++at) std::copy_n(K.row(at), n, C.row(j));
+        // a tracking rate limiter's derivative is not a row of the reduced network
+        std::vector<std::string> hit;
+        for (int32_t x : tracking) {
+            bool in = false;
+            for (int32_t j = 0; j < k && !in; ++j) {
+                double big = 0.0;
+                for (int32_t c = 0; c < n; ++c) big = std::max(big, std::abs(C(j, c)));
+                in = std::abs(C(j, x)) > 1e-9 * big;
             }
-            if (!hit.empty()) {
-                throw PwlException(PWL_ERR_SINGULAR,
-                                   "singular configuration [" + net.describe_key(key) + "]: a loop or cut-set "
-                                   "constraint of the network contains the tracking rate limiter state(s) " +
-                                       pyfmt::str_list(hit) +
-                                       " (an E source on a rate limiter output across a capacitor or a voltage "
-                                       "source): put a resistance in series");
-            }
+            if (in) hit.push_back(net.x_names[x]);
         }
-        Matrix D(k, dim, 0.0);
-        if (n > 0 && k > 0) {
-            bl.gemm(false, false, k, dim, n, 1.0, Cx_b.ptr(), n, Dsel.ptr(), dim, 0.0, D.ptr(), dim);
+        if (!hit.empty())
+            throw PwlException(PWL_ERR_SINGULAR,
+                               "singular configuration [" + net.describe_key(key) + "]: a loop or cut-set "
+                               "constraint of the network contains the tracking rate limiter state(s) " +
+                                   pyfmt::str_list(hit) +
+                                   " (an E source on a rate limiter output across a capacitor or a voltage "
+                                   "source): put a resistance in series");
+        // C x' = C (selector w + direct z) = 0, each row to a largest coefficient of 1: the direct part, on the right side, is
+        // exactly zero for physical circuits (direct terms only in diode stored-charge columns, which no constraint contains),
+        // nonzero when a constraint contains block states
+        Matrix rate(k, dim, 0.0), direct(k, N, 0.0);
+        if (n > 0) {
+            bl.gemm(false, false, k, dim, n, 1.0, C.ptr(), n, flow.selector.ptr(), dim, 0.0, rate.ptr(), dim);
+            bl.gemm(false, false, k, N, n, 1.0, C.ptr(), n, flow.direct.ptr(), N, 0.0, direct.ptr(), N);
         }
-        std::vector<double> dmaxv(static_cast<size_t>(k), 0.0);
         for (int32_t j = 0; j < k; ++j) {
-            double* dp = D.row(j);
-            double dmax = 0.0;
-            for (int32_t c = 0; c < dim; ++c) dmax = std::max(dmax, std::abs(dp[c]));
-            if (dmax == 0.0) {
-                diagnose_singular(net, G, key);
-            }
-            dmaxv[j] = dmax;
-            const double inv_d = 1.0 / dmax;
-            for (int32_t c = 0; c < dim; ++c) dp[c] *= inv_d;
+            double* row = rate.row(j);
+            double largest = 0.0;
+            for (int32_t c = 0; c < dim; ++c) largest = std::max(largest, std::abs(row[c]));
+            if (largest == 0.0) diagnose_singular(net, G, key);
+            const double scale = 1.0 / largest;
+            for (int32_t c = 0; c < dim; ++c) row[c] *= scale;
+            const int32_t r = blk.replaced[j];
+            std::copy_n(row, dim, reduced.row(r));
+            std::fill_n(rhs.row(r), rhs.cols, 0.0);
+            for (int32_t c = 0; c < N; ++c)
+                if (direct(j, c) != 0.0) rhs(r, c) = -direct(j, c) / largest;
         }
-        // Cx xdot = Cx (Dsel w + Ddir z) = 0: the direct part -Cx Ddir z / dmax is the right-hand
-        // side of the replaced row; exactly zero for physical circuits (Ddir only in diode stored-charge columns,
-        // which no constraint contains), nonzero when a constraint contains block states
-        const int32_t NN = net.N;
-        Matrix CD(k, NN, 0.0);
-        if (n > 0 && k > 0) {
-            bl.gemm(false, false, k, NN, n, 1.0, Cx_b.ptr(), n, Ddir.ptr(), NN, 0.0, CD.ptr(), NN);
-        }
-        Matrix DV = bl.matmul(D, blk.Vn);
         std::vector<double> sv;
-        bl.svd(DV, false, false, nullptr, &sv, nullptr);
-        double sv_min = sv.empty() ? 0.0 : sv.back();
-        double sv_max = sv.empty() ? 0.0 : sv.front();
-        if (sv_min <= 1e-12 * std::max(sv_max, 1e-300)) {
-            diagnose_singular(net, G, key);
-        }
-
-        for (int32_t j = 0; j < k; ++j) {
-            int32_t r = blk.ri[blk.dropped[j]];
-            std::memcpy(G_out.row(r), D.row(j), static_cast<size_t>(dim) * sizeof(double));
-            const double* cdr = CD.row(j);
-            bool direct = false;
-            for (int32_t c = 0; c < NN; ++c) {
-                if (cdr[c] != 0.0) { direct = true; break; }
-            }
-            if (direct) {
-                double* rr = rhs_out.row(r);
-                for (int32_t c = 0; c < NN; ++c) rr[c] = -cdr[c] / dmaxv[j];
-            } else {
-                std::fill_n(rhs_out.row(r), rhs_out.cols, 0.0);
-            }
-            cons_out.replaced.push_back(r);
-        }
-        for (int32_t j = 0; j < k; ++j) {
-            if (n > 0) std::memcpy(cons_out.Cx.row(row_off + j), Cx_b.row(j), static_cast<size_t>(n) * sizeof(double));
-            if (m > 0) std::memcpy(cons_out.Cu.row(row_off + j), Cu_b.row(j), static_cast<size_t>(m) * sizeof(double));
-            cons_out.kinds.push_back(blk.kind);
-        }
-        row_off += k;
+        bl.svd(bl.matmul(rate, blk.free), false, false, nullptr, &sv, nullptr);
+        if (sv.empty() || sv.back() <= 1e-12 * std::max(sv.front(), 1e-300)) diagnose_singular(net, G, key);
     }
 }
 
-NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, const RawCons& cons) {
+NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, const ReduceStruct& structure, const Matrix& K) {
     NormCons nc;
-    if (!cons.valid) return nc;
     const auto& bl = BlasLapack::instance();
-    const int32_t k = cons.Cx.rows;
+    const int32_t k = K.rows;
     const int32_t n = net.n;
     const int32_t m = net.m;
 
@@ -778,7 +718,7 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
         // a constraint without a physical state cannot be met by moving physical states: an
         // inconsistent source / block configuration (same relative bound as the rank test below)
         for (int32_t i = 0; i < k; ++i) {
-            const double* rp = cons.Cx.row(i);
+            const double* rp = K.row(i);
             double mx = 0.0, mp = 0.0;
             for (int32_t j = 0; j < n; ++j) {
                 mx = std::max(mx, std::abs(rp[j]));
@@ -799,7 +739,9 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
 
     Matrix Wi, Wih, Wh;
     net.metric(key, Wi, Wih, Wh);
-    Matrix A = bl.matmul(cons.Cx, Wih); // k x n
+    Matrix Cx(k, n);
+    for (int32_t i = 0; i < k; ++i) std::copy_n(K.row(i), n, Cx.row(i));
+    Matrix A = bl.matmul(Cx, Wih); // k x n
     // A.T is n x k
     Matrix AT(n, k);
     for (int32_t i = 0; i < k; ++i) {
@@ -817,30 +759,23 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
     for (int32_t i = 0; i < diag_n; ++i) {
         if (std::abs(R(i, i)) > thresh) ++r;
     }
-    nc.valid = true;
-    nc.kinds.reserve(r);
-    Matrix Cx_keep(r, n), Cu_keep(r, m);
+    std::vector<int32_t> kinds;
+    for (const auto& blk : structure.blocks) {
+        kinds.insert(kinds.end(), blk.replaced.size(), blk.kind);
+        nc.replaced.insert(nc.replaced.end(), blk.replaced.begin(), blk.replaced.end());
+    }
+    Matrix kept(r, net.N);
     for (int32_t i = 0; i < r; ++i) {
-        int32_t kp = piv[i];
-        if (n > 0) std::memcpy(Cx_keep.row(i), cons.Cx.row(kp), static_cast<size_t>(n) * sizeof(double));
-        if (m > 0) std::memcpy(Cu_keep.row(i), cons.Cu.row(kp), static_cast<size_t>(m) * sizeof(double));
-        nc.kinds.push_back(cons.kinds[kp]);
+        std::copy_n(K.row(piv[i]), net.N, kept.row(i));
+        nc.kinds.push_back(kinds[piv[i]]);
     }
-    if (r == 0) {
-        nc.x.assign_zeros(0, n);
-        nc.u.assign_zeros(0, m);
-        nc.P.assign_zeros(n, 0);
-        return nc;
-    }
-    // Solve R[:r,:r]^T * [nc.x, nc.u] = [Cx_keep, Cu_keep]
+    // Solve R[:r,:r]^T * [nc.x, nc.u] = kept
     Matrix Rt(r, r, 0.0);
     for (int32_t i = 0; i < r; ++i) {
         for (int32_t j = i; j < r; ++j) Rt(j, i) = R(i, j);
     }
-    Matrix rhs_keep;
-    hstack_matrices(Cx_keep, Cu_keep, rhs_keep);
     Matrix sol_keep;
-    bl.linear_solve(Rt, rhs_keep, sol_keep);
+    bl.linear_solve(Rt, kept, sol_keep);
     nc.x.resize(r, n);
     nc.u.resize(r, m);
     for (int32_t i = 0; i < r; ++i) {
@@ -863,76 +798,6 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
         }
     }
     return nc;
-}
-
-void diode_rows(const CompiledNet& net, const Matrix& Y, Matrix& Ydi, Matrix& Ydv, Matrix& Ydi_abs, Matrix& Ydv_abs) {
-    const int32_t N = net.N;
-    for (Matrix* m : {&Ydi, &Ydv, &Ydi_abs, &Ydv_abs}) m->resize(net.nd, N);
-    for (int32_t j = 0; j < net.nd; ++j) {
-        std::copy_n(Y.row(net.swl_irow[net.nsw + j]), N, Ydi.row(j));
-        std::copy_n(Y.row(net.swl_vrow[net.nsw + j]), N, Ydv.row(j));
-        Ydv(j, net.n + net.ic) -= net.d_vf[j];
-        for (int32_t c = 0; c < N; ++c) {
-            Ydi_abs(j, c) = std::abs(Ydi(j, c));
-            Ydv_abs(j, c) = std::abs(Ydv(j, c));
-        }
-    }
-}
-
-void state_space_rows(const CompiledNet& net, const ConfigKey& key,
-                      const Matrix& W, const Matrix& Wvf,
-                      const NormCons& cons,
-                      Matrix& M_out, Matrix& Y_out,
-                      Matrix& Ydi_out, Matrix& Ydv_out,
-                      Matrix& Ydi_abs_out, Matrix& Ydv_abs_out,
-                      std::vector<double>& d_sens_out, std::vector<double>* d_self_out, Matrix* seg_u_out) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t n = net.n;
-    const int32_t N = net.N;
-    const int32_t nn = net.nn;
-    const int32_t nsw = net.nsw;
-    const int32_t nd = net.nd;
-
-    Matrix Dsel_k, Ddir_k;
-    const bool own_rows = mode_flow_rows(net, key, Dsel_k, Ddir_k);
-    const Matrix& Dsel = own_rows ? Dsel_k : net.Dsel;
-    const Matrix& Ddir = own_rows ? Ddir_k : net.Ddir;
-    Matrix AB(n, N);
-    if (Ddir.nbytes() > 0) std::memcpy(AB.ptr(), Ddir.ptr(), Ddir.nbytes());
-    if (n > 0 && net.dim > 0) {
-        bl.gemm(false, false, n, N, net.dim, 1.0, Dsel.ptr(), net.dim, W.ptr(), N, 1.0, AB.ptr(), N);
-    }
-    for (int32_t j = 0; j < nd; ++j) {
-        if (net.d_xq[j] >= 0 && key[nsw + j]) {
-            const double* wr = W.row(nn + net.d_br[j]);
-            double* abr = AB.row(net.d_xq[j]);
-            for (int32_t c = 0; c < N; ++c) abr[c] += wr[c];
-        }
-    }
-    if (cons.valid && cons.P.cols > 0 && n > 0) {
-        Matrix cxAB = bl.matmul(cons.x, AB);
-        bl.gemm(false, false, n, N, cons.P.cols, -1.0, cons.P.ptr(), cons.P.cols, cxAB.ptr(), N, 1.0, AB.ptr(), N);
-    }
-    Y_out = net.Ydir;
-    if (net.n_out > 0 && net.dim > 0) {
-        bl.gemm(false, false, net.n_out, N, net.dim, 1.0, net.Ysel.ptr(), net.dim, W.ptr(), N, 1.0, Y_out.ptr(), N);
-    }
-    // the mode blocks' inputs and the tracking rate limiters' rows (segments.hpp)
-    if (seg_u_out) {
-        mode_input_rows(net, Y_out, *seg_u_out);
-        tracking_rows(net, key, AB, *seg_u_out);
-    }
-    M_out.assign_zeros(N, N);
-    if (n > 0) std::memcpy(M_out.ptr(), AB.ptr(), AB.nbytes());
-
-    diode_rows(net, Y_out, Ydi_out, Ydv_out, Ydi_abs_out, Ydv_abs_out);
-    d_sens_out.resize(nd);
-    if (d_self_out) d_self_out->resize(nd);
-    for (int32_t j = 0; j < nd; ++j) {
-        d_sens_out[j] = std::abs(Wvf(nn + net.d_br[j], j));
-        // signed self-sensitivity: -1 / (R + R_th) for a passive port, > 0 for a negative resistance, 0 for r = inf
-        if (d_self_out) (*d_self_out)[j] = Wvf(nn + net.d_br[j], j);
-    }
 }
 
 void impulse_charges(const CompiledNet& net, const ConfigKey& key, const double* x_before, const double* x_after,

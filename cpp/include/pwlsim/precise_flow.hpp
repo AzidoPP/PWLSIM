@@ -14,8 +14,16 @@ namespace pwlsim {
 struct Alg;
 struct Dyn;
 
-// the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
-using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
+// The rows of a configuration from the exact stamps, as pairs: the generator (N x N, rows n.. zero, kept with its transpose), the
+// output rows, and per diode the basic variable of the instantaneous solver (nd x N): the current of a conducting one, vf - v of a
+// blocking one
+struct PreciseRows {
+    std::shared_ptr<const PairOperator> generator;
+    std::shared_ptr<const PairMatrix> output, pairs;
+    PreciseRows() = default;
+    PreciseRows(const CompiledNet& net, const ConfigKey& key, PairMatrix generator_rows, PairMatrix output_rows);
+    size_t nbytes() const { return generator->nbytes() + 2 * (output->hi.nbytes() + pairs->hi.nbytes()); }
+};
 
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond);
@@ -47,8 +55,6 @@ struct PairManifold {
     bool valid() const noexcept { return K.rows() > 0; }
     size_t nbytes() const { return 2 * (P.hi.nbytes() + K.hi.nbytes()); }
 };
-// K of the constraints: y^T (Sx x + Su u) with the null vectors y as pairs
-PairMatrix constraint_rows(const ReduceStruct& reduction, const Matrix& rhs);
 // the map along the directions (n x k), which P spans
 PairManifold exact_manifold(const PairMatrix& rows, const Matrix& directions);
 // z[:n] -= P (K z): a pair state onto the constraints of a map (no change without one)
@@ -77,27 +83,23 @@ PairState pair_mean(const PairMatrix& M, const PairState& start, double duration
 PairMatrix pair_gramian(const PairMatrix& M, const PairState& start, double duration);
 // The mean of e^{-j w s} z(s) at K angular frequencies w: N x 2 K, the real parts and then the imaginary parts
 PairMatrix pair_transform(const PairMatrix& M, const PairState& start, double duration, const std::vector<double>& frequencies);
-// State rows of the generator (N x N, rows n.. zero) and the output rows from the exact resistor stamps (G and the
-// network's two-sum low words G0_tail), solved in pair arithmetic; false for a configuration singular in that
-// arithmetic.  reduction: the blocks of the index reduction (null: a regular configuration), whose redundant equations are
-// replaced by the rates of the constraints as pairs.
-bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
-                   const ReduceStruct* reduction, PairMatrix& generator, PairMatrix& output);
+// The rows of configuration a from the exact resistor stamps (the matrix G of the network and its two-sum low words G0_tail; rhs: the
+// right sides [Sx Su] in its first net.N columns), solved in pair arithmetic; the redundant equations of a configuration with
+// constraints are replaced by the rates of the constraints as pairs.  PwlException for one singular in that arithmetic
+PreciseRows physical_rows(const CompiledNet& net, const Alg& a, const Matrix& G, const Matrix& rhs);
 // event-time tolerances over which a transient passes, and the states it is extrapolated back from
 constexpr double PASSAGE = 8.0;
 constexpr int32_t PASSAGE_ORDER = 4;
 // A configuration behind its transients that are over within the time resolution, at the same time
 struct Passage {
     PairOperator held;                                  // n x N: what the transients hold of a state
-    std::shared_ptr<const PairOperator> generator;      // of the slow motion (N x N), and its output rows
-    std::shared_ptr<const PairMatrix> output;
+    PreciseRows rows;                                   // of the slow motion
     std::shared_ptr<const Alg> slow;                    // its generator and diode rows in binary64 (those the instantaneous solver reads)
     size_t nbytes() const;
     // the pair state z with this share of its transients passed
     PairState behind(const PairState& z, double share) const;
 };
-std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PairMatrix& generator,
-                                            const PairMatrix& output, double tolerance);
+std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PreciseRows& rows, double tolerance);
 // E-form exponentials e^{M h 2^-l} - I, l = 0..top, of a pair generator in pair arithmetic (Taylor terms at level
 // top, then doublings), state rows n x N, unprojected.
 std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, double h, int32_t top);

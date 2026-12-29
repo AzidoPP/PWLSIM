@@ -367,49 +367,73 @@ void ConfigurationCache::detach_dyns_locked() {
     dyn_grown_->store(0, std::memory_order_relaxed);
 }
 
-void ConfigurationCache::assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const {
-    const CompiledNet& net = *net_;
-    const int32_t nsw = net.nsw;
-    const int32_t nd = net.nd;
-    const int32_t ncq = net.ncq;
-    const int32_t n = net.n;
-    const int32_t m = net.m;
-    const int32_t N = net.N;
-    const int32_t dim = net.dim;
-
+// The equations G w = rhs [z; e] of configuration key: the network's with the branch rows of the switches and diodes in their states
+// and the CQ rows of the segments; rhs = [Sx Su E], column N + j the threshold of diode j alone
+static void assemble(const CompiledNet& net, const ConfigKey& key, Matrix& G, Matrix& rhs) {
+    const int32_t n = net.n, N = net.N, dim = net.dim, ic = net.n + net.ic;
     G = net.G0;
-    Matrix Sx = net.Sx0;
-    Matrix Su = net.Su0;
-    for (int32_t j = 0; j < nsw + nd; ++j) {
-        int32_t st = key[j];
-        int32_t r = net.sw_rows[j];
-        const double* tpl = net.sw_tpl.row(j * 2 + st);
-        std::memcpy(G.row(r), tpl, static_cast<size_t>(dim) * sizeof(double));
-        Su(r, net.ic) = net.sw_rhs[j * 2 + st];
-    }
-    for (int32_t c = 0; c < ncq; ++c) {
-        int32_t s = key[nsw + nd + c];
-        double Cs = net.cq_els[c].C[s];
-        int32_t r = net.cq_els[c].row;
-        Sx(r, net.cq_els[c].x_idx) = 1.0 / Cs;
-        Su(r, net.ic) = net.cq_els[c].v[s] - net.cq_els[c].q[s] / Cs;
-    }
-
-    // Combined RHS [Sx, Su, Evf] -> (dim x (N + nd))
-    rhs_all.assign_zeros(dim, N + nd);
+    rhs.assign_zeros(dim, N + net.nd);
     for (int32_t i = 0; i < dim; ++i) {
-        double* rp = rhs_all.row(i);
-        if (n > 0) std::memcpy(rp, Sx.row(i), static_cast<size_t>(n) * sizeof(double));
-        if (m > 0) std::memcpy(rp + n, Su.row(i), static_cast<size_t>(m) * sizeof(double));
+        std::copy_n(net.Sx0.row(i), n, rhs.row(i));
+        std::copy_n(net.Su0.row(i), net.m, rhs.row(i) + n);
     }
-    for (int32_t j = 0; j < nd; ++j) {
-        int32_t st = key[nsw + j];
-        int32_t r = net.sw_rows[nsw + j];
-        rhs_all(r, N + j) = net.sw_def[static_cast<size_t>(nsw + j) * 2 + st];
+    for (int32_t j = 0; j < net.nsw + net.nd; ++j) {
+        const int32_t state = 2 * j + key[j], r = net.sw_rows[j];
+        std::copy_n(net.sw_tpl.row(state), dim, G.row(r));
+        rhs(r, ic) = net.sw_rhs[state];
+        if (j >= net.nsw) rhs(r, N + j - net.nsw) = net.sw_def[state];
     }
-
+    for (int32_t c = 0; c < net.ncq; ++c) {
+        const CQElement& cq = net.cq_els[c];
+        const int32_t s = key[net.nsw + net.nd + c];
+        rhs(cq.row, cq.x_idx) = 1.0 / cq.C[s];
+        rhs(cq.row, ic) = cq.v[s] - cq.q[s] / cq.C[s];
+    }
 }
 
+void diode_rows(const CompiledNet& net, const Matrix& Y, Alg& a) {
+    const int32_t N = net.N;
+    for (Matrix* m : {&a.Ydi, &a.Ydv, &a.Ydi_abs, &a.Ydv_abs}) m->resize(net.nd, N);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        std::copy_n(Y.row(net.swl_irow[net.nsw + j]), N, a.Ydi.row(j));
+        std::copy_n(Y.row(net.swl_vrow[net.nsw + j]), N, a.Ydv.row(j));
+        a.Ydv(j, net.n + net.ic) -= net.d_vf[j];
+        for (int32_t c = 0; c < N; ++c) {
+            a.Ydi_abs(j, c) = std::abs(a.Ydi(j, c));
+            a.Ydv_abs(j, c) = std::abs(a.Ydv(j, c));
+        }
+    }
+}
+
+// the rows M, Y, Ydi, Ydv, seg_u of configuration a and the sensitivities of its diodes from the solution W of its equations
+static void state_space_rows(const CompiledNet& net, const Matrix& W, Alg& a) {
+    const auto& bl = BlasLapack::instance();
+    const int32_t n = net.n, N = net.N;
+    FlowRows flow = flow_rows(net, a.key);
+    Matrix& rate = flow.direct;                       // x' = selector w + direct z
+    if (n > 0 && net.dim > 0)
+        bl.gemm(false, false, n, N, net.dim, 1.0, flow.selector.ptr(), net.dim, W.ptr(), W.cols, 1.0, rate.ptr(), N);
+    if (a.cons.any() && n > 0) {
+        const Matrix off = bl.matmul(a.cons.x, rate);
+        bl.gemm(false, false, n, N, off.rows, -1.0, a.cons.P.ptr(), off.rows, off.ptr(), N, 1.0, rate.ptr(), N);
+    }
+    a.Y = net.Ydir;
+    if (net.n_out > 0 && net.dim > 0)
+        bl.gemm(false, false, net.n_out, N, net.dim, 1.0, net.Ysel.ptr(), net.dim, W.ptr(), W.cols, 1.0, a.Y.ptr(), N);
+    // the mode blocks' inputs and the tracking rate limiters' rows (segments.hpp)
+    mode_input_rows(net, a.Y, a.seg_u);
+    tracking_rows(net, a.key, rate, a.seg_u);
+    a.M.assign_zeros(N, N);
+    for (int32_t i = 0; i < n; ++i) std::copy_n(rate.row(i), N, a.M.row(i));
+    diode_rows(net, a.Y, a);
+    a.d_sens.resize(net.nd);
+    a.d_self.resize(net.nd);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        // signed self-sensitivity: -1 / (R + R_th) for a passive port, > 0 for a negative resistance, 0 for r = inf
+        a.d_self[j] = W(net.nn + net.d_br[j], N + j);
+        a.d_sens[j] = std::abs(a.d_self[j]);
+    }
+}
 
 // what follows from the rows M, Y, Ydi, Ydv and seg_u of a configuration: the state part of M, the guard rows, the size
 static void complete(const CompiledNet& net, Alg& a, const std::vector<TriggerDef>& triggers) {
@@ -426,7 +450,7 @@ static void complete(const CompiledNet& net, Alg& a, const std::vector<TriggerDe
     }
     a.norm = a.M_top.norm1();
     a.nbytes = a.M.nbytes() + a.A.nbytes() + a.Y.nbytes() + a.Ydi.nbytes() + a.Ydv.nbytes() + a.Ydi_abs.nbytes() +
-               a.Ydv_abs.nbytes() + a.Cev.nbytes() + a.Cabs.nbytes() + a.CevM.nbytes() + a.cons.nbytes() + a.onto.nbytes() +
+               a.Ydv_abs.nbytes() + a.Cev.nbytes() + a.Cabs.nbytes() + a.CevM.nbytes() + a.cons.nbytes() + a.onto.nbytes() + a.free.nbytes() +
                a.d_sens.size() * sizeof(double) + a.d_self.size() * sizeof(double) + a.seg_u.nbytes();
 }
 
@@ -443,7 +467,7 @@ std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shar
     a->d_self = solved->d_self;
     a->M = generator;
     a->Y = output;
-    diode_rows(net, a->Y, a->Ydi, a->Ydv, a->Ydi_abs, a->Ydv_abs);
+    diode_rows(net, a->Y, *a);
     mode_input_rows(net, a->Y, a->seg_u);
     complete(net, *a, triggers);
     a->eig_A = solved->eig_A;
@@ -457,80 +481,45 @@ std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shar
 std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey& key, int32_t uid) {
     timers::Scoped tm_(timers::ALG_BUILD);
     const CompiledNet& net = *net_;
-    const int32_t nsw = net.nsw;
-    const int32_t nd = net.nd;
-    const int32_t N = net.N;
-    const int32_t dim = net.dim;
+    Matrix G, rhs, W;
+    assemble(net, key, G, rhs);
+    ConfigKey states;
+    states.vals.assign(key.vals.begin(), key.vals.begin() + net.nsw + net.nd);
 
-    Matrix G, rhs_all;
-    assemble_locked(key, G, rhs_all);
-
-    ConfigKey fkey;
-    fkey.vals.assign(key.vals.begin(), key.vals.begin() + (nsw + nd));
-
-    Matrix W_all;
-    double rcond = 0.0;
-    bool solved = false;
-    FactorEntry* f_ent_p = nullptr;
+    auto a = std::make_shared<Alg>();
+    a->key = key;
+    a->id = uid;
+    const LUFactor* lu = nullptr;
     {
         timers::Scoped tm_lu(timers::ALG_LU);
-        f_ent_p = &get_or_build_lu_locked(fkey, G);
+        lu = &get_or_build_lu_locked(states, G).lu;
     }
-    FactorEntry& f_ent = *f_ent_p;
-    if (f_ent.lu.valid) {
+    bool solved = false;
+    if (lu->valid) {
         timers::Scoped tm_so(timers::ALG_SOLVE);
-        solved = solve_lu(f_ent.lu, rhs_all, W_all, rcond);
+        solved = solve_lu(*lu, rhs, W, a->rcond);
     }
-
-    if (!solved) solved = certified_solve(net, key, G, rhs_all, W_all, rcond);
-    RawCons raw_cons;
-    PairMatrix exact_constraints;
-    if (!solved) {
+    if (!solved && !certified_solve(net, key, G, rhs, W, a->rcond)) {
         timers::Scoped tm_rd(timers::ALG_REDUCE);
-        if (!opts_.reduce) {
-            diagnose_singular(net, G, key);
-        }
-        const ReduceStruct& rstruct = get_or_build_struct_locked(fkey, G, key);
-        Matrix rhs_base(dim, N);
-        for (int32_t i = 0; i < dim; ++i) {
-            std::memcpy(rhs_base.row(i), rhs_all.row(i), static_cast<size_t>(N) * sizeof(double));
-        }
-        Matrix G_red, rhs_red;
-        reduce_configuration(net, G, rhs_base, key, rstruct, G_red, rhs_red, raw_cons);
-        exact_constraints = constraint_rows(rstruct, rhs_base);
-        Matrix rhs_red_all(dim, N + nd, 0.0);
-        for (int32_t i = 0; i < dim; ++i) {
-            std::memcpy(rhs_red_all.row(i), rhs_red.row(i), static_cast<size_t>(N) * sizeof(double));
-            std::memcpy(rhs_red_all.row(i) + N, rhs_all.row(i) + N, static_cast<size_t>(nd) * sizeof(double));
-        }
-        for (int32_t r : raw_cons.replaced) {
-            std::fill_n(rhs_red_all.row(r) + N, nd, 0.0);
-        }
-        if (!try_solve(G_red, rhs_red_all, W_all, rcond)) {
-            diagnose_singular(net, G_red, key);
+        if (!opts_.reduce) diagnose_singular(net, G, key);
+        const ReduceStruct& structure = get_or_build_struct_locked(states, G, key);
+        const PairMatrix K = constraint_rows(net, structure, rhs);
+        Matrix reduced = G;
+        reduce_configuration(net, key, structure, K.hi, G, reduced, rhs);
+        if (!try_solve(reduced, rhs, W, a->rcond)) diagnose_singular(net, reduced, key);
+        a->cons = normalize_constraints(net, key, structure, K.hi);
+        a->onto = exact_manifold(K, a->cons.P);
+        a->free.resize(net.dim, K.rows());
+        int32_t at = 0;
+        for (const ReduceBlock& block : structure.blocks) {
+            for (int32_t i = 0; i < net.dim; ++i) std::copy_n(block.free.row(i), block.free.cols, a->free.row(i) + at);
+            at += block.free.cols;
         }
     }
-
-    Matrix W(dim, N), Wvf(dim, nd);
-    for (int32_t i = 0; i < dim; ++i) {
-        const double* wp = W_all.row(i);
-        if (N > 0) std::memcpy(W.row(i), wp, static_cast<size_t>(N) * sizeof(double));
-        if (nd > 0) std::memcpy(Wvf.row(i), wp + N, static_cast<size_t>(nd) * sizeof(double));
-    }
-
-    auto alg = std::make_shared<Alg>();
-    alg->key = key;
-    alg->id = uid;
-    alg->rcond = rcond;
     timers::Scoped tm_ss(timers::ALG_SSR);
-    alg->cons = normalize_constraints(net, key, raw_cons);
-    if (alg->cons.any()) alg->onto = exact_manifold(exact_constraints, alg->cons.P);
-    state_space_rows(net, key, W, Wvf, alg->cons,
-                     alg->M, alg->Y, alg->Ydi, alg->Ydv,
-                     alg->Ydi_abs, alg->Ydv_abs, alg->d_sens, &alg->d_self, &alg->seg_u);
-
-    complete(net, *alg, triggers_);
-    return alg;
+    state_space_rows(net, W, *a);
+    complete(net, *a, triggers_);
+    return a;
 }
 
 std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
@@ -602,25 +591,6 @@ PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
     return precise_rows_locked(alg);
 }
 
-Matrix ConfigurationCache::free_directions(const Alg& alg) {
-    const int32_t dim = net_->dim;
-    if (!alg.cons.any()) return Matrix(dim, 0);
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    Matrix G, rhs;
-    assemble_locked(alg.key, G, rhs);
-    ConfigKey states;
-    states.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + (net_->nsw + net_->nd));
-    const ReduceStruct& structure = get_or_build_struct_locked(states, G, alg.key);
-    int32_t count = 0, at = 0;
-    for (const ReduceBlock& block : structure.blocks) count += block.Vn.cols;
-    Matrix free(dim, count);
-    for (const ReduceBlock& block : structure.blocks) {
-        for (int32_t i = 0; i < dim; ++i) std::copy_n(block.Vn.row(i), block.Vn.cols, free.row(i) + at);
-        at += block.Vn.cols;
-    }
-    return free;
-}
-
 const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
     std::lock_guard<std::mutex> lk(alg.tier_mtx);
     if (!alg.tiers) alg.tiers = build_step_tiers(*net_, alg, d0, opts_);
@@ -634,7 +604,7 @@ std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Al
         if (it != fields_.end()) return it->second;
     }
     std::shared_ptr<const PairOperator> generator;
-    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg, opts_))) generator = precise_rows(alg).first;
+    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg, opts_))) generator = precise_rows(alg).generator;
     std::unique_lock<std::shared_mutex> lk(mtx_);
     fields_[alg.id] = generator;
     return generator;
@@ -650,10 +620,7 @@ std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, doubl
     // the norm bounds the rates; their computation is left to the configurations it does not decide
     if (opts_.precision != PRECISION_FAST && alg.norm * tolerance > 1.0) {
         alg.ensure_eigvals();
-        if (alg.eig_rho * tolerance > 1.0) {
-            const PreciseRows rows = precise_rows(alg);
-            passage = make_passage(*net_, alg, rows.first->rows, *rows.second, tolerance);
-        }
+        if (alg.eig_rho * tolerance > 1.0) passage = make_passage(*net_, alg, precise_rows(alg), tolerance);
     }
     std::unique_lock<std::shared_mutex> lk(mtx_);
     if (passage) alg_bytes_ += passage->nbytes();
@@ -666,21 +633,10 @@ PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
     // algebraic budget like the configuration
     const auto it = rows_.find(alg.id);
     if (it != rows_.end()) return it->second;
-    Matrix G, rhs_all, rhs(net_->dim, net_->N);
-    assemble_locked(alg.key, G, rhs_all);
-    for (int32_t i = 0; i < net_->dim; ++i) std::copy_n(rhs_all.row(i), net_->N, rhs.row(i));
-    const ReduceStruct* reduction = nullptr;
-    if (alg.cons.valid) {
-        ConfigKey fkey;
-        fkey.vals.assign(alg.key.vals.begin(), alg.key.vals.begin() + net_->nsw + net_->nd);
-        reduction = &get_or_build_struct_locked(fkey, G, alg.key);
-    }
-    PairMatrix generator, output;
-    if (!physical_rows(*net_, alg.key, G, rhs, reduction, generator, output))
-        throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net_->describe_key(alg.key) +
-                           "] in the solve from the exact resistor stamps");
-    PreciseRows rows{std::make_shared<PairOperator>(std::move(generator)), std::make_shared<PairMatrix>(std::move(output))};
-    alg_bytes_ += rows.first->nbytes() + 2 * rows.second->hi.nbytes();
+    Matrix G, rhs;
+    assemble(*net_, alg.key, G, rhs);
+    const PreciseRows rows = physical_rows(*net_, alg, G, rhs);
+    alg_bytes_ += rows.nbytes();
     rows_.emplace(alg.id, rows);
     return rows;
 }

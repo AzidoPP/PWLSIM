@@ -2,6 +2,7 @@
 
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/kernels.hpp"
+#include "pwlsim/pair.hpp"
 #include "pwlsim/types.hpp"
 
 #include <cstdint>
@@ -210,13 +211,13 @@ struct CompiledNet {
 // whether the configurations of the one are those of the other: the same elements and stamps (result_io.cpp)
 bool same_network(const CompiledNet& one, const CompiledNet& other);
 
+// a loop, a cut-set or a mixed set of equations of a configuration that is redundant: k combinations of rows vanish
 struct ReduceBlock {
-    int32_t kind = 0; // 0=loop, 1=cut, 2=mixed
-    std::vector<int32_t> ri;
-    Matrix Yb, low;  // the left null basis on the rows ri and its low words
-    Matrix Y;  // dim x k
-    Matrix Vn; // dim x k
-    std::vector<int32_t> dropped;   // positions in ri of the redundant rows
+    int32_t kind = 0;                  // 0 loop, 1 cut-set, 2 mixed
+    std::vector<int32_t> rows;         // the equations of its kind
+    PairMatrix left;                   // rows x k: the left null basis
+    Matrix free;                       // dim x k: the directions of the unknowns that stay free
+    std::vector<int32_t> replaced;     // k equations, which the rates of the constraints replace
 };
 
 struct ReduceStruct {
@@ -233,22 +234,15 @@ struct FactorEntry {
     size_t struct_bytes = 0;
 };
 
-struct RawCons {
-    bool valid = false;
-    Matrix Cx; // k x n
-    Matrix Cu; // k x m
-    std::vector<int32_t> kinds; // 0=loop, 1=cut, 2=mixed
-    std::vector<int32_t> replaced;
-};
-
+// The constraints C' x + c' u = 0 of a configuration, normalized in the energy metric (empty: none)
 struct NormCons {
-    bool valid = false;
     Matrix x; // r x n
     Matrix u; // r x m
     Matrix P; // n x r: the correction of the least energy, that of a real jump
     std::vector<int32_t> kinds;
     std::vector<std::vector<std::string>> names;
-    bool any() const noexcept { return valid && x.rows > 0; }
+    std::vector<int32_t> replaced;   // the equations of the network they replace
+    bool any() const noexcept { return x.rows > 0; }
     size_t nbytes() const;
 };
 
@@ -257,23 +251,15 @@ struct NormCons {
 
 ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key);
 
-void reduce_configuration(const CompiledNet& net, const Matrix& G, const Matrix& rhs,
-                          const ConfigKey& key, const ReduceStruct& rstruct,
-                          Matrix& G_out, Matrix& rhs_out, RawCons& cons_out);
+// K z = 0, the constraints of the redundant equations (one row per null vector y, block after block): y^T [Sx Su] with the null
+// vectors as pairs; rhs: the right sides [Sx Su] in its first net.N columns
+PairMatrix constraint_rows(const CompiledNet& net, const ReduceStruct& structure, const Matrix& rhs);
 
-NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, const RawCons& cons);
+// The equations with those replaced by the rates of the constraints K z = 0: in reduced, that holds G, and in rhs
+void reduce_configuration(const CompiledNet& net, const ConfigKey& key, const ReduceStruct& structure, const Matrix& K, const Matrix& G,
+                          Matrix& reduced, Matrix& rhs);
 
-// the currents and the voltages less the forward voltages of the diodes, from the output rows Y, with their absolute values
-void diode_rows(const CompiledNet& net, const Matrix& Y, Matrix& Ydi, Matrix& Ydv, Matrix& Ydi_abs, Matrix& Ydv_abs);
-
-void state_space_rows(const CompiledNet& net, const ConfigKey& key,
-                      const Matrix& W, const Matrix& Wvf,
-                      const NormCons& cons,
-                      Matrix& M_out, Matrix& Y_out,
-                      Matrix& Ydi_out, Matrix& Ydv_out,
-                      Matrix& Ydi_abs_out, Matrix& Ydv_abs_out,
-                      std::vector<double>& d_sens_out, std::vector<double>* d_self_out = nullptr,
-                      Matrix* seg_u_out = nullptr);
+NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, const ReduceStruct& structure, const Matrix& K);
 
 void impulse_charges(const CompiledNet& net, const ConfigKey& key, const double* x_before, const double* x_after,
                      std::vector<std::pair<int32_t, double>>& out);

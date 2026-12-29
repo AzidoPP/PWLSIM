@@ -256,20 +256,9 @@ public:
     UnroundedReading(const CompiledNet& net, const ConfigKey& key, const PreciseRows& rows, const PairState& z, const double* viq,
                      double time_tol, const std::vector<int32_t>& resolution, const Behind* behind, const std::vector<int32_t>& roots,
                      int32_t root_levels, int32_t contact)
-        : net_(net), key_(key), generator_(*rows.first), viq_(viq), time_tol_(time_tol), resolution_(resolution), behind_(behind),
-          roots_(roots), root_levels_(root_levels), contact_(contact), rows_(net.nd, net.N), z_(z), next_(net.N), size_(net.N),
+        : net_(net), key_(key), generator_(*rows.generator), rows_(*rows.pairs), viq_(viq), time_tol_(time_tol), resolution_(resolution), behind_(behind),
+          roots_(roots), root_levels_(root_levels), contact_(contact), z_(z), next_(net.N), size_(net.N),
           next_size_(net.N) {
-        const PairMatrix& Y = *rows.second;
-        for (int32_t j = 0; j < net.nd; ++j) {
-            const int32_t sw = net.nsw + j;
-            const bool on = key[sw] != 0;
-            const int32_t r = on ? net.swl_irow[sw] : net.swl_vrow[sw];
-            for (int32_t i = 0; i < net.N; ++i) {
-                rows_.hi(j, i) = on ? Y.hi(r, i) : -Y.hi(r, i);
-                rows_.lo(j, i) = on ? Y.lo(r, i) : -Y.lo(r, i);
-            }
-            if (!on) pair_accumulate(rows_.hi(j, net.n + net.ic), rows_.lo(j, net.n + net.ic), net.d_vf[j], 0.0);
-        }
         pair_envelope(net, z.hi.data(), size_.data());
         differentiate();
     }
@@ -317,6 +306,7 @@ private:
     const CompiledNet& net_;
     const ConfigKey& key_;
     const PairOperator& generator_;
+    const PairMatrix& rows_;                  // the basic variables of the pairs over z
     const double* viq_;
     double time_tol_;
     const std::vector<int32_t>& resolution_;
@@ -324,7 +314,6 @@ private:
     const std::vector<int32_t>& roots_;
     int32_t root_levels_, contact_;
     int32_t level_ = 0;
-    PairMatrix rows_;                         // the basic variables of the pairs over z
     PairState z_, next_;                      // M^level z and M^(level + 1) z
     std::vector<double> size_, next_size_;    // their componentwise bounds
 };
@@ -529,7 +518,7 @@ public:
         std::iota(open.begin(), open.end(), 0);
         if (given.use != UnroundedState::Rates && !ev.projected) {
             std::erase_if(open, [&](int32_t j) { return std::find(given.banded.begin(), given.banded.end(), j) != given.banded.end(); });
-            const auto rows = passage ? PreciseRows{passage->generator, passage->output} : p_.cache.precise_rows(*ev.a);
+            const auto rows = passage ? passage->rows : p_.cache.precise_rows(*ev.a);
             // behind transients the guard that located the crossing is not on zero any more (a diode of small resistance between
             // two capacitors carries their charging current then), and the slow motion lags by up to the time resolution
             static const std::vector<int32_t> none;
@@ -542,7 +531,7 @@ public:
         if (open.empty()) return;
         // a stiff candidate at a crossing on tables from the exact stamps: its derivatives in pair arithmetic
         const bool rates = unrounded_ && given.use == UnroundedState::Rates && !ev.projected;
-        const auto generator = !rates ? nullptr : passage ? passage->generator : p_.cache.field_generator(*ev.a);
+        const auto generator = !rates ? nullptr : passage ? passage->rows.generator : p_.cache.field_generator(*ev.a);
         Binary64Reading reading(net_, passage ? *passage->slow : *ev.a, p_.viq, p_.time_tol, ev.zc.data(), resolution, behind,
                                 generator.get(), unrounded_);
         judge(net_, key, p_.viq, ev.zc.data(), reading, std::move(open), ev);

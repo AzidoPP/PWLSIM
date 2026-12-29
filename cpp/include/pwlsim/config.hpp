@@ -64,6 +64,7 @@ struct Alg {
 
     NormCons cons;
     PairManifold onto;       // the map onto the constraints by the least energy
+    Matrix free;             // dim x k: the directions of the unknowns that the redundant equations of its constraints leave free
 
     // Guard / event rows
     Matrix Cev;     // n_ev x N
@@ -102,6 +103,9 @@ struct Alg {
     void ensure_eigvals() const;
     const BalancedFlow& get_balanced_flow() const;
 };
+
+// the currents and the voltages less the forward voltages of the diodes, with their absolute values, from the output rows Y
+void diode_rows(const CompiledNet& net, const Matrix& Y, Alg& a);
 
 // configuration `solved` with the generator and output rows of its exact stamps, rounded once, in place of those of the binary64
 // solve (Dyn::stepped); the rates of its eigenvalues are those already found
@@ -166,9 +170,6 @@ public:
     // A singular trial is an outcome of a complementarity pivot. Other failures propagate.
     std::shared_ptr<const Alg> lookup_candidate(const ConfigKey& key);
     PreciseRows precise_rows(const Alg& alg);
-    // the directions of the unknowns (dim x k) that the redundant equations of a configuration with constraints leave free
-    // (ReduceBlock::Vn); of one without, none
-    Matrix free_directions(const Alg& alg);
     // the generator from the exact stamps of a stiff configuration (eps |M|_1 h above the event tolerance with its own
     // base step h), null for any other: the Lie fields of the instantaneous solver's verdicts at a crossing are read
     // in pair arithmetic for a stiff configuration, decided a priori, the same whether it is propagated or only
@@ -240,8 +241,6 @@ private:
     void limit_algebraic_locked(size_t budget);
     void evict_dyn_locked(int32_t keep);
     std::shared_ptr<const Alg> build_alg_locked(const ConfigKey& key, int32_t uid);
-
-    void assemble_locked(const ConfigKey& key, Matrix& G, Matrix& rhs_all) const;
     PreciseRows precise_rows_locked(const Alg& alg);
 };
 

@@ -161,7 +161,7 @@ static std::shared_ptr<RecordedPiece> restored(PieceFields&& p, const std::share
     if (p.kind == PIECE_ORDINARY)
         return std::make_shared<OrdinaryPiece>(net, algs[0], p.ta, p.tb, p.za.data(), p.zb.data(), p.h);
     const auto tables = cache.dynamics(algs[0]);
-    if (!tables->precise_M)
+    if (!tables->exact.generator)
         throw PwlException(PWL_ERR_INPUT, "a configuration of the record is on tables from the exact stamps, and here it is not");
     auto piece = std::make_shared<PrecisePiece>(net, tables->stepped, p.ta, p.tb, p.za.data(), p.zb.data(), p.h, *tables, p.duration,
                                                 std::move(p.start), p.end);

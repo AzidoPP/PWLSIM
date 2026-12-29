@@ -846,8 +846,8 @@ pwlsim::ConfigKey config_key(const pwlsim::CompiledNet& net, const int32_t* key,
     return out;
 }
 
-void put_configuration(pwlsim::ConfigurationCache& cache, const pwlsim::Alg& a, PwlConfiguration& out) {
-    const pwlsim::Matrix free = cache.free_directions(a);
+void put_configuration(const pwlsim::Alg& a, PwlConfiguration& out) {
+    const pwlsim::Matrix& free = a.solved ? a.solved->free : a.free;
     out.n_ev = a.Cev.rows;
     out.n_cons = a.cons.any() ? a.cons.x.rows : 0;
     out.n_free = free.cols;
@@ -1211,7 +1211,7 @@ int32_t pwl_engine_get_scales(
 
 int32_t pwl_engine_configuration(PwlEngineHandle* eng, const int32_t* key, int32_t key_len, PwlConfiguration* out) {
     return wrap_eng(eng, [&]() -> int32_t {
-        put_configuration(*eng->cache(), *eng->cache()->lookup(config_key(*eng->net, key, key_len)), *out);
+        put_configuration(*eng->cache()->lookup(config_key(*eng->net, key, key_len)), *out);
         return PWL_STATUS_OK;
     });
 }
@@ -1248,7 +1248,7 @@ int32_t pwl_test_lookup_config(
         if (out_rcond) *out_rcond = alg->rcond;
         if (out_M_top) copy_mat_to_raw(alg->M_top, out_M_top);
         if (out_Y) copy_mat_to_raw(alg->Y, out_Y);
-        int32_t r = alg->cons.valid ? alg->cons.x.rows : 0;
+        int32_t r = alg->cons.x.rows;
         if (out_n_cons) *out_n_cons = r;
         if (r > 0) {
             if (out_cons_x) copy_mat_to_raw(alg->cons.x, out_cons_x);
@@ -1823,7 +1823,7 @@ int32_t pwl_result_configuration(const PwlResultHandle* res, int32_t piece, int3
         const auto& algs = piece_of(*res->res, piece).algs;
         if (side < 0 || static_cast<size_t>(side) >= algs.size())
             throw pwlsim::PwlException(pwlsim::PWL_ERR_INPUT, "no such configuration of the piece");
-        put_configuration(*res->res->cache, *algs[static_cast<size_t>(side)], *out);
+        put_configuration(*algs[static_cast<size_t>(side)], *out);
         return PWL_STATUS_OK;
     });
 }

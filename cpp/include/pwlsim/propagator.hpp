@@ -79,11 +79,11 @@ struct Dyn {
     // Compact E_top[0..L], each matrix is (n x N), representing exp(M * h * 2^-j) - I.  Entries Lm+1..L are empty
     // until ensure_fine() (read them through E(l)).
     mutable std::vector<Matrix> E_top;
-    Matrix M_src;       // N x N state matrix the levels are of, for the on-demand fine ones (that of precise_M rounded, if set)
+    Matrix M_src;       // N x N state matrix the levels are of, for the on-demand fine ones (the exact one rounded, if set)
     // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
     // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
     std::shared_ptr<const ManifoldMap> proj;
-    std::shared_ptr<const PairManifold> precise_proj;   // the same map as pairs, of a propagator with precise_M
+    std::shared_ptr<const PairManifold> precise_proj;   // the same map as pairs, of a propagator with exact rows
     mutable std::mutex fine_mtx;
     mutable std::atomic<bool> fine_ready{false};
     mutable size_t fine_bytes = 0;
@@ -126,8 +126,7 @@ struct Dyn {
     // the generator and output rows from the exact stamps (pairs) and the pair tables of levels 0..precise_top (the
     // Taylor level s + 2, state rows, unprojected): set for binary64 stepping on tables from the exact stamps and for
     // the precise flow (extended: the state carried as a pair)
-    std::shared_ptr<const PairOperator> precise_M;
-    std::shared_ptr<const PairMatrix> precise_Y;
+    PreciseRows exact;
     std::vector<PairMatrix> precise_E;
     // the configuration with the generator, output and guard rows of the exact stamps, rounded once: its states follow this
     // generator, and a rate |M| times a difference of them has a meaning in its rows only (null: the tables are those of

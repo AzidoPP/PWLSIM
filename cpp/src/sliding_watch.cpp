@@ -231,7 +231,6 @@ static void leave_mean_motion(Run& run, const Alg& a, const std::vector<double>&
 // the constraint rows of a configuration on the augmented state, each coordinate in its size
 static std::vector<std::vector<double>> sized_constraints(const Alg& a, int32_t n, const std::vector<double>& size) {
     std::vector<std::vector<double>> rows;
-    if (!a.cons.valid) return rows;
     for (int32_t r = 0; r < a.cons.x.rows; ++r) {
         std::vector<double> row(size.size());
         for (size_t j = 0; j < size.size(); ++j) {

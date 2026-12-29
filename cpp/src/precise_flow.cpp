@@ -356,49 +356,53 @@ double state_measure(const CompiledNet& net, const Matrix& error, const Matrix& 
     return worst;
 }
 
-bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
-                   const ReduceStruct* reduction, PairMatrix& generator, PairMatrix& output) {
+PreciseRows::PreciseRows(const CompiledNet& net, const ConfigKey& key, PairMatrix generator_rows, PairMatrix output_rows) {
+    PairMatrix basic(net.nd, net.N);
+    for (int32_t j = 0; j < net.nd; ++j) {
+        const int32_t sw = net.nsw + j;
+        const bool on = key[sw] != 0;
+        const int32_t r = on ? net.swl_irow[sw] : net.swl_vrow[sw];
+        for (int32_t i = 0; i < net.N; ++i) {
+            basic.hi(j, i) = on ? output_rows.hi(r, i) : -output_rows.hi(r, i);
+            basic.lo(j, i) = on ? output_rows.lo(r, i) : -output_rows.lo(r, i);
+        }
+        if (!on) pair_accumulate(basic.hi(j, net.n + net.ic), basic.lo(j, net.n + net.ic), net.d_vf[j], 0.0);
+    }
+    generator = std::make_shared<PairOperator>(std::move(generator_rows));
+    output = std::make_shared<PairMatrix>(std::move(output_rows));
+    pairs = std::make_shared<PairMatrix>(std::move(basic));
+}
+
+PreciseRows physical_rows(const CompiledNet& net, const Alg& a, const Matrix& G, const Matrix& rhs) {
     const int32_t n = net.n, N = net.N;
-    Matrix ds, dd;
-    const bool local_rows = mode_flow_rows(net, key, ds, dd);
-    const Matrix& selector = local_rows ? ds : net.Dsel;
-    const Matrix& direct = local_rows ? dd : net.Ddir;
-    Pair a = exact_stamps(net, G), w = pair_rows(rhs);
-    if (reduction) {
+    const ConfigKey& key = a.key;
+    auto solve = [&](Pair system, Pair& sides) {
+        if (!pair_solve(std::move(system), sides))
+            throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net.describe_key(key) +
+                               "] in the solve from the exact resistor stamps");
+    };
+    const FlowRows flow = flow_rows(net, key);
+    const Pair selector(flow.selector), direct(flow.direct);
+    Pair equations = exact_stamps(net, G), w(net.dim, N);
+    for (int32_t i = 0; i < net.dim; ++i) std::copy_n(rhs.row(i), N, w.hi.row(i));
+    if (a.cons.any()) {
         // the redundant equations replaced by the rates (y^T Sx) x' = 0
-        for (const auto& blk : reduction->blocks) {
-            const int32_t rows = static_cast<int32_t>(blk.ri.size()), k = blk.Yb.cols;
-            Pair left(k, rows), states(rows, n);
-            for (int32_t i = 0; i < rows; ++i) {
-                for (int32_t j = 0; j < k; ++j) {
-                    left.hi(j, i) = blk.Yb(i, j);
-                    left.lo(j, i) = blk.low(i, j);
-                }
-                std::copy_n(rhs.row(blk.ri[i]), n, states.hi.row(i));
-            }
-            const Pair held = pair_matmul(left, states, k, rows);
-            const Pair rate = pair_matmul(held, pair_rows(selector), k, n), forced = pair_matmul(held, pair_rows(direct), k, n);
-            for (int32_t j = 0; j < k; ++j) {
-                const int32_t r = blk.ri[blk.dropped[j]];
-                std::copy_n(rate.hi.row(j), G.cols, a.hi.row(r));
-                std::copy_n(rate.lo.row(j), G.cols, a.lo.row(r));
-                for (int32_t c = 0; c < N; ++c) {
-                    w.hi(r, c) = -forced.hi(j, c);
-                    w.lo(r, c) = -forced.lo(j, c);
-                }
+        const int32_t k = a.onto.K.rows();
+        const Pair rate = pair_matmul(a.onto.K, selector, k, n), forced = pair_matmul(a.onto.K, direct, k, n);
+        for (int32_t j = 0; j < k; ++j) {
+            const int32_t r = a.cons.replaced[j];
+            std::copy_n(rate.hi.row(j), G.cols, equations.hi.row(r));
+            std::copy_n(rate.lo.row(j), G.cols, equations.lo.row(r));
+            for (int32_t c = 0; c < N; ++c) {
+                w.hi(r, c) = -forced.hi(j, c);
+                w.lo(r, c) = -forced.lo(j, c);
             }
         }
     }
-    if (!pair_solve(std::move(a), w)) return false;
-    Pair ab = pair_matmul(pair_rows(selector), w, n, selector.cols);
+    solve(std::move(equations), w);
+    Pair ab = pair_matmul(selector, w, n, net.dim);
     for (size_t i = 0; i < ab.hi.data.size(); ++i)
-        pair_add(ab.hi.data[i], ab.lo.data[i], direct.data[i], 0.0, ab.hi.data[i], ab.lo.data[i]);
-    for (int32_t j = 0; j < net.nd; ++j) {
-        if (net.d_xq[j] < 0 || !key[net.nsw + j]) continue;
-        const int32_t r = net.d_xq[j], b = net.nn + net.d_br[j];
-        for (int32_t c = 0; c < N; ++c)
-            pair_add(ab.hi(r, c), ab.lo(r, c), w.hi(b, c), w.lo(b, c), ab.hi(r, c), ab.lo(r, c));
-    }
+        pair_add(ab.hi.data[i], ab.lo.data[i], flow.direct.data[i], 0.0, ab.hi.data[i], ab.lo.data[i]);
     Pair y = pair_matmul(pair_rows(net.Ysel), w, net.n_out, net.Ysel.cols);
     for (size_t i = 0; i < y.hi.data.size(); ++i)
         pair_add(y.hi.data[i], y.lo.data[i], net.Ydir.data[i], 0.0, y.hi.data[i], y.lo.data[i]);
@@ -426,19 +430,18 @@ bool physical_rows(const CompiledNet& net, const ConfigKey& key, const Matrix& G
             }
         }
         Pair derivative = pair_matmul(r, ab, count, n);
-        if (!pair_solve(system, derivative)) return false;
+        solve(system, derivative);
         for (int32_t k = 0; k < count; ++k) {
             std::copy_n(derivative.hi.row(k), N, ab.hi.row(xs[k]));
             std::copy_n(derivative.lo.row(k), N, ab.lo.row(xs[k]));
         }
     }
-    generator = PairMatrix(N, N);
+    PairMatrix generator(N, N);
     for (int32_t i = 0; i < n; ++i) {
         std::copy_n(ab.hi.row(i), N, generator.hi.row(i));
         std::copy_n(ab.lo.row(i), N, generator.lo.row(i));
     }
-    output = std::move(y);
-    return true;
+    return {net, key, std::move(generator), std::move(y)};
 }
 
 std::vector<PairMatrix> physical_levels(const PairMatrix& m, int32_t n, double h, int32_t top) {
@@ -509,30 +512,6 @@ void pair_envelope(const std::vector<double>& roots, int32_t n, int32_t N, const
 
 void pair_envelope(const CompiledNet& net, const double* z, double* out) {
     pair_envelope(energy_roots(net), net.n, net.N, z, out);
-}
-
-PairMatrix constraint_rows(const ReduceStruct& reduction, const Matrix& rhs) {
-    int32_t count = 0;
-    for (const auto& blk : reduction.blocks) count += blk.Yb.cols;
-    Pair out(count, rhs.cols);
-    int32_t at = 0;
-    for (const auto& blk : reduction.blocks) {
-        const int32_t rows = static_cast<int32_t>(blk.ri.size()), k = blk.Yb.cols;
-        Pair left(k, rows), sides(rows, rhs.cols);
-        for (int32_t i = 0; i < rows; ++i) {
-            for (int32_t j = 0; j < k; ++j) {
-                left.hi(j, i) = blk.Yb(i, j);
-                left.lo(j, i) = blk.low(i, j);
-            }
-            std::copy_n(rhs.row(blk.ri[i]), rhs.cols, sides.hi.row(i));
-        }
-        const Pair part = pair_matmul(left, sides, k, rows);
-        for (int32_t j = 0; j < k; ++j, ++at) {
-            std::copy_n(part.hi.row(j), rhs.cols, out.hi.row(at));
-            std::copy_n(part.lo.row(j), rhs.cols, out.lo.row(at));
-        }
-    }
-    return out;
 }
 
 PairManifold exact_manifold(const PairMatrix& rows, const Matrix& directions) {
@@ -654,7 +633,7 @@ PairState pair_replay(const Dyn& d, const double* z, int64_t steps, const std::v
         if (level > top) fine += std::ldexp(1.0, top - level);
         else pair_step(d.precise_table(level), state);
     }
-    if (fine > 0.0) state = pair_combine(pair_series(*d.precise_M, n, std::ldexp(d.h, -top), state, 16), fine);
+    if (fine > 0.0) state = pair_combine(pair_series(*d.exact.generator, n, std::ldexp(d.h, -top), state, 16), fine);
     return state;
 }
 
@@ -894,7 +873,7 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
 }
 
 size_t Passage::nbytes() const {
-    return held.nbytes() + generator->nbytes() + 2 * output->hi.nbytes() + slow->M_top.nbytes() + slow->A.nbytes() +
+    return held.nbytes() + rows.nbytes() + slow->M_top.nbytes() + slow->A.nbytes() +
            2 * (slow->Ydi.nbytes() + slow->Ydv.nbytes());
 }
 
@@ -909,8 +888,8 @@ PairState Passage::behind(const PairState& z, double share) const {
     return out;
 }
 
-std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PairMatrix& generator,
-                                            const PairMatrix& output, double tolerance) {
+std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a, const PreciseRows& rows, double tolerance) {
+    const PairMatrix& generator = rows.generator->rows;
     const int32_t n = net.n, N = net.N;
     auto p = std::make_shared<Passage>();
     const double width = PASSAGE * tolerance;
@@ -925,25 +904,24 @@ std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a
     PairMatrix held = step;
     for (int32_t k = 1; k < PASSAGE_ORDER; ++k) held = pair_matmul(held, step, n, n);
     // X (I - E^4) of rows X
-    auto slow = [&](const PairMatrix& rows) {
-        const PairMatrix passed = pair_matmul(rows, held, rows.rows(), n);
-        PairMatrix out(rows.rows(), N);
+    auto slow = [&](const PairMatrix& x) {
+        const PairMatrix passed = pair_matmul(x, held, x.rows(), n);
+        PairMatrix out(x.rows(), N);
         for (size_t i = 0; i < out.hi.data.size(); ++i)
-            pair_add(rows.hi.data[i], rows.lo.data[i], -passed.hi.data[i], -passed.lo.data[i], out.hi.data[i], out.lo.data[i]);
+            pair_add(x.hi.data[i], x.lo.data[i], -passed.hi.data[i], -passed.lo.data[i], out.hi.data[i], out.lo.data[i]);
         return out;
     };
-    p->generator = std::make_shared<PairOperator>(slow(generator));
-    p->output = std::make_shared<PairMatrix>(slow(output));
+    p->rows = PreciseRows(net, a.key, slow(generator), slow(*rows.output));
     p->held = PairOperator(std::move(held));
     auto b = std::make_shared<Alg>();
     b->key = a.key;
     b->M_top.resize(n, N);
     b->A.resize(n, n);
     for (int32_t i = 0; i < n; ++i) {
-        std::copy_n(p->generator->rows.hi.row(i), N, b->M_top.row(i));
-        std::copy_n(p->generator->rows.hi.row(i), n, b->A.row(i));
+        std::copy_n(p->rows.generator->rows.hi.row(i), N, b->M_top.row(i));
+        std::copy_n(p->rows.generator->rows.hi.row(i), n, b->A.row(i));
     }
-    diode_rows(net, p->output->hi, b->Ydi, b->Ydv, b->Ydi_abs, b->Ydv_abs);
+    diode_rows(net, p->rows.output->hi, *b);
     b->d_sens = a.d_sens;
     p->slow = std::move(b);
     return p;

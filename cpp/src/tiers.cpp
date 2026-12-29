@@ -430,7 +430,7 @@ StepTiers build_step_tiers(const CompiledNet& net, const Alg& a, const Dyn& base
     timers::Scoped timer(timers::DYN_TIERS);
     const int32_t n = net.n, N = net.N;
     StepTiers out;
-    if (base.precise_M || n == 0 || a.Cev.rows == 0) return out;
+    if (base.exact.generator || n == 0 || a.Cev.rows == 0) return out;
     const DecayClusters form = decay_clusters(a.A, settings.h_base, settings.n_osc);
     out.rounding = form.unit;
     double bnorm = 0.0;   // ||D^-1 B||_F

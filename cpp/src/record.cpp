@@ -1136,7 +1136,7 @@ PrecisePiece::PrecisePiece(std::shared_ptr<const CompiledNet> net_, std::shared_
                            const PairState& end_)
     : OrdinaryPiece(std::move(net_), std::move(alg_), ta_, tb_, za_, zb_, h_),
       start(start_.empty() ? PairState(za_, net->N) : std::move(start_)), end(end_), extended(d.extended),
-      duration_(duration), top_(d.precise_top), M_(d.precise_M), map_(d.precise_proj), Y_(d.precise_Y) {
+      duration_(duration), top_(d.precise_top), M_(d.exact.generator), map_(d.precise_proj), Y_(d.exact.output) {
     const PairMatrix& M = M_->rows;
     for (int32_t i = 0; i < net->n; ++i) {
         bool zero = true;
@@ -1274,7 +1274,7 @@ const PairState& PrecisePiece::Sampler::state(double offset) {
     if (offset <= 0.0) return base_;
     if (powers_.empty() && !cached_power_) {
         cached_ = piece_.dyn_weak.lock();
-        if (!cached_ || cached_->precise_M != piece_.M_ || cached_->h != piece_.h || cached_->precise_top != piece_.top_) {
+        if (!cached_ || cached_->exact.generator != piece_.M_ || cached_->h != piece_.h || cached_->precise_top != piece_.top_) {
             for (const auto& level : physical_levels(piece_.M_->rows, n, piece_.h, piece_.top_))
                 restored_.emplace_back(pair_projected_table(level, *piece_.map_));
         }
@@ -1806,14 +1806,14 @@ void Recorder::on_piece(
     const auto& bl = BlasLapack::instance();
     // a part on a coarser grid continues the piece of the part before it (the same flow, no event between): the piece
     // is the configuration interval, its moments and state queries those of its base propagator from its start
-    auto last = continued && !d->precise_M && !pieces.empty() ? std::dynamic_pointer_cast<OrdinaryPiece>(pieces.back()) : nullptr;
+    auto last = continued && !d->exact.generator && !pieces.empty() ? std::dynamic_pointer_cast<OrdinaryPiece>(pieces.back()) : nullptr;
     const bool extend = last && !dynamic_cast<PrecisePiece*>(last.get()) && last->alg == a && last->tb == t_a;
     if (extend) {
         last->extend(t_b, z_b);
     } else {
         // the piece does not pin the cache's propagator (power tables are the largest objects of a record);
         // queries fetch it from the cache again (PeakSearch::tables)
-        if (d->precise_M) {
+        if (d->exact.generator) {
             // the local duration h ksteps + sum h 2^-l correctly rounded (the product's exact error included)
             ExactSum steps;
             const DD whole = exact_product(d->h, static_cast<double>(ksteps));
@@ -1842,7 +1842,7 @@ void Recorder::on_piece(
     const int32_t L = d->L;
     // Even a positive interval shorter than an ulp of the clock owns its opening sample.
     auto first = ts.begin() + static_cast<ptrdiff_t>(ip);
-    const bool same_tick = t_a == t_b && d->precise_M && last->duration() > 0;
+    const bool same_tick = t_a == t_b && d->exact.generator && last->duration() > 0;
     auto it_end = same_tick ? std::upper_bound(first, ts.end(), t_b) : std::lower_bound(first, ts.end(), t_b);
     const size_t i1 = static_cast<size_t>(it_end - ts.begin());
     if (i1 <= ip) return;

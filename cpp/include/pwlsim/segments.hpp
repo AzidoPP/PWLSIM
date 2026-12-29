@@ -23,9 +23,14 @@ constexpr double TRACKING_LOOP_RCOND = 1e-13;   // (tol) the tracking set's inpu
 // the mode of a clamped integrator from its state (held at a limit, else free)
 int32_t clamp_mode(const ModeBlock& sb, double x);
 
-// the rows (Dsel, Ddir) of configuration key: false when they are the network's (no held / slewing block), else
-// copies with the held integrators' rows 0 and the slewing rate limiters' constant rates
-bool mode_flow_rows(const CompiledNet& net, const ConfigKey& key, Matrix& Dsel, Matrix& Ddir);
+// The state equation x' = selector w + direct z of configuration key over the unknowns w of the network: the network's rows with
+// those of the held integrators zero, the constant rates of the slewing rate limiters and the current of every conducting diode in
+// the row of its stored charge.  The row of a tracking rate limiter is not used (tracking_rows)
+struct FlowRows {
+    Matrix selector;   // n x dim
+    Matrix direct;     // n x N
+};
+FlowRows flow_rows(const CompiledNet& net, const ConfigKey& key);
 
 // state indices of the rate limiters tracking in configuration key
 std::vector<int32_t> tracking_states(const CompiledNet& net, const ConfigKey& key);

@@ -104,18 +104,16 @@ std::shared_ptr<Dyn> build_propagator(const CompiledNet& net, const std::shared_
         d->M_src = a->M;
     } else {
         timers::Scoped timer(timers::DYN_PHYSICAL);
-        const PreciseRows rows = exact_rows();
+        d->exact = exact_rows();
         d->precise_proj = std::make_shared<const PairManifold>(exact_manifold(a->onto.K, d->proj->P));
-        d->precise_M = rows.first;
-        d->precise_Y = rows.second;
-        d->M_src = rows.first->rows.hi;
-        d->stepped = on_exact_rows(net, a, d->M_src, rows.second->hi, triggers);
+        d->M_src = d->exact.generator->rows.hi;
+        d->stepped = on_exact_rows(net, a, d->M_src, d->exact.output->hi, triggers);
         // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
         // arithmetic, rounded once per level for binary64 stepping; at a finer level l the rounding of the same
         // generator contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so binary64 levels of it serve there
         // (those of a->M do not: its entries carry the condition of the configuration's solve)
         d->precise_top = std::min(d->L, s + 2);
-        d->precise_E = physical_levels(rows.first->rows, n, h, d->precise_top);
+        d->precise_E = physical_levels(d->exact.generator->rows, n, h, d->precise_top);
         d->projected_E.resize(d->precise_E.size());
         d->E_top.clear();
         if (d->Lm > d->precise_top) build_levels(d->M_src, d->precise_top + 1);

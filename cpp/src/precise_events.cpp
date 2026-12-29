@@ -195,8 +195,8 @@ PreciseFlow::PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
                          const std::vector<TriggerDef>& triggers)
     : dyn_(dyn), n_(net.n), N_(net.N), guards_(alg.Cev.rows, net.N), slopes_(alg.Cev.rows, net.N), net_(net),
       guard_abs_(alg.Cev.rows, net.N), slope_abs_(alg.Cev.rows, net.N) {
-    const auto& Y = *dyn.precise_Y;
-    const auto& M = dyn.precise_M->rows;
+    const auto& Y = *dyn.exact.output;
+    const auto& M = dyn.exact.generator->rows;
     for (int32_t i = 0; i < guards_.rows(); ++i) {
         const int32_t kind = alg.ev_kind[i], el = alg.ev_el[i];
         double* gh = guards_.hi.row(i);
@@ -219,16 +219,11 @@ PreciseFlow::PreciseFlow(const CompiledNet& net, const Alg& alg, const Dyn& dyn,
                     gh[c] = -gh[c];
                     gl[c] = -gl[c];
                 }
-        } else if (kind == EV_DON) {
-            const int32_t row = net.swl_vrow[net.nsw + el];
-            std::copy_n(Y.hi.row(row), N_, gh);
-            std::copy_n(Y.lo.row(row), N_, gl);
-            pair_accumulate(gh[n_ + net.ic], gl[n_ + net.ic], -net.d_vf[el], 0.0);
-        } else if (kind == EV_DOFF || kind == EV_IRR) {
-            const int32_t row = net.swl_irow[net.nsw + el];
+        } else if (kind == EV_DON || kind == EV_DOFF || kind == EV_IRR) {
+            const PairMatrix& pairs = *dyn.exact.pairs;               // the guard rises where the basic variable falls
             for (int32_t c = 0; c < N_; ++c) {
-                gh[c] = -Y.hi(row, c);
-                gl[c] = -Y.lo(row, c);
+                gh[c] = -pairs.hi(el, c);
+                gl[c] = -pairs.lo(el, c);
             }
         }
         for (int32_t c = 0; c < N_; ++c) {
@@ -297,7 +292,7 @@ PairState PreciseFlow::advance(PairState z, const std::vector<int32_t>& levels) 
 }
 
 std::vector<PairState> PreciseFlow::series(const PairState& z, int32_t level) const {
-    return pair_series(*dyn_.precise_M, n_, std::ldexp(dyn_.h, -level), z, SERIES_TERMS);
+    return pair_series(*dyn_.exact.generator, n_, std::ldexp(dyn_.h, -level), z, SERIES_TERMS);
 }
 
 void PreciseFlow::envelope(const double* z, double* out) const { pair_envelope(roots_, n_, N_, z, out); }
@@ -434,7 +429,7 @@ bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level
     const auto& d = flow_.dyn();
     const int32_t N = flow_.size(), F = flow_.top();
     const double inflation = 1. + (N + 2) * MACHINE_EPSILON;
-    const auto& M = d.precise_M->rows;
+    const auto& M = d.exact.generator->rows;
     if (envelope_.empty()) {
         for (int32_t c = 0; c < N; ++c) {
             double col = 0.;
@@ -457,8 +452,8 @@ bool PreciseScan::maximum_can_cross(const PreciseGuardPoint& left, int32_t level
     }
     const int32_t n = flow_.dyn().n;
     PairState field(N), second(N);
-    pair_apply(*d.precise_M, n, N, left.z.hi.data(), left.z.lo.data(), field.hi.data(), field.lo.data());
-    pair_apply(*d.precise_M, n, N, field.hi.data(), field.lo.data(), second.hi.data(), second.lo.data());
+    pair_apply(*d.exact.generator, n, N, left.z.hi.data(), left.z.lo.data(), field.hi.data(), field.lo.data());
+    pair_apply(*d.exact.generator, n, N, field.hi.data(), field.lo.data(), second.hi.data(), second.lo.data());
     double curvature = 0., magnitude = 0.;
     for (int32_t i = 0; i < n; ++i) curvature += std::abs(second.hi[i]);
     for (int32_t i = 0; i < N; ++i) magnitude += std::abs(left.z.hi[i]);

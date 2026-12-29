@@ -94,24 +94,19 @@ int32_t clamp_mode(const ModeBlock& sb, double x) {
     return 0;
 }
 
-bool mode_flow_rows(const CompiledNet& net, const ConfigKey& key, Matrix& Dsel, Matrix& Ddir) {
-    bool copied = false;
-    const int32_t moff = net.moff();
-    const int32_t ic = net.n + net.ic;
+FlowRows flow_rows(const CompiledNet& net, const ConfigKey& key) {
+    FlowRows out{net.Dsel, net.Ddir};
+    for (int32_t j = 0; j < net.nd; ++j)
+        if (net.d_xq[j] >= 0 && key[net.nsw + j]) out.selector(net.d_xq[j], net.nn + net.d_br[j]) += 1.0;
     for (int32_t j = 0; j < net.nmode(); ++j) {
-        const int32_t m = key[moff + j];
+        const int32_t m = key[net.moff() + j];
         if (m == 0) continue;
         const ModeBlock& sb = net.seg[j];
-        if (!copied) {
-            Dsel = net.Dsel;
-            Ddir = net.Ddir;
-            copied = true;
-        }
-        std::fill_n(Dsel.row(sb.x), Dsel.cols, 0.0);
-        std::fill_n(Ddir.row(sb.x), Ddir.cols, 0.0);
-        if (sb.kind == MODE_RATE) Ddir(sb.x, ic) = (m == 1) ? sb.p[0] : -sb.p[1];
+        std::fill_n(out.selector.row(sb.x), net.dim, 0.0);
+        std::fill_n(out.direct.row(sb.x), net.N, 0.0);
+        if (sb.kind == MODE_RATE) out.direct(sb.x, net.n + net.ic) = (m == 1) ? sb.p[0] : -sb.p[1];
     }
-    return copied;
+    return out;
 }
 
 std::vector<int32_t> tracking_states(const CompiledNet& net, const ConfigKey& key) {

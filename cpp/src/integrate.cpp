@@ -1232,7 +1232,7 @@ static double finish_interval(Interval& s, const std::shared_ptr<const Alg>& a, 
         // binary64 stepping on tables from the exact stamps: the verdicts at the crossing read the vector field of a stiff
         // configuration on the pair trajectory to it (the binary64 state's rounding along the fast modes, carried through the
         // stiff generator, would exceed the field of the surviving modes)
-        if (!s.flow && d->precise_M) s.event.field_z = pair_replay(*d, s.z_a.data(), s.steps, s.path);
+        if (!s.flow && d->exact.generator) s.event.field_z = pair_replay(*d, s.z_a.data(), s.steps, s.path);
         s.z = s.event.z;
         if (!s.flow) s.dz.swap(s.event.dz);
         double fine = 0.0;
@@ -1629,7 +1629,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
     double t_grid = t_stop;
     bool same_piece = false;
     const double span = t_stop - run.t;
-    if (!d->precise_M && a->Cev.rows > 0 && span > 2.0 * d->h &&
+    if (!d->exact.generator && a->Cev.rows > 0 && span > 2.0 * d->h &&
         span / d->h > tier_cost_steps(net.n, net.N, a->Cev.rows)) {
         const StepTiers& t = context.cache->step_tiers(*a, *d);
         if (!t.tiers.empty()) {
@@ -1689,7 +1689,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
     } else {
         std::vector<double>& scale = run.ws.state_scale;
         context.scales.state_scale_vector(net, scale);
-        unresolved_contacts(*a, ev, end.z.data(), limit, contacts, &scale, d->precise_M.get());
+        unresolved_contacts(*a, ev, end.z.data(), limit, contacts, &scale, d->exact.generator.get());
     }
     for (int32_t contact : contacts) {
         ev.crossed[contact] = 0;
@@ -1721,7 +1721,7 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
     }
     const std::shared_ptr<const Dyn> d = context.cache->dynamics(a);
     run.stiffness = std::max(run.stiffness, d->error);
-    run.error_rate = std::max(run.error_rate, d->precise_M ? d->error / d->h : MACHINE_EPSILON * d->rho);
+    run.error_rate = std::max(run.error_rate, d->exact.generator ? d->error / d->h : MACHINE_EPSILON * d->rho);
     // the guards along the interval are read with the rows that belong to its tables; the instants compare a with other
     // configurations and read all of them from the same solve
     const std::shared_ptr<const Alg>& along = d->stepped ? d->stepped : a;
