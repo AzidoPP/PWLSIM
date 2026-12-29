@@ -1,6 +1,7 @@
 import copy
 import inspect
 import math
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -545,7 +546,7 @@ class Simulator:
         """(x(T), the monodromy matrix dx(T)/dx(0) (exact, with saltation matrices; None with jac=False), the raw run
         dict of replay()).  key0: the configuration before the edges at t = 0, key_start of an orbit (None: a fresh
         start, whose edges at t = 0 no trigger is judged across).  start: a RunState in place of both; the period begins at
-        its time."""
+        its time.  Warns where the matrix is not that derivative (raw run dict: jac_bad)."""
         if start is not None:
             start, x0 = self._run_start('period_map', start, x0=x0, key0=key0)
             t0, given = start.t, start.arguments
@@ -553,7 +554,13 @@ class Simulator:
             self._check()
             t0, x0, given = 0.0, self._x_from(x0), dict(key0=key0)
         run = self._run(x0, t0, t0 + self.timing.period, jac=jac, **given)
-        return run['x'], run['Jz'][:self.net.n] if jac else None, run
+        J = run['Jz'][:self.net.n] if jac else None
+        if jac and (run['jac_bad'] or not np.isfinite(J).all()):
+            warnings.warn('period_map: the monodromy matrix is not the derivative of the map: in this period a crossing defines no '
+                          'time (it touches its threshold, or falls on a corner of a source), the field jumps at the end of a '
+                          'sliding segment, or the matrix outgrows the binary64 numbers (raw run dict: jac_bad); take '
+                          'differences of period_map(jac=False)', stacklevel=3)
+        return run['x'], J, run
 
     def steady_state(self, *args, homotopy=None, attractor=True, **kw):
         """periodic steady state x(T) = x(0) by shooting.  Arguments, in this order: x0=None, key0=None, tol=1e-9,

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 
 for _v in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
     os.environ[_v] = '1'
@@ -125,7 +126,10 @@ def test_delayed_action_after_a_source_event():
         c.C("C", "y", 0, 1.)
         sim = P.Simulator(c, 1., {"g": 0})
         sim.add_trigger("up", {"v(p)": 1., "v(h)": -1.}, "g", 1, delay=0.1)
-        x, J, out = sim.period_map({"C0.v": held, "C.v": 0.3})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            x, J, out = sim.period_map({"C0.v": held, "C.v": 0.3})
+        assert ['not the derivative' in str(w.message) for w in caught] == [True] * (name == "corner"), (name, caught)
         i, rest = sim.state_names.index("C.v"), np.exp(-0.65)
         np.testing.assert_allclose(x[i], 1. - 0.7 * rest, rtol=1e-9)
         assert out['jac_bad'] == (name == "corner"), (name, out['jac_bad'])
