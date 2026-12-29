@@ -13,7 +13,7 @@ from .discrete import check_export
 from .export_common import export_period, freeze_ac
 from .frequency_export import target_grid
 from .syntax import ExportError
-from .sources import check_repeats, mode_block, pwl_parts
+from .sources import arguments, check_repeats, jump_table, linear_terms, mode_block, pwl_parts, realisation
 
 
 def _sine_terms(amp, f, phase, delay, damping, hold):
@@ -55,7 +55,7 @@ def _chain(b, d, nm, p, n, parts, pop):
 
 
 def _sin(b, d, nm, p, n, pop):
-    off, amp, f, delay, damping, phase = (*d.values, 0., 0., 0.)[:6]
+    off, amp, f, delay, damping, phase = arguments(d)
     parts = _sine_terms(amp, f, phase, delay, damping, not pop)
     if off:
         parts.append(("dc", off))
@@ -65,7 +65,7 @@ def _sin(b, d, nm, p, n, pop):
 def _am(b, d, nm, p, n, pop):
     """AM = carrier + two side bands, three exact sines (VMA sin a sin b = VMA/2 [cos(b-a) - cos(b+a)]), each
     0 before TD like the card (the offset VO holds there)."""
-    vo, vmo, vma, fm, fc, td, phm, phc = (*d.values, 0., 0., 0.)[:8]
+    vo, vmo, vma, fm, fc, td, phm, phc = arguments(d)
     parts = _sine_terms(vmo, fc, phc, td, 0., False)
     parts += _sine_terms(vma/2, fc - fm, phc - phm + 90., td, 0., False)
     parts += _sine_terms(vma/2, fc + fm, phc + phm - 90., td, 0., False)
@@ -104,8 +104,7 @@ def _repeat_pwl(b, d, nm, p, n, pop):
     """A repeating PWL (R=): one SAW of the cycle period drives a VPWLR whose characteristic is the cycle; the saw
     restarts at the cycle's one instantaneous jump (if any), so the jump is exact. A one-shot PWL in series supplies
     the start before the cycle. More than one jump per cycle has no exact single-saw form: not representable."""
-    from .ngspice import _jump_table
-    prefix, cycle, start, period = _jump_table(d, pop)
+    prefix, cycle, start, period = jump_table(d, pop)
     pts = []
     for t, v in cycle + [(period, cycle[0][1])]:
         if not pts or pts[-1] != (t, v):
@@ -144,7 +143,6 @@ def _repeat_pwl(b, d, nm, p, n, pop):
 def _linear_simplis(b, d, nm, p, n, dev):
     """A linear (VALUE / POLY) card: E / H / DC parts in series (voltage card) or G / F / DC parts in parallel
     (current card), the native linear controlled sources of Reference Manual 3.2."""
-    from .sources import linear_terms
     const, vterms, iterms = linear_terms(d)
     parts = [("v", (b.node(x), b.node(y), g)) for (x, y), g in vterms if g]
     parts += [("i", (dev[r], g)) for r, g in iterms if g]
@@ -168,26 +166,11 @@ def _linear_simplis(b, d, nm, p, n, dev):
 
 
 def _block_simplis(b, d, nm, p, n, dev, cap=1., initial=None, states_out=None):
-    """LAPLACE / INTEG: SIMPLIS has no transfer-function element (Reference Manual 3.2); the engine's own
-    realisation (pwlsim.netlist.tf_realisation: frequency-scaled controllable canonical form) is an exact linear
-    ODE of 1 F capacitors (states) fed by G / F sources, and the output y = C x + D u a chain of E / H sources.
+    """LAPLACE / INTEG: SIMPLIS has no transfer-function element (Reference Manual 3.2); the engine's own state form
+    (sources.realisation) is an exact linear ODE of 1 F capacitors (states) fed by G / F sources, and the output y = C x + D u a chain of E / H sources.
     cap: the state capacitance (the G / F gains scaled by it: the same ODE); initial: {(element, state): value} set
     at t = 0 by a RESET; states_out: receives the state nodes."""
-    import numpy as np
-    from pwlsim.netlist import tf_realisation
-    from .sources import laplace_parts
-    if d.form == "integ":
-        A, B_, C, D = np.zeros((1, 1)), np.array([[d.values[0]]]), np.ones((1, 1)), np.zeros((1, 1))
-        x0 = [dict(d.params).get("ic", 0.)]
-    else:
-        num, den = laplace_parts(d)
-        num = np.trim_zeros(np.asarray(num, float), "f")
-        num = num if num.size else np.zeros(1)
-        A, B_, C, D, _ = tf_realisation(num, np.trim_zeros(np.asarray(den, float), "f"))
-        x0 = [0.] * A.shape[0]
-    for (element, k), value in (initial or {}).items():
-        if element == d.name:
-            x0[k] = value
+    A, B_, C, D, x0 = realisation(d, initial)
     current, voltage, u = _input(b, d, dev)
     states = [b.internal(f"{d.name}_x{k}") for k in range(A.shape[0])]
     for k, xk in enumerate(states):

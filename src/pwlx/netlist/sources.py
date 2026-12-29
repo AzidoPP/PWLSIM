@@ -6,6 +6,8 @@ One definition of every source form for the engine and for the writers:
                                      orbit-start value when the analysis says HOLD, periodic ones unchanged
   periodic(d), value_at(d, t)        classification and the value of the card's waveform at a time
   linear_terms(d)                    (constant, [((a, b), g)], [(sense, g)]) of any linear controlled source
+  arguments(d), jump_table(d, steady), realisation(d)   what the tool writers read from a card: its arguments with the
+                                     defaults, a repeating waveform as a table, a block as a state-space system
 
 Netlist conventions (GRAMMAR.md): before its delay SIN holds its initial phase value (offset + A sin(phase));
 PULSE holds V1, PWL its first value (the whole table moved by TD), EXP V1, SFFM and AM their offset VO. In a
@@ -28,22 +30,11 @@ def _fold(delay, period):
     return math.fmod(delay, period) - period
 
 
-def _sin_values(d):
-    return (*d.values, 0., 0., 0.)[:6]
-
-
-def _sffm_values(d):
-    """SFFM(VO VA FC MDI FS [TD [PHASEM [PHASEC]]]): carrier FC third, modulation FS fifth, the classic SPICE
-    order. (The general-form line of the ngspice 46 manual 4.1.5 names the third value FM; the installed
-    ngspice-46 uses it as the carrier.) Returns (vo, va, fm, mdi, fc,
-    td, phm, phc)."""
-    vo, va, fc, mdi, fs, td, phm, phc = (*d.values, 0., 0., 0.)[:8]
-    return vo, va, fs, mdi, fc, td, phm, phc
-
-
-def _am_values(d):
-    vo, vmo, vma, fm, fc, td, phm, phc = (*d.values, 0., 0., 0.)[:8]
-    return vo, vmo, vma, fm, fc, td, phm, phc
+def arguments(d):
+    """all arguments of a SIN (VO VA FREQ TD THETA PHASE), SFFM (VO VA FC MDI FS TD PHASEM PHASEC) or AM (VO VMO VMA FM
+    FC TD PHASEM PHASEC) card, the ones left out as 0.  (The general-form line of the ngspice 46 manual 4.1.5 names
+    the third value of SFFM FM; the installed ngspice-46 uses it as the carrier, the classic SPICE order.)"""
+    return (*d.values, 0., 0., 0.)[:6 if d.form == "sin" else 8]
 
 
 def pwl_parts(d):
@@ -53,12 +44,29 @@ def pwl_parts(d):
     return list(d.values[::2]), list(d.values[1::2]), (None if r == -1 else r), p.get("td", 0.)
 
 
+def jump_table(d, steady):
+    """(prefix, cycle, start, period) of a PULSE or repeating PWL card: prefix = absolute (t, v) points before the
+    first cycle, cycle = (tau, v) over one period from tau = 0 to the period, equal times = an instantaneous jump."""
+    if d.form == "pulse":
+        low, high, delay, rise, fall, width, period = d.values
+        cycle = [(0., low), (rise, high), (rise+width, high), (min(period, rise+width+fall), low), (period, low)]
+        start = math.fmod(delay, period) - period if steady and delay > 0 else delay
+        return ([(0., low)] if start > 0 else []), cycle, start, period
+    times, values, repeat, delay = pwl_parts(d)
+    j = times.index(repeat)
+    period = times[-1] - repeat
+    cycle = [(t - repeat, v) for t, v in zip(times[j:], values[j:])]
+    if steady:
+        return [], cycle, math.fmod(delay + repeat, period) - period if delay + repeat > 0 else 0., period
+    return [(t + delay, v) for t, v in zip(times[:j], values[:j])], cycle, delay + repeat, period
+
+
 def periodic(d):
     """True for a card whose waveform repeats forever (possibly after a one-shot start)."""
     if d.form in ("pulse", "am"):
         return True
     if d.form == "sin":
-        return _sin_values(d)[4] == 0
+        return arguments(d)[4] == 0
     if d.form == "pwl":
         return pwl_parts(d)[2] is not None
     if d.form == "sffm":
@@ -92,7 +100,7 @@ def law(d, steady=False, stop=None):
         low, high, delay, rise, fall, width, period = v
         return P.Pulse(low, high, _fold(delay, period) if steady else delay, rise, fall, width, period)
     if d.form == "sin":
-        offset, amplitude, frequency, delay, damping, phase = _sin_values(d)
+        offset, amplitude, frequency, delay, damping, phase = arguments(d)
         if steady and not damping:
             return P.Sine(amplitude, frequency, offset, phase - 360. * frequency * delay)
         return P.Sine(amplitude, frequency, offset, phase, delay, damping, before="phase")
@@ -102,12 +110,12 @@ def law(d, steady=False, stop=None):
         v1, v2, td1, tau1, td2, tau2 = v
         return P.Exp(v1, v2, td1, tau1, td2, tau2)
     if d.form == "am":
-        vo, vmo, vma, fm, fc, td, phm, phc = _am_values(d)
+        vo, vmo, vma, fm, fc, td, phm, phc = arguments(d)
         if steady:
             return P.AM(vo, vmo, vma, fm, fc, 0., phm - 360. * fm * td, phc - 360. * fc * td)
         return P.AM(vo, vmo, vma, fm, fc, td, phm, phc)
     if d.form == "sffm":
-        vo, va, fm, mdi, fc, td, phm, phc = _sffm_values(d)
+        vo, va, fc, mdi, fm, td, phm, phc = arguments(d)
         from pwlsim.waveforms import rational_approx
         pq = rational_approx(fc / fm, 1e-12, 10000)
         if pq is not None:
@@ -156,10 +164,6 @@ def steady_view(deck):
     return replace(deck, elements=tuple(out))
 
 
-def aperiodic_sources(deck):
-    return [d for d in deck.elements if d.kind in ("v", "i") and d.form != "dc" and not periodic(d)]
-
-
 def linear_terms(d):
     """(constant, [((a, b), gain)], [(sense, gain)]) of an E / F / G / H card in the classic or linear form."""
     if d.form == "linear":
@@ -177,6 +181,25 @@ def laplace_parts(d):
     """(numerator, denominator) in descending powers of s of a LAPLACE card"""
     m = int(dict(d.params)["nnum"])
     return list(d.values[:m]), list(d.values[m:])
+
+
+def realisation(d, initial=None):
+    """(A, B, C, D, x0) of a LAPLACE or INTEG card, x' = A x + B u, y = C x + D u: the engine's own state form
+    (pwlsim.netlist.tf_realisation: frequency-scaled controllable canonical form).  initial: {(element, state): value}
+    of the states a RESET at t = 0 sets (start-inclusive)."""
+    import numpy as np
+    from pwlsim.netlist import tf_realisation
+    if d.form == "integ":
+        A, B, C, D = np.zeros((1, 1)), np.array([[d.values[0]]]), np.ones((1, 1)), np.zeros((1, 1))
+        x0 = [dict(d.params).get("ic", 0.)]
+    else:
+        num, den = (np.trim_zeros(np.asarray(p, float), "f") for p in laplace_parts(d))
+        A, B, C, D, _ = tf_realisation(num if num.size else np.zeros(1), den)
+        x0 = [0.] * A.shape[0]
+    for (element, k), value in (initial or {}).items():
+        if element == d.name:
+            x0[k] = value
+    return A, B, C, D, x0
 
 
 def mode_block(d):
@@ -212,11 +235,11 @@ def periods(d):
         times, _, repeat, _ = pwl_parts(d)
         return [times[-1] - repeat]
     if d.form == "am":
-        _, _, _, fm, fc, *_ = _am_values(d)
+        _, _, _, fm, fc, *_ = arguments(d)
         return [1. / f for f in (fc, abs(fc - fm), fc + fm) if f]
     if d.form == "sffm":
         from pwlsim.waveforms import rational_approx
-        _, _, fm, _, fc, *_ = _sffm_values(d)
+        _, _, fc, _, fm, *_ = arguments(d)
         pq = rational_approx(fc / fm, 1e-12, 10000)
         return [pq[1] / fm] if pq else [math.inf]
     return []

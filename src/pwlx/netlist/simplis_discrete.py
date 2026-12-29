@@ -36,7 +36,8 @@ import numpy as np
 
 from pwlx.simplis.cards import hysteresis_width
 
-from .discrete import block_law, clock_law, function_of, pid_linear, reset_law
+from .discrete import (FLOP_DATA, SAMPLED, block_law, clock_law, edge_of, function_of, on_both_edges, pid_linear,
+                       reset_law)
 from .syntax import ExportError
 from .timing import gate_intervals
 
@@ -51,9 +52,9 @@ def refusal(d, layer):
     """the reason SIMPLIS cannot represent the A card d, or None"""
     from pwlsim.discrete import BLK_PID, BLK_QUANT
     f, p = function_of(d), dict(d.params)
-    if f in _FLOPS and len(d.refs) > 1 + {"dff": 1, "jkff": 2, "tff": 1, "srff": 2}[f]:
+    if f in FLOP_DATA and len(d.refs) > 1 + FLOP_DATA[f]:
         return "asynchronous set / reset: the classic clocked flip-flops have none"
-    if f in tuple(_FLOPS) + ("counter", "oneshot") and int(p.get("edge", 1)) == 3:
+    if on_both_edges(d):
         return "EDGE=3: TRIG_COND is one edge"
     if f == "oneshot" and int(p.get("retrigger", 0)):
         return "RETRIGGER=1: the timer of the one-shot is not restarted"
@@ -63,12 +64,11 @@ def refusal(d, layer):
             return "a counter modulus other than 2^n or more than 9 bits (CLK_TFF chain with AND<k> enables)"
     if f in ("and", "or", "nand", "nor") and len(d.refs) > 9:
         return "more than 9 inputs (AND<k> .. NOR<k> have k <= 9)"
-    if f == "reset" and layer.instants(d) is None:
-        return "the reset instants come from a CLOCK card law (the switch windows are PUL sources)"
-    if f in ("zoh", "dtf", "quant", "adc", "pid"):
-        if layer.instants(d) is None:
-            return "the sampling instants come from a CLOCK card law (the acquisition windows are PUL sources)"
-        if float(p.get("delay", 0.)) >= layer.instants(d)[0]:
+    if layer.without_instants(d):
+        return ("the reset instants come from a CLOCK card law (the switch windows are PUL sources)" if f == "reset" else
+                "the sampling instants come from a CLOCK card law (the acquisition windows are PUL sources)")
+    if f in SAMPLED:
+        if layer.outlasts_clock(d):
             return ("a computation delay of a clock period or more: the output stage would copy a master register the "
                     "next sample has overwritten (the engine carries the samples in flight on pipeline stages)")
         law = block_law(d)
@@ -196,7 +196,7 @@ class Context:
         if f == "reset":
             return self._resets.append(d)      # written by resets(), once the block has named its states
         getattr(self, "_" + ("gate" if f in ("and", "or", "nand", "nor", "xor", "xnor", "not", "buf") else
-                             "flop" if f in _FLOPS else "sampled" if f in ("zoh", "dtf", "quant", "adc", "pid")
+                             "flop" if f in _FLOPS else "sampled" if f in SAMPLED
                              else f))(d)
 
     def output(self, d, stem, kind, ins, ic=0):
@@ -286,7 +286,7 @@ class Context:
         f, p = function_of(d), dict(d.params)
         data = [self.bit(x) for x in d.refs[1:]]
         self.gate(d.name, _FLOPS[f], data + [self.bit(d.refs[0])], out=self.bit(d.name), delay=p.get("delay", 0.),
-                  ic=int(p.get("init", 0)), trigger=int(p.get("edge", 1)), outputs=2)
+                  ic=int(p.get("init", 0)), trigger=edge_of(d), outputs=2)
 
     def _counter(self, d):
         p = dict(d.params)
@@ -301,13 +301,13 @@ class Context:
                 t = lows[0]
             else:
                 t = self.gate(f"{d.name}_t{k}", f"AND{k}", lows[:k])
-            self.gate(f"{d.name}_b{k}", "CLK_TFF", [t, clk], out=q[k], ic=(init >> k) & 1, trigger=int(p.get("edge", 1)),
+            self.gate(f"{d.name}_b{k}", "CLK_TFF", [t, clk], out=q[k], ic=(init >> k) & 1, trigger=edge_of(d),
                       outputs=2)
 
     def _oneshot(self, d):
         q = self.bit(d.name)
         nq = self.gate(d.name + "_nq", "INV", [q])
-        a = self.gate(d.name + "_a", "CLK_TFF", [nq, self.bit(d.refs[0])], trigger=int(dict(d.params).get("edge", 1)),
+        a = self.gate(d.name + "_a", "CLK_TFF", [nq, self.bit(d.refs[0])], trigger=edge_of(d),
                       outputs=2)
         end = self.timer(d.name, q, d.values[0])
         b = self.gate(d.name + "_b", "CLK_TFF", [self.b.reference(1.), end], trigger=1, outputs=2)

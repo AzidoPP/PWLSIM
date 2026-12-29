@@ -28,11 +28,10 @@ import math
 
 import numpy as np
 
-from pwlx.netlist.discrete import block_law, clock_law, function_of
+from pwlx.netlist.discrete import SAMPLED, block_law, clock_law, edge_of, function_of, reset_law
 
 _LOGIC_OPS = {"and": 1, "or": 2, "nand": 3, "nor": 4, "xor": 5, "not": 6}
 _COMB = {"buf": 0, "not": 1, "and": 2, "or": 3, "nand": 4, "nor": 5, "xor": 6, "xnor": 7, "mux": 8}
-_SAMPLED = ("zoh", "dtf", "quant", "adc", "pid")
 
 
 def _num(x):
@@ -45,7 +44,6 @@ def refusal(d, layer):
     """the reason PLECS cannot represent the A card d, or None"""
     f = function_of(d)
     if f == "reset":
-        from pwlx.netlist.discrete import reset_law
         element, _, value, _ = reset_law(d)
         block = next(e for e in layer.deck.elements if e.name == element)
         if block.form != "integ":
@@ -53,10 +51,10 @@ def refusal(d, layer):
         if layer.instants(d) is None and value != float(dict(block.params).get("ic", 0.)):
             return ("VALUE differs from IC and the clock is not a CLOCK card (the Integrator takes both from one "
                     "initial-condition input, switched at a time known in advance)")
-    if f in _SAMPLED:
-        mine = layer.instants(d)
-        if mine is None:
+    if f in SAMPLED:
+        if layer.without_instants(d):
             return "the sampling instants come from a CLOCK card law (C-Script hits)"
+        mine = layer.instants(d)
         for other in layer.sampled():
             if other is not d and other.nodes[2] in d.nodes[:2]:
                 theirs = layer.instants(other)
@@ -147,13 +145,13 @@ class Context:
             inv = self.graph.part("LogicalOperator", direction="right", params={"Operator": 6, "Inputs": 1})
             self.graph.signals[(xor, 1)].append((inv, 2))
             self.out[d.name] = (inv, 1)
-        elif f == "oneshot" and int(dict(d.params).get("retrigger", 0)) and int(dict(d.params).get("edge", 1)) != 3:
+        elif f == "oneshot" and int(dict(d.params).get("retrigger", 0)) and edge_of(d) != 3:
             mono = self.graph.part("Monoflop", direction="right", params={
-                "Trigger": 1 if int(dict(d.params).get("edge", 1)) == 1 else 2, "DurationSource": 1,
+                "Trigger": 1 if edge_of(d) == 1 else 2, "DurationSource": 1,
                 "Duration": _num(d.values[0]), "Rounding": 1})
             self.wiring.append((d.refs[0], mono, 1))
             self.out[d.name] = (mono, 2)
-        elif f in _SAMPLED:
+        elif f in SAMPLED:
             self._sampled(d)
         elif f == "lsrc":
             pass
@@ -205,7 +203,7 @@ class Context:
             for k in range(n):
                 part = self.script(f"{d.name}_b{k}", 1, 1, *_node_script(
                     "counter", dict(bit=k, modulus=int(p.get("modulus", 2 ** n)), down=int(p.get("down", 0)),
-                                    edge=int(p.get("edge", 1))), 0., False,
+                                    edge=edge_of(d)), 0., False,
                     _clock_starts(self.layer, d.refs[:1]), int(p.get("init", 0))))
                 self.feed(part, list(d.refs[:1]))
                 self.out[f"{d.name}.b{k}"] = (part, 2)
@@ -214,11 +212,11 @@ class Context:
         if f in ("dff", "jkff", "tff", "srff"):
             nd = {"dff": 1, "jkff": 2, "tff": 1, "srff": 2}[f]
             extra = refs[1 + nd:]
-            spec = dict(kind=f, edge=int(p.get("edge", 1)), nset=len(extra), nd=nd)
+            spec = dict(kind=f, edge=edge_of(d), nset=len(extra), nd=nd)
         elif f == "latch":
             spec = dict(kind="latch", dominant=int(p.get("dominant", 0)))
         elif f == "oneshot":
-            spec = dict(kind="oneshot", edge=int(p.get("edge", 1)), width=d.values[0],
+            spec = dict(kind="oneshot", edge=edge_of(d), width=d.values[0],
                         retrigger=int(p.get("retrigger", 0)))
         else:
             spec = dict(kind="comb", op=_COMB[f])

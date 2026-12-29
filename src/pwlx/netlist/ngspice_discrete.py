@@ -29,29 +29,27 @@ sampled block whose computation delay is a clock period or more.
 import math
 
 from .canonical import number
-from .discrete import block_law, clock_law, function_of
+from .discrete import FLOP_DATA, block_law, clock_law, edge_of, function_of, on_both_edges, reset_law
 from .ngspice import _gate_wave
 
 _GATES = {"and": "d_and", "or": "d_or", "nand": "d_nand", "nor": "d_nor", "xor": "d_xor", "xnor": "d_xnor",
           "not": "d_inverter", "buf": "d_buffer"}
-_FLOPS = ("dff", "jkff", "tff", "srff")
 RESET_CAP = 1e-9        # state capacitance of a block a RESET sets (the tracker's r_on is its time constant / RESET_CAP)
 
 
 def refusal(d, layer):
     """the reason ngspice cannot represent the A card d, or None"""
     f, p = function_of(d), dict(d.params)
-    if f in _FLOPS + ("counter", "oneshot") and int(p.get("edge", 1)) == 3:
+    if on_both_edges(d):
         return "EDGE=3: XSPICE flip-flops trigger on one clock edge"
     if f == "oneshot" and int(p.get("retrigger", 0)):
         return "RETRIGGER=1: the one-shot is a d_dff reset by its delayed output, which cannot restart"
     if f == "counter" and int(d.values[0]) > 8:
         return "more than 8 bits: the next count is one d_genlut table of 2^n entries per bit"
-    if f == "reset" and layer.instants(d) is None:
-        return "the reset instants come from a CLOCK card law (the tracker windows are PWL sources)"
-    if f in ("zoh", "dtf", "quant", "adc", "pid") and layer.instants(d) is None:
-        return "the sampling instants come from a CLOCK card law (the acquisition windows are PWL sources)"
-    if f in ("zoh", "dtf", "quant", "adc", "pid") and float(p.get("delay", 0.)) >= layer.instants(d)[0]:
+    if layer.without_instants(d):
+        return ("the reset instants come from a CLOCK card law (the tracker windows are PWL sources)" if f == "reset" else
+                "the sampling instants come from a CLOCK card law (the acquisition windows are PWL sources)")
+    if layer.outlasts_clock(d):
         return ("a computation delay of a clock period or more: the slave window would copy a master register the "
                 "next sample has overwritten (the engine carries the samples in flight on pipeline stages)")
     return None
@@ -151,10 +149,10 @@ class Context:
     def delay(self, d):
         return number(max(float(d), self.tiny))
 
-    def clock_in(self, bit, edge, stem):
+    def clock_in(self, d):
         """digital clock node active on the card's edge (EDGE=2: inverted)"""
-        n = self.digital(bit)
-        if int(edge) == 2:
+        n, stem = self.digital(d.refs[0]), d.name
+        if edge_of(d) == 2:
             inv = self.fresh("dn_" + stem)
             self.lines.append(f"{self.dev('a', 'inv_' + stem)} {n} {inv} "
                               + self.model("inv_" + stem, f"d_inverter(rise_delay={number(self.tiny)} "
@@ -265,8 +263,8 @@ class Context:
 
     def _flop(self, d, kind, data):
         p = dict(d.params)
-        clk = self.clock_in(d.refs[0], p.get("edge", 1), d.name)
-        s, r = self.set_reset(d, 1 + {"dff": 1, "jkff": 2, "tff": 1, "srff": 2}[function_of(d)])
+        clk = self.clock_in(d)
+        s, r = self.set_reset(d, 1 + FLOP_DATA[function_of(d)])
         t, dl = number(self.tiny), self.delay(p.get("delay", 0.))
         model = self.model(kind + "_" + d.name, f"{kind}(clk_delay={t} set_delay={t} reset_delay={t} "
                                                 f"rise_delay={dl} fall_delay={dl} ic={int(p.get('init', 0))})")
@@ -291,7 +289,7 @@ class Context:
         n = int(d.values[0])
         m = int(p.get("modulus", 2 ** n))
         down, init = int(p.get("down", 0)), int(p.get("init", 0))
-        clk = self.clock_in(d.refs[0], p.get("edge", 1), d.name)
+        clk = self.clock_in(d)
         bits = [self.dname(f"{d.name}.b{k}") for k in range(n)]
 
         def step(c):
@@ -304,8 +302,7 @@ class Context:
             self.lines.append(f"{self.dev('a', f'{d.name}_b{k}')} {nxt[k]} {clk} NULL NULL {bits[k]} NULL {model}")
 
     def _oneshot(self, d):
-        p = dict(d.params)
-        clk = self.clock_in(d.refs[0], p.get("edge", 1), d.name)
+        clk = self.clock_in(d)
         q, rst = self.dname(d.name), self.fresh("dr_" + d.name)
         t = number(self.tiny)
         model = self.model("os_" + d.name, f"d_dff(clk_delay={t} reset_delay={t} rise_delay=1e-12 fall_delay=1e-12 "
@@ -378,7 +375,6 @@ class Context:
         self._resets.append(d)
 
     def _reset_lines(self, d):
-        from .discrete import reset_law
         element, state, value, _ = reset_law(d)
         period, phases = self.layer.instants(d)
         w = 4. * self.ef * period

@@ -32,7 +32,7 @@ import numpy as np
 from .syntax import ElaborationError, NetlistSyntaxError
 
 _GATE_OPS = ("and", "or", "nand", "nor", "xor", "xnor")
-_SAMPLED = ("zoh", "dtf", "quant", "adc", "pid")
+SAMPLED = ("zoh", "dtf", "quant", "adc", "pid")
 _SAMPLED_PARAMS = ("edge", "delay", "y0")
 
 # function: (nodes, (fewest, most bits), elements, (fewest, most values), groups, parameters)
@@ -59,7 +59,7 @@ FUNCTIONS = {
     "pid": (3, (1, 1), 0, (4, 4), 0, ("lo", "hi", "aw", "kt", "form", "i0") + _SAMPLED_PARAMS),
     "reset": (0, (1, 1), 1, (0, 0), 0, ("value", "state", "edge")),
 }
-_FF_DATA = {"dff": 1, "jkff": 2, "tff": 1, "srff": 2}
+FLOP_DATA = {"dff": 1, "jkff": 2, "tff": 1, "srff": 2}          # data inputs after the clock
 _EDGE = {1: "rise", 2: "fall", 3: "both"}
 
 
@@ -96,6 +96,16 @@ def function_of(d):
     return d.form.split(":")[0]
 
 
+def edge_of(d):
+    """active clock edge of an A card: 1 rise, 2 fall, 3 both"""
+    return int(dict(d.params).get("edge", 1))
+
+
+def on_both_edges(d):
+    """whether a flip-flop, counter or one-shot is triggered by both edges of its clock"""
+    return function_of(d) in (*FLOP_DATA, "counter", "oneshot") and edge_of(d) == 3
+
+
 def check_parameters(c, name):
     allowed = FUNCTIONS[function_of(c)][5]
     for b in c.params:
@@ -108,7 +118,7 @@ def bits_written(d):
     f = function_of(d)
     if f == "counter":
         return tuple(f"{d.name}.b{k}" for k in range(int(d.values[0])))
-    return () if f in ("lsrc", "reset") or f in _SAMPLED else (d.name,)
+    return () if f in ("lsrc", "reset") or f in SAMPLED else (d.name,)
 
 
 def bits_read(d):
@@ -119,7 +129,7 @@ def bits_read(d):
 def reset_law(d):
     """(element, state index, value, edge code) of a RESET card"""
     p = dict(d.params)
-    return d.refs[1], int(p.get("state", 0)), float(p.get("value", 0.)), int(p.get("edge", 1))
+    return d.refs[1], int(p.get("state", 0)), float(p.get("value", 0.)), edge_of(d)
 
 
 def topology(d):
@@ -129,7 +139,7 @@ def topology(d):
         return [], [d.nodes[:2]]
     if f == "lsrc":
         return [(d.nodes[0], d.nodes[1], dict(d.params).get("rout", 0.) == 0.)], []
-    if f in _SAMPLED:
+    if f in SAMPLED:
         return [(d.nodes[2], "0", True)], [d.nodes[:2]]
     return [], []
 
@@ -162,27 +172,27 @@ def add_to(ckt, d, new_name, block_name=lambda element: "__blk_" + element):
     elif f == "latch":
         ckt.Latch(d.name, d.refs[0], d.refs[1], dominant="set" if flag("dominant") else "reset", init=flag("init"),
                   delay=delay())
-    elif f in _FF_DATA:
-        k = _FF_DATA[f]
+    elif f in FLOP_DATA:
+        k = FLOP_DATA[f]
         data = d.refs[1:1 + k]
         extra = d.refs[1 + k:]
         kw = dict(zip({"dff": ("d",), "jkff": ("j", "k"), "tff": ("t",), "srff": ("s", "r")}[f], data))
         ckt.FlipFlop(d.name, f[:-2] if f != "dff" else "d", d.refs[0], set=extra[0] if len(extra) > 0 else None,
-                     reset=extra[1] if len(extra) > 1 else None, edge=_EDGE[flag("edge", 1)], init=flag("init"),
+                     reset=extra[1] if len(extra) > 1 else None, edge=_EDGE[edge_of(d)], init=flag("init"),
                      delay=delay(), **kw)
     elif f == "counter":
         ckt.Counter(d.name, d.refs[0], int(v[0]), modulus=int(p["modulus"]) if "modulus" in p else None,
-                    down=bool(flag("down")), edge=_EDGE[flag("edge", 1)], init=flag("init"))
+                    down=bool(flag("down")), edge=_EDGE[edge_of(d)], init=flag("init"))
     elif f == "oneshot":
-        ckt.OneShot(d.name, d.refs[0], v[0], edge=_EDGE[flag("edge", 1)], retrigger=bool(flag("retrigger")))
+        ckt.OneShot(d.name, d.refs[0], v[0], edge=_EDGE[edge_of(d)], retrigger=bool(flag("retrigger")))
     elif f == "lsrc":
         ckt.LogicSource(d.name, d.nodes[0], d.nodes[1], d.refs[0], v[0], v[1], rout=p.get("rout", 0.))
     elif f == "reset":
         element, state, value, edge = reset_law(d)
         ckt.Reset(d.name, block_name(element), d.refs[0], value=value, state=state, edge=_EDGE[edge])
-    elif f in _SAMPLED:
+    elif f in SAMPLED:
         inp = {k: s for k, s in ((f"v({d.nodes[0]})", 1.), (f"v({d.nodes[1]})", -1.)) if k != "v(0)"} or {"1": 0.}
-        kw = dict(edge=_EDGE[flag("edge", 1)], delay=delay())
+        kw = dict(edge=_EDGE[edge_of(d)], delay=delay())
         if f == "zoh":
             ckt.ZOH(d.name, inp, d.refs[0], y0=p.get("y0", 0.), **kw)
         elif f == "dtf":
@@ -280,12 +290,20 @@ class Layer:
         if clock not in self.clocks:
             return None
         period, offset, high = self.clocks[clock]
-        edge = int(dict(d.params).get("edge", 1))
+        edge = edge_of(d)
         times = ([offset] if edge & 1 else []) + ([offset + high] if edge & 2 else [])
         return period, sorted(math.fmod(t, period) % period for t in times)
 
+    def without_instants(self, d):
+        """whether d is a sampled block or a RESET whose clock is not a CLOCK card (no instants known in advance)"""
+        return function_of(d) in (*SAMPLED, "reset") and self.instants(d) is None
+
+    def outlasts_clock(self, d):
+        """whether the computation delay of a sampled block is a clock period or more (samples in flight)"""
+        return function_of(d) in SAMPLED and float(dict(d.params).get("delay", 0.)) >= self.instants(d)[0]
+
     def sampled(self):
-        return [d for d in self.devices if function_of(d) in _SAMPLED]
+        return [d for d in self.devices if function_of(d) in SAMPLED]
 
     def resets(self):
         """{element name: RESET card} of the deck"""

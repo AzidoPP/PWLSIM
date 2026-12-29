@@ -266,7 +266,8 @@ class _Schematic:
     def sine_derivative(self, device, steady):
         """dV/dt of a SIN card (the law of source(): offset + level exp(-damping u) sin(w u + phase), u = t - delay,
         held before the delay) in closed form"""
-        offset, level, frequency, delay, damping, phase = (*device.values, 0., 0., 0.)[:6]
+        from pwlx.netlist.sources import arguments
+        offset, level, frequency, delay, damping, phase = arguments(device)
         w, phase = math.tau * frequency, math.radians(phase)
         if steady and delay:
             phase, delay = phase - w * delay, 0.
@@ -279,8 +280,7 @@ class _Schematic:
         """dV/dt of a DC, SIN, PWL or PULSE card: closed form for SIN, for the tables (pwlx.netlist.sources law) the
         piecewise-constant slope of each segment as a table with jumps at the corners (table_script); a source jump
         (equal times, a zero-time edge, a cycle that does not close) has no derivative: UnsupportedModel"""
-        from pwlx.netlist.ngspice import _jump_table
-        from pwlx.netlist.sources import pwl_parts
+        from pwlx.netlist.sources import arguments, jump_table, pwl_parts
         if device.form == "dc":
             return self.constant(0.)
         if device.form == "sin":
@@ -304,7 +304,7 @@ class _Schematic:
                 return self.constant(0.)
             return self.table_script([], [(table[0][0], 0.)] + table + [(table[-1][0], 0.)], 0., None)
         if device.form in ("pwl", "pulse"):
-            prefix, cycle, start, per = _jump_table(device, steady)
+            prefix, cycle, start, per = jump_table(device, steady)
             if cycle[-1][1] != cycle[0][1]:
                 raise UnsupportedModel(f"{device.name}: the source cycle jumps from {cycle[-1][1]:g} to "
                                        f"{cycle[0][1]:g} at its period boundary (an impulse current in the "
@@ -437,14 +437,13 @@ class _Schematic:
     def source(self, device, steady):
         """Signal of a time-domain source card: the netlist law of pwlx.netlist.sources (conventions in
         GRAMMAR.md), as native PLECS blocks where they have the same law and C-Script otherwise."""
-        from pwlx.netlist.ngspice import _jump_table
-        from pwlx.netlist.sources import pwl_parts
+        from pwlx.netlist.sources import arguments, jump_table, pwl_parts
         a = device.values
         e = lambda x: f"({x:.17g})"
         if device.form == "dc":
             return self.constant(a[0] if a else 0.)
         if device.form == "sin":
-            offset, level, frequency, delay, damping, phase = (*a, 0., 0., 0.)[:6]
+            offset, level, frequency, delay, damping, phase = arguments(device)
             w, phase = math.tau * frequency, math.radians(phase)
             if steady and delay:
                 # the established periodic wave (the delay only fixes the phase)
@@ -461,11 +460,11 @@ class _Schematic:
             return self.formula_script(expr, [td1, td2])
         if device.form in ("sffm", "am"):
             if device.form == "sffm":
-                vo, va, fc, mdi, fs, td, phm, phc = (*a, 0., 0., 0.)[:8]
+                vo, va, fc, mdi, fs, td, phm, phc = arguments(device)
                 live = (f"{e(va)}*sin({e(math.tau*fc)}*u + {e(mdi)}*sin({e(math.tau*fs)}*u + {e(math.radians(phm))})"
                         f" + {e(math.radians(phc))})")
             else:
-                vo, vmo, vma, fm, fc, td, phm, phc = (*a, 0., 0., 0.)[:8]
+                vo, vmo, vma, fm, fc, td, phm, phc = arguments(device)
                 live = (f"({e(vmo)} + {e(vma)}*sin({e(math.tau*fm)}*u + {e(math.radians(phm))}))"
                         f"*sin({e(math.tau*fc)}*u + {e(math.radians(phc))})")
             gate = "" if steady else f"t < {e(td)} ? 0. : "
@@ -497,7 +496,7 @@ class _Schematic:
                 # PulseGenerator is periodic in its phase delay (SPICE holds the low level before the delay;
                 # the two agree unless the first pulse wraps past one period)
                 return self.pulse(period, delay % period, delay % period + width, high, low)
-            prefix, cycle, start, per = _jump_table(device, steady)
+            prefix, cycle, start, per = jump_table(device, steady)
             return self.table_script(prefix, cycle, start, per)
         raise UnsupportedModel(f"{device.name}: source form {device.form!r}")
 
@@ -528,8 +527,7 @@ class _Schematic:
         y = Cx + Du); INTEG: Gain + Integrator with x0 = IC (PLECS comp/integrator); reset: the RESET card of the
         block (its bit is wired to the reset input by the caller, self.reset_ports)."""
         import numpy as np
-        from pwlsim.netlist import tf_realisation
-        from pwlx.netlist.sources import laplace_parts
+        from pwlx.netlist.sources import realisation
         if device.form == "slew":
             # PLECS comp/ratelimiter (continuous) starts at its input: the input is IC + s (u - IC) with s a Step
             # from 0 to 1 at SLEW_START x span, so the output starts at IC and slews from there (error <= rate x
@@ -571,13 +569,11 @@ class _Schematic:
                 self.reset_ports.append((reset.refs[0], integ))
             self.signals[self.gain(measured, device.values[0])].append((integ, 1))
             return integ, 2
-        num, den = laplace_parts(device)
-        num = np.trim_zeros(np.asarray(num, float), "f")
-        A, B, C, D, _ = tf_realisation(num if num.size else np.zeros(1), np.trim_zeros(np.asarray(den, float), "f"))
+        A, B, C, D, x0 = realisation(device)
         mat = lambda M: "[" + "; ".join(" ".join(_number(x) for x in row) for row in np.atleast_2d(M)) + "]"
         n = A.shape[0]
         params = {"A": mat(A) if n else "[]", "B": mat(B) if n else "[]", "C": mat(C) if n else "[]",
-                  "D": mat(D), "X0": "[" + " ".join(["0"] * n) + "]" if n else "[]"}
+                  "D": mat(D), "X0": "[" + " ".join(f"{x:g}" for x in x0) + "]" if n else "[]"}
         block = self.part("StateSpace", direction="right", params=params)
         self.signals[measured].append((block, 1))
         return block, 2
@@ -886,7 +882,7 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
     from pwlx.netlist.timing import gate_intervals
     settings = dict(SETTINGS, **(settings or {}))
     replace_parts = {k.lower(): v for k, v in (replace_parts or {}).items()}
-    from pwlx.netlist.discrete import check_export, function_of
+    from pwlx.netlist.discrete import SAMPLED, check_export, function_of
     from . import plecs_discrete
     layer = check_export(deck, "PLECS", plecs_discrete.refusal)
     elements = {d.name.lower(): d for d in deck.elements}
@@ -952,7 +948,7 @@ def build_model(deck, model_name, probes, *, duration, settings=None, replace_pa
                 logic_parts.append((graph.branch("VoltageSource", p, mid, name=name), device))
                 if rout:
                     graph.resistor(mid, n, rout, name + "_rout")
-            elif function_of(device) in ("zoh", "dtf", "quant", "adc", "pid"):
+            elif function_of(device) in SAMPLED:
                 logic_parts.append((graph.branch("VoltageSource", device.nodes[2], "0", name=name), device))
             continue
         if len(device.nodes) < 2:

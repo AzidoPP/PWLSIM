@@ -12,7 +12,8 @@ from .export_common import Identifiers, export_period, freeze_ac
 from .frequency_export import target_grid
 from .syntax import ExportError
 from .timing import gate_intervals, normal_gate
-from .sources import laplace_parts, linear_terms, mode_block, pwl_parts, steady_view, value_at
+from .sources import (arguments, jump_table, linear_terms, mode_block, pwl_parts, realisation, steady_view,
+                      value_at)
 
 
 def _gate_wave(timing, period, edge_fraction=2e-5, explicit_until=None):
@@ -100,23 +101,6 @@ def _complementary(schedules,period):
     return result
 
 
-def _jump_table(d, steady):
-    """(prefix, cycle, start, period) of a PULSE or repeating PWL card: prefix = absolute (t, v) points before the
-    first cycle, cycle = (tau, v) over one period from tau = 0 to the period, equal times = an instantaneous jump."""
-    if d.form == "pulse":
-        low, high, delay, rise, fall, width, period = d.values
-        cycle = [(0., low), (rise, high), (rise+width, high), (min(period, rise+width+fall), low), (period, low)]
-        start = math.fmod(delay, period) - period if steady and delay > 0 else delay
-        return ([(0., low)] if start > 0 else []), cycle, start, period
-    times, values, repeat, delay = pwl_parts(d)
-    j = times.index(repeat)
-    period = times[-1] - repeat
-    cycle = [(t - repeat, v) for t, v in zip(times[j:], values[j:])]
-    if steady:
-        return [], cycle, math.fmod(delay + repeat, period) - period if delay + repeat > 0 else 0., period
-    return [(t + delay, v) for t, v in zip(times[:j], values[:j])], cycle, delay + repeat, period
-
-
 def _ramped(points, w):
     """Replace every jump (two equal times) by a linear ramp of width at most w centred on it (narrower where
     the neighbouring knots are closer). A jump at the first point keeps its right value."""
@@ -170,7 +154,7 @@ def _repeating_pwl(d, steady, edge_fraction):
     contains is the edge the xval ladder refines (it halves edge_fraction per level). Without this an ideal edge
     falls between two ngspice time points and the plotted waveform ramps over one solver step next to a
     breakpoint, a width that does not change with the ladder (corpus pulse_voltage / pulse_current)."""
-    prefix, cycle, start, period = _jump_table(d, steady)
+    prefix, cycle, start, period = jump_table(d, steady)
     points = list(prefix)
     for k in range(4):
         points.extend((start + k*period + tau, v) for tau, v in cycle)
@@ -208,7 +192,7 @@ def _formula_source(lines, ids, nodes, d, nm, p, n, steady, edge_fraction):
     q = "V" if d.kind == "v" else "I"
     pi2 = "2*pi"
     if d.form == "sin":
-        vo, va, f, td, th, ph = (*d.values, 0., 0., 0.)[:6]
+        vo, va, f, td, th, ph = arguments(d)
         phr = number(math.radians(ph))
         u = f"(time-{number(td)})"
         live = f"{number(vo)}+{number(va)}*exp(-{number(th)}*{u})*sin({pi2}*{number(f)}*{u}+{phr})"
@@ -219,13 +203,13 @@ def _formula_source(lines, ids, nodes, d, nm, p, n, steady, edge_fraction):
         lines.append(f"{nm} {p} {n} {q} = (time < {number(td)}) ? ({hold}) : ({live})")
         return
     if d.form == "sffm":
-        vo, va, fc, mdi, fs, td, phm, phc = (*d.values, 0., 0., 0.)[:8]
+        vo, va, fc, mdi, fs, td, phm, phc = arguments(d)
         u = f"(time-{number(td)})"
         live = (f"{number(va)}*sin({pi2}*{number(fc)}*{u}+{number(mdi)}*sin({pi2}*{number(fs)}*{u}"
                 f"+{number(math.radians(phm))})+{number(math.radians(phc))})")
         ref = 1. / fs
     else:
-        vo, vmo, vma, fm, fc, td, phm, phc = (*d.values, 0., 0., 0.)[:8]
+        vo, vmo, vma, fm, fc, td, phm, phc = arguments(d)
         u = f"(time-{number(td)})"
         live = (f"({number(vmo)}+{number(vma)}*sin({pi2}*{number(fm)}*{u}+{number(math.radians(phm))}))"
                 f"*sin({pi2}*{number(fc)}*{u}+{number(math.radians(phc))})")
@@ -243,10 +227,10 @@ def _route(d, steady):
     if d.form == "pwl":
         return "table" if pwl_parts(d)[2] is not None else "native"
     if d.form == "sin":
-        vo, va, f, td, th, ph = (*d.values, 0., 0., 0.)[:6]
+        vo, va, f, td, th, ph = arguments(d)
         return "formula" if td > 0 and math.sin(math.radians(ph)) != 0 and not steady else "native"
     if d.form == "sffm":
-        _, _, fc, mdi, fs, td, *_ = (*d.values, 0., 0., 0.)[:8]
+        _, _, fc, mdi, fs, td, *_ = arguments(d)
         return "formula" if td > 0 or mdi > fc / fs else "native"
     if d.form == "am":
         return "formula" if len(d.values) > 5 and d.values[5] > 0 else "native"
@@ -262,10 +246,10 @@ def _native(d, steady):
         times, values, _, delay = pwl_parts(d)
         return "PWL(" + " ".join(f"{number(t + delay)} {number(y)}" for t, y in zip(times, values)) + ")"
     if d.form == "sin" and steady:
-        vo, va, f, td, th, ph = (*v, 0., 0., 0.)[:6]
+        vo, va, f, td, th, ph = arguments(d)
         return f"SIN({number(vo)} {number(va)} {number(f)} 0 0 {number(ph - 360. * f * td)})"
     if d.form == "am" and steady:
-        vo, vmo, vma, fm, fc, td, phm, phc = (*v, 0., 0., 0.)[:8]
+        vo, vmo, vma, fm, fc, td, phm, phc = arguments(d)
         return (f"AM({number(vo)} {number(vmo)} {number(vma)} {number(fm)} {number(fc)} 0 "
                 f"{number(phm - 360. * fm * td)} {number(phc - 360. * fc * td)})")
     return d.form.upper() + "(" + " ".join(map(number, v)) + ")"
@@ -439,7 +423,7 @@ def _mode_block(lines, ids, nodes, d, nm, p, n, u, tau):
     lines.append(f"{nm} {p} {n} {state} 0 1")
 
 
-def _controlled(lines, ids, nodes, models, d, nm, nd, sense, dev, states_out=None, initial=None, cap=1., tau=None):
+def _controlled(lines, ids, nodes, d, nm, nd, sense, dev, states_out=None, initial=None, cap=1., tau=None):
     """Linear (VALUE / POLY) cards as a B-source; LAPLACE and INTEG cards as capacitor states (below); the core mode
     blocks (INTEG with LO / HI, SLEW) as a relaxed state (_mode_block, relaxation time tau)."""
     p, n = nd[:2]
@@ -457,13 +441,10 @@ def _controlled(lines, ids, nodes, models, d, nm, nd, sense, dev, states_out=Non
         terms += [f"({number(g)})*{current(r)}" for r, g in iterms]
         lines.append(f"{nm} {p} {n} {q} = " + "+".join(terms))
         return
-    # LAPLACE / INTEG: the engine's own state realisation (pwlsim.netlist.tf_realisation, frequency-scaled
-    # controllable canonical form) as 1 F capacitor states fed by B current sources, output y = C x + D u a
+    # LAPLACE / INTEG: the engine's own state form (sources.realisation) as 1 F capacitor states fed by B current sources, output y = C x + D u a
     # B-source copied by an E / G: an exact linear ODE that ngspice integrates with its own truncation-error
     # control, so the xval ladder refines it. (The XSPICE s_xfer code model, ngspice 46 manual 8.2.18, does not
     # refine below 3e-5 of scale in the ladder on case g6a-laplace-integ, so it is not used.)
-    import numpy as np
-    from pwlsim.netlist import tf_realisation
     if d.kind in ("e", "g"):
         cp, cn = nd[2:4]
         u = f"v({cp})" if cn == "0" else f"v({cp},{cn})"
@@ -472,17 +453,7 @@ def _controlled(lines, ids, nodes, models, d, nm, nd, sense, dev, states_out=Non
     if mode_block(d):
         _mode_block(lines, ids, nodes, d, nm, p, n, u, tau)
         return
-    if d.form == "integ":
-        A, B, C, D = np.zeros((1, 1)), np.array([[d.values[0]]]), np.ones((1, 1)), np.zeros((1, 1))
-        x0 = [dict(d.params).get("ic", 0.)]
-    else:
-        num, den = laplace_parts(d)
-        num = np.trim_zeros(np.asarray(num, float), "f")
-        A, B, C, D, _ = tf_realisation(num if num.size else np.zeros(1), np.trim_zeros(np.asarray(den, float), "f"))
-        x0 = [0.] * A.shape[0]
-    for (element, k), value in (initial or {}).items():
-        if element == d.name:
-            x0[k] = value                      # a RESET at t = 0 (start-inclusive) sets the state
+    A, B, C, D, x0 = realisation(d, initial)
     states = [nodes.allocate(f"x{k}_{d.name}") for k in range(A.shape[0])]
     if states_out is not None:
         states_out[d.name] = states
@@ -683,7 +654,7 @@ def write_ngspice(value, *, period=None, gates=None, tran_stop=None, clock_edge_
             else:
                 lines.append(f"{head} {_native(d, steady)}{ac}")
         elif d.kind in ("e", "f", "g", "h") and d.form:
-            _controlled(lines, dev_ids, node_ids, models, d, nm, nd, sense, dev,
+            _controlled(lines, dev_ids, node_ids, d, nm, nd, sense, dev,
                         discrete.block_states if discrete is not None else None,
                         layer.initial_states() if layer else None,
                         ngspice_discrete.RESET_CAP if layer and d.name in layer.resets() else 1.,
