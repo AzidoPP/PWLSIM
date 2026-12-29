@@ -230,6 +230,14 @@ struct LateEvent {
     std::string state, kind, element;
 };
 
+// A trigger that fired on a function that is zero up to rounding in the whole run: size, the sum of its terms at the largest
+// values of the states; rounding, that of the states it reads in one base step
+struct RoundingEvent {
+    double size = 0.0, rounding = 0.0, t = 0.0;
+    std::string trigger;
+    std::vector<double> terms;           // the absolute row of its function
+};
+
 struct RunOutput {
     std::vector<double> z;
     std::vector<double> x;
@@ -262,10 +270,13 @@ struct RunOutput {
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
     std::optional<LateEvent> late;           // above STIFFNESS_WARNING_THRESHOLD
+    std::optional<RoundingEvent> on_rounding;    // the first one
 };
 
 // the warning of a late switching, where the run has one
 void build_late_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
+// the warning of a trigger that fired on rounding
+void build_rounding_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
 // the warning of an accumulated error above STIFFNESS_WARNING_THRESHOLD whose single steps are below it
 void build_accumulated_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
 

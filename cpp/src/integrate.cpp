@@ -695,6 +695,9 @@ static std::vector<double> error_scales(const RunContext& context) {
     return out;
 }
 
+// the base steps whose rounding a function that is zero may have gathered (note_rounding)
+constexpr double ROUNDING_STEPS = 1e3;
+
 // the most that the energy scale of a state counts of its own in the end of a bisection: with bisect_rtol 1e-10 a tenth of
 // STIFFNESS_WARNING_THRESHOLD of its largest value stays open
 constexpr double ENERGY_SCALE_SHARE = 1e3;
@@ -1770,6 +1773,29 @@ void open_step(Run& run, const Alg& a, const EventCrossing& ev) {
                       .element = run.context.event_name(kind, a.ev_el[static_cast<size_t>(row)])};
 }
 
+// a trigger among the guards that crossed whose function has been within the rounding of the states it reads until now
+// (RoundingEvent; judged again at the end of the run, whose states may still grow)
+void note_rounding(Run& run, const Alg& a, const Dyn& d, const EventCrossing& ev) {
+    const RunContext& context = run.context;
+    const int32_t n = context.net.n, N = context.net.N;
+    const std::vector<double>& largest = context.scales.maximum;
+    for (int32_t i = 0; i < a.Cev.rows; ++i) {
+        if (!ev.crossed[static_cast<size_t>(i)] || a.ev_kind[i] != EV_TRIG) continue;
+        const double* terms = a.Cabs.row(i);
+        double size = dot_n(n, terms, largest.data());
+        for (int32_t q = n; q < N; ++q) size += terms[q] * std::abs(run.z[static_cast<size_t>(q)]);
+        if (size > EVENT_RELATIVE_TOLERANCE * std::max(context.scales.viq[0], context.scales.viq[1])) continue;
+        double rounding = 0.0;
+        for (int32_t q = 0; q < n; ++q)
+            if (terms[q] != 0.0) rounding += terms[q] * MACHINE_EPSILON * abs_dot_n(n, d.E(0).row(q), largest.data());
+        const std::string& name = context.event_name(EV_TRIG, a.ev_el[i]);
+        if (size > ROUNDING_STEPS * rounding ||
+            std::any_of(run.on_rounding.begin(), run.on_rounding.end(), [&](const auto& e) { return e.trigger == name; }))
+            continue;
+        run.on_rounding.push_back({size, rounding, run.t, name, {terms, terms + N}});
+    }
+}
+
 // what a base step of the configuration after the crossing (d; null: the run ends there) leaves of the moves of open_step
 void close_step(Run& run, const Dyn* d) {
     const std::vector<double> moves = std::exchange(run.open_step, {});
@@ -1869,6 +1895,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
         run.log_border(BorderEntry::Contact, a, {contact});       // a border of the period map at the orbit
     }
     if (any_crossed(ev)) {
+        note_rounding(run, *a, *d, ev);
         if (ev.precise_z.empty() && !ev.resolved) open_step(run, *a, ev);
         return true;
     }
@@ -2168,6 +2195,11 @@ RunOutput end_run(Run& run, const RunRequest& request) {
     out.source_jumps = std::move(run.source_jumps);
     out.register_rounding = std::move(run.register_rounding);
     close_step(run, nullptr);
+    for (RoundingEvent& e : run.on_rounding) {
+        e.size = dot_n(n, e.terms.data(), context.scales.maximum.data());
+        for (size_t q = static_cast<size_t>(n); q < e.terms.size(); ++q) e.size += e.terms[q] * std::abs(out.z[q]);
+        if (!out.on_rounding && e.size <= ROUNDING_STEPS * e.rounding) out.on_rounding = std::move(e);
+    }
     if (!run.late.empty()) {
         const std::vector<double> scale = error_scales(context);
         for (size_t q = 0; q < scale.size(); ++q) run.late[q].size /= scale[q] > 0.0 ? scale[q] : INF;
@@ -2219,6 +2251,16 @@ void build_late_warning(const char* what, const RunOutput& run, std::vector<Warn
                                       "transient of the circuit moves the state " + e.state + ", which keeps an error of up to " +
                                       pyfmt::e(e.size, 1) + " of its largest value (info['late_event']); precision='full' "
                                       "locates the crossing inside the transient"});
+}
+
+void build_rounding_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out) {
+    if (!run.on_rounding) return;
+    const RoundingEvent& e = *run.on_rounding;
+    out.push_back({"UserWarning", std::string(what) + ": the trigger '" + e.trigger + "' fired at t = " + pyfmt::g(e.t, 12) +
+                                      " s on a function that is zero up to rounding (its terms stay below " + pyfmt::e(e.size, 1) +
+                                      ", the rounding of a step is " + pyfmt::e(e.rounding, 1) + "; info['rounding_event']): its "
+                                      "firings mean nothing; give the comparator a hysteresis or a threshold beside zero, or "
+                                      "leave out what is zero by the symmetry of the circuit"});
 }
 
 void build_accumulated_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out) {

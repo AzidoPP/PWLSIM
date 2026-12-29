@@ -410,7 +410,7 @@ class Simulator:
         the triggers that fire across them), gv, Jz, x_start (start after projection, registers before their writes at t0),
         dx (exact increment, x_end = x_start + dx), jac_bad, n_ev, pending [(t, gate index, value, d t / d z0 or
         None)], delayed, suppress, section_hit, start_jumps, start_jump_energy, stiffness, late_event,
-        conserved_rounding. Like the engine's internal runs it does not trim the configuration cache first (public calls such
+        rounding_event, conserved_rounding. Like the engine's internal runs it does not trim the configuration cache first (public calls such
         as transient do)."""
         if isinstance(section, str):
             names = [trigger.name for trigger in self.trigger_registry.items]

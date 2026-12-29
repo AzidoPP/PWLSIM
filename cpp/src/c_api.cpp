@@ -811,6 +811,23 @@ void write_warnings(std::ostringstream& os, const std::vector<pwlsim::WarningIte
     });
 }
 
+void write_rounding(std::ostringstream& os, const std::optional<pwlsim::RoundingEvent>& e) {
+    os << ",\"rounding_event\":";
+    if (!e) {
+        os << "null";
+        return;
+    }
+    os << "{\"trigger\":";
+    write_json_str(os, e->trigger);
+    os << ",\"t\":";
+    write_json_num(os, e->t);
+    os << ",\"size\":";
+    write_json_num(os, e->size);
+    os << ",\"rounding\":";
+    write_json_num(os, e->rounding);
+    os << "}";
+}
+
 std::string run_meta_json(const pwlsim::RunOutput& run) {
     std::ostringstream os;
     auto pair = [&](const std::pair<double, double>& p) {
@@ -859,10 +876,12 @@ std::string run_meta_json(const pwlsim::RunOutput& run) {
     os << ",\"source_jumps\":";
     write_json_list(os, run.source_jumps, pair);
     write_late(os, run.late);
+    write_rounding(os, run.on_rounding);
     os << ",\"conserved_rounding\":";
     write_json_num(os, run.stiffness_span);
     std::vector<pwlsim::WarningItem> warnings;
     pwlsim::build_late_warning("run", run, warnings);
+    pwlsim::build_rounding_warning("run", run, warnings);
     pwlsim::build_accumulated_warning("run", run, warnings);
     write_warnings(os, warnings);
     os << "}";
@@ -2220,6 +2239,7 @@ std::string serialize_periodic_info_json(
     os << ",\"stiffness\":";
     write_json_num(os, info.stiffness);
     write_late(os, info.late);
+    write_rounding(os, info.on_rounding);
 
     if (info.floquet) {
         const pwlsim::Floquet& f = *info.floquet;

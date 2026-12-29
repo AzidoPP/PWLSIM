@@ -15,6 +15,8 @@ Checks:
   with other edges and triggers in between, in every arithmetic;
 - a ramp with a sine turns twice, 1e-3 to 0.2 rad about the point of its least slope, inside one step of the search: the
   trigger fires at the first of the three crossings between the turns, and one that waits is armed between them;
+- the current of a balanced bridge is zero up to rounding: a comparator on it that fires is reported with its name; one on the
+  zero of a current that has a size, and one on a signal of 1 pV beside 10 V, are not;
 - a comparator just below the maximum of a slow voltage read behind a fast branch fires where the voltage reaches it.
 
 usage: python -B -m tests.core.test_trigger_crossings"""
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 from tests.support import bars
 import os
+import warnings
 
 import numpy as np
 
@@ -353,11 +356,50 @@ def test_two_turns_inside_a_step():
     print('[PASS] two turns inside a step: %d runs, the first and the last of three crossings' % count)
 
 
+def test_function_that_is_zero():
+    def bridge(imbalance):
+        c = P.Circuit()
+        c.V('v', 'in', '0', P.Sine(10.0, 1 / T))
+        for node, r in (('a', 1e3), ('b', 1e3 * (1 + imbalance))):
+            c.R('r' + node, 'in', node, r)
+            c.C('c' + node, node, '0', 1e-7)
+        c.L('l', 'a', 'b', 1e-2)
+        c.R('d', 'a', 'b', 50.0)
+        c.Comparator('zc', 'l.i', 0.0)
+        return P.Simulator(c, T, {})
+
+    def small_signal():
+        c = P.Circuit()
+        c.V('big', 'p', '0', P.Sine(10.0, 1 / T))
+        c.R('rp', 'p', 'q', 1e3)
+        c.C('cq', 'q', '0', 1e-7)
+        c.V('v', 'in', '0', P.Sine(1e-12, 1 / T))
+        c.R('r', 'in', 'a', 1e3)
+        c.C('ca', 'a', '0', 1e-7)
+        c.Comparator('zc', 'ca.v', 0.0)
+        return P.Simulator(c, T, {})
+    for sim, zero in ((bridge(0.0), True), (bridge(1e-9), False), (small_signal(), False)):
+        for solve in (lambda: sim.transient(3 * T, nsamp=2), lambda: sim.transient(3 * T, record=False)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                r = solve()
+            event = (r if isinstance(r, dict) else r.info)['rounding_event']
+            words = [str(w.message) for w in caught]
+            if zero:
+                assert event and event['trigger'] in ('zc.on', 'zc.off') and event['size'] < 1e-15, event
+                assert len(words) == 1 and event['trigger'] in words[0] and 'zero up to rounding' in words[0], words
+            else:
+                assert event is None and not words, (event, words)
+                assert isinstance(r, dict) or 5 <= len(firings(r, 'zc.on')) + len(firings(r, 'zc.off')) <= 7, r.events
+    print('[PASS] a comparator that fires on the rounding of a zero is reported, one on a small signal is not')
+
+
 def main():
     failed = 0
     for test in (test_settled_above, test_gate_written_back_at_the_crossing, test_falling_through_beside_a_held_node,
                  test_tolerance_that_grows_after_a_cut, test_write_across_a_cut, test_settled_trigger_in_an_orbit,
                  test_dip_between_two_points, test_two_turns_inside_a_step,
+                 test_function_that_is_zero,
                  test_below_a_slow_maximum):
         try:
             test()

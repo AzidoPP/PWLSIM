@@ -130,6 +130,7 @@ struct PeriodicInfo {
     double period_residual = 0.0;
     double stiffness = 0.0;
     std::optional<LateEvent> late;
+    std::optional<RoundingEvent> on_rounding;
     double cpu_s = 0.0;
     double cpu_transfer_s = 0.0;
     double cpu_record_s = 0.0;

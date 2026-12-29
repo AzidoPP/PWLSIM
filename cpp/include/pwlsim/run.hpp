@@ -157,6 +157,7 @@ struct Run {
     std::vector<double> open_step;
     LateEvent open_event;
     std::vector<LateEvent> late;
+    std::vector<RoundingEvent> on_rounding;  // of each trigger the first firing on what was rounding until then
     IntegratorWorkspace ws;
 
     Run(const RunContext& context_, const RunRequest& request);
