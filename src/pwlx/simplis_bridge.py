@@ -44,10 +44,12 @@ from functools import cached_property
 from types import SimpleNamespace
 
 import numpy as np
+import pwlsim as P
 
 from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the package version)
 from pwlsim.netlist import _compile_gates, parse_linear_terms
 from pwlx.analysis._common import restored
+from pwlx.evaluate import PwlGrid, pwl_eval, pwl_state_at, sample_clusters, state_key_after  # noqa: F401
 from pwlx.netlist.export_common import unwritable
 from pwlx.simplis.cards import (R_MAX_DEFAULT, R_MIN_DEFAULT, SMALLEST, DeckBuilder, ExportError, SimplisError, fnum,
                                 hysteresis_width, sanitize, table)
@@ -462,7 +464,6 @@ def consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False, p
     constraints of the start configuration, with impulsive jumps for start states no configuration accepts) of x0
     (vector over the state names or {state: value}; None = element initial values).  Returns (vector, names).
     The Simulator built here takes `precision`, else that of `sim`, else PWLSIM_PRECISION (else InputError)."""
-    import pwlsim as P
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if sim is None or sim.ckt is not ckt:
@@ -569,22 +570,52 @@ def _dead_time(b, q, dead, name):
     return tuple(out)
 
 
+def _solve_mono(fun, lo, hi, tol):
+    """root of an increasing function on [lo, hi] (bisection + secant)"""
+    flo, fhi = fun(lo), fun(hi)
+    if flo > 0 or fhi < 0:
+        raise SimplisError("edge equation not bracketed")
+    for _ in range(200):
+        m = lo - flo * (hi - lo) / (fhi - flo) if fhi != flo else 0.5 * (lo + hi)
+        if not lo < m < hi:
+            m = 0.5 * (lo + hi)
+        fm = fun(m)
+        if fm > 0:
+            hi, fhi = m, fm
+        else:
+            lo, flo = m, fm
+        if hi - lo <= tol:
+            break
+    return 0.5 * (lo + hi)
+
+
 class Modulator(object):
     """base class: emit(b, ac, step, sine) -> dict(gates={gate: node}, trigger=(device or None), t_trig, ctrl={...},
     notes=[...]) writes its cards into the DeckBuilder b, its control source driven as _driven_source says.  The POP
     trigger comes from at most one of trigger, a comparator of the modulator, and trigger_node, a 0/5 V node that rises
-    at t_trig.  ctrl: name of the control input; gain: its variable per volt of the control source"""
+    at t_trig.  ctrl: name of the control input; value: its variable at the operating point; gain: that variable per
+    volt of the control source; fixed_period: whether the period stays when the control moves"""
     T = None
     ctrl = None
     gain = 1.0
+    fixed_period = True
 
     def gates(self):
         return set()
 
-    def _control(self, b, value, variable, unit, **drive):
-        """(node, Deck.ctrl entry) of the control input, `value` volts at the operating point"""
+    def schedule(self, value=None):
+        """(T, gates) of the pwlsim schedule at the control value (default: the operating point)"""
+        raise SimplisError("%s states no schedule" % type(self).__name__)
+
+    def edges(self, u, n_per):
+        """({gate: [(t_on, t_off)]}, period starts t_0 .. t_n_per) for the control waveform u(t): the exact
+        equivalent of the cards that emit writes"""
+        raise SimplisError("%s states no edges" % type(self).__name__)
+
+    def _control(self, b, variable, unit, **drive):
+        """(node, Deck.ctrl entry) of the control input"""
         node = b.auxiliary("ctrl_" + self.ctrl, alias="ctrl_" + self.ctrl)
-        entry = _driven_source(b, b.dev("V", "CTRL_" + self.ctrl), self.ctrl, node, 0, value, **drive)
+        entry = _driven_source(b, b.dev("V", "CTRL_" + self.ctrl), self.ctrl, node, 0, self.value / self.gain, **drive)
         return node, {self.ctrl: dict(entry, gain=self.gain, unit=unit, variable=variable)}
 
 
@@ -613,11 +644,32 @@ class PWM(Modulator):
         if not 0.0 < self.duty < 1.0:
             raise ExportError("PWM duty must lie in (0, 1)")
 
+    @property
+    def value(self):
+        return self.duty
+
     def gates(self):
         return {g for g in (self.hi, self.lo) if g is not None}
 
+    def schedule(self, value=None):
+        """pwlsim.pwm at the duty `value`"""
+        duty = self.duty if value is None else float(value)
+        return self.T, P.pwm(self.T, duty, self.dead, self.phase, self.hi, self.lo)
+
+    def edges(self, u, n_per):
+        # the ramp restarts at s_k = t_k + phase (SAW DELAY = phase mod T); trailing edge where (t - s_k)/T = u(t)
+        # (comparator q = V_ctrl > ramp); the cycle k = -1 that started before t = 0 covers [0, s_0)
+        T, phase = self.T, self.phase % self.T
+        hi, lo = [], []
+        for k in range(-1 if phase > 0.0 else 0, n_per):
+            s = k * T + phase
+            te = _solve_mono(lambda tq: (tq - s) / T - u(tq), s, s + T, 1e-15 * T)
+            hi.append((s + self.dead, te))
+            lo.append((te + self.dead, s + T))
+        return {g: on for g, on in ((self.hi, hi), (self.lo, lo)) if g is not None}, np.arange(n_per + 1) * T
+
     def emit(self, b, ac=False, step=None, sine=None):
-        nc, ctrl = self._control(b, self.duty, "duty", "1", ac=ac, step=step, sine=sine)
+        nc, ctrl = self._control(b, "duty", "1", ac=ac, step=step, sine=sine)
         nr = b.auxiliary("ramp_" + self.ctrl, alias="ramp_" + self.ctrl)
         v1, v2 = _ramp(b, "RAMP_" + self.ctrl, nr, self.T, self.phase, self.hyst, self.hyst_comp)
         q = b.auxiliary("pwm_" + self.ctrl, alias="pwm_" + self.ctrl)
@@ -649,8 +701,35 @@ class PhaseShift(Modulator):
         if not 0.0 <= self.phi < 1.0:
             raise ExportError("phase shift phi must lie in [0, 1)")
 
+    @property
+    def value(self):
+        return self.phi
+
     def gates(self):
         return set(self.names)
+
+    def schedule(self, value=None):
+        """pwlsim.fullbridge with shift = phi T/2 at the phase shift `value`"""
+        phi = self.phi if value is None else float(value)
+        return self.T, P.fullbridge(self.T, 0.5, self.dead, phi * self.T / 2.0, self.names)
+
+    def edges(self, u, n_per):
+        T, d, d_r = self.T, self.dead, self._ramp_delay()
+        tk = np.arange(n_per + 1) * T
+        e1, e2 = [], []
+        for k in range(n_per):
+            # the ramp crosses L1 = 1/4 - (phi(t) - phi0)/2 and L2 = L1 + 1/2
+            for lev, store in ((0.25, e1), (0.75, e2)):
+                # bracket +-0.2 T around the nominal edge: ramp levels lev +- 0.2 stay inside one ramp segment
+                a = tk[k] + ((d_r + lev * T - tk[k]) % T) - 0.2 * T
+                fun = (lambda tq, lev_=lev: ((tq - d_r) % T) / T - (lev_ - 0.5 * (u(tq) - self.phi)))
+                store.append(_solve_mono(fun, a, a + 0.4 * T, 1e-15 * T))
+        a_hi = [(tk[k] + d, tk[k] + T / 2.0) for k in range(n_per)]
+        a_lo = [(tk[k] + T / 2.0 + d, tk[k + 1]) for k in range(n_per)]
+        b_hi = [(e1[k] + d, e2[k]) for k in range(n_per)]
+        # before the first rising edge of leg B the low side was on since the previous fall (steady state)
+        b_lo = [(e2[0] + d - T, e1[0])] + [(e2[k] + d, e1[k + 1] if k + 1 < n_per else e1[k] + T) for k in range(n_per)]
+        return dict(zip(self.names, (a_hi, a_lo, b_hi, b_lo))), tk
 
     def _ramp_delay(self):
         """d_r = T/2 - s0 - T/4: with the ramp r(t) = ((t - d_r) mod T)/T the edges of leg B are at
@@ -658,7 +737,7 @@ class PhaseShift(Modulator):
         return (self.T / 2.0 - self.phi * self.T / 2.0 - self.T / 4.0) % self.T
 
     def emit(self, b, ac=False, step=None, sine=None):
-        nc, ctrl = self._control(b, self.phi, "phi (fraction of T/2)", "1", ac=ac, step=step, sine=sine)
+        nc, ctrl = self._control(b, "phi (fraction of T/2)", "1", ac=ac, step=step, sine=sine)
         # leg A command: high on [0, T/2)
         qa = b.auxiliary("psA", alias="ps_qa")
         b.windows("PSA", qa, [(0.0, 0.5 * self.T)], self.T, LOGIC_V)
@@ -709,6 +788,12 @@ class VCO(Modulator):
         if bridge not in ("full", "half"):
             raise ExportError("VCO bridge must be 'full' or 'half'")
 
+    fixed_period = False
+
+    @property
+    def value(self):
+        return self.f
+
     @property
     def gain(self):
         return self.f_scale
@@ -716,8 +801,38 @@ class VCO(Modulator):
     def gates(self):
         return set(self.names if self.bridge == "full" else self.names[:2])
 
+    def _legs(self, hi, lo):
+        """{gate: what the high or low side of its leg has}"""
+        return dict(zip(self.names, (hi, lo, lo, hi) if self.bridge == "full" else (hi, lo)))
+
+    def schedule(self, value=None):
+        """pwlsim.fullbridge / halfbridge at T = 1/f for the frequency `value`"""
+        T = 1.0 / (self.f if value is None else float(value))
+        if self.bridge == "full":
+            return T, P.fullbridge(T, 0.5, self.dead, 0.0, self.names)
+        return T, P.halfbridge(T, 0.5, self.dead, 0.0, self.names[:2])
+
+    def edges(self, u, n_per):
+        # phase F(t) = int_0^t f(s) ds by adaptive quadrature of u (frequency in Hz); edges at F = k/2
+        xg, wg = np.polynomial.legendre.leggauss(8)
+        t = F = 0.0
+
+        def phase(tq):
+            """F(tq) by 8-point Gauss-Legendre over [t, tq]"""
+            mid, half = 0.5 * (tq + t), 0.5 * (tq - t)
+            return F + half * float(np.sum(wg * u(mid + half * xg)))
+        tk, hk = [0.0], []
+        for k in range(n_per):
+            for target, store in ((k + 0.5, hk), (k + 1.0, tk)):
+                tq = _solve_mono(lambda x: phase(x) - target, t, t + self.T, 1e-15 * self.T)
+                t, F = tq, phase(tq)
+                store.append(tq)
+        hi = [(tk[k] + self.dead, hk[k]) for k in range(n_per)]
+        lo = [(hk[k] + self.dead, tk[k + 1]) for k in range(n_per)]
+        return self._legs(hi, lo), np.array(tk)
+
     def emit(self, b, ac=False, step=None, sine=None):
-        nc, ctrl = self._control(b, self.f / self.f_scale, "switching frequency", "Hz", ac=ac, step=step, sine=sine)
+        nc, ctrl = self._control(b, "switching frequency", "Hz", ac=ac, step=step, sine=sine)
         G = 2.0 * self.c_osc * self.v_pp * self.f_scale
         vbot, vtop = 1.0, 1.0 + self.v_pp
         nosc = b.auxiliary("vco_osc", alias="vco_osc")
@@ -742,8 +857,7 @@ class VCO(Modulator):
         # discharge 2 G e_s out of the capacitor node (G n+ = osc: from osc through the source to 0)
         b.add(b.dev("G", "VCO_DIS"), nosc, 0, es, 0, float(2.0 * G))
         hi, lo = _dead_time(b, q, self.dead, "vco")
-        return dict(gates=dict(zip(self.names, (hi, lo, lo, hi) if self.bridge == "full" else (hi, lo))),
-                    trigger=cmp_name, t_trig=0.0, ctrl=ctrl,
+        return dict(gates=self._legs(hi, lo), trigger=cmp_name, t_trig=0.0, ctrl=ctrl,
                     notes=["VCO: f = %g Hz/V x V_ctrl (C_osc %g F, V_pp %g V); the instantaneous frequency follows "
                            "V_ctrl through the integrating ramp" % (self.f_scale, self.c_osc, self.v_pp)])
 
@@ -978,10 +1092,10 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     gate_nodes = dict(mod_out["gates"])
     gnames = _gate_names(ckt)
     rest = [g for g in gnames if g not in gate_nodes]
-    if isinstance(modulator, VCO):
-        for g in rest:
-            if not np.isscalar(gates.get(g, 0)):
-                raise ExportError("gate %s: a fixed-time schedule cannot be combined with a VCO" % g)
+    fixed_period = modulator is None or modulator.fixed_period
+    for g in rest:
+        if not fixed_period and not np.isscalar(gates.get(g, 0)):
+            raise ExportError("gate %s: a fixed-time schedule cannot be combined with a %s" % (g, type(modulator).__name__))
     ivals = schedule_intervals({g: v for g, v in gates.items() if g in rest}, T, rest)
     gate_nodes.update(emit_gates(b, T, ivals))
     edges = [t for iv in ivals.values() if not isinstance(iv, str) for a, w in iv for t in (a, a + w)]
@@ -1019,7 +1133,7 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     # the trigger is the modulator's own edge unless fixed-time gates run beside it (a VCO has no other period to lock to)
     pop = dict(pop or {}) if do_pop else None
     trigger, tt, npt = emit_analyses(b, T, tran=tran if do_tran else None, pop=pop, ac=dict(ac or {}) if do_ac else None,
-                                     own_trigger=mod_out if isinstance(modulator, VCO) or not rest else None,
+                                     own_trigger=None if rest and fixed_period else mod_out,
                                      t_trig=t_trig, edges=edges, npt=npt, options=options, prints=printed)
     convergence = (pop or {}).get("convergence")
     return Deck(b, T=T, t_trig=tt, analyses=[w for w, on in (("pop", do_pop), ("ac", do_ac), ("tran", do_tran)) if on],
@@ -1153,7 +1267,6 @@ def _parse_expr(expr):
         return list(expr.items())
     if isinstance(expr, (list, tuple)):
         return list(expr)
-    import pwlsim as P
     return parse_linear_terms(str(expr))
 
 
@@ -1558,131 +1671,6 @@ def run(deck, out_dir=None, timeout=600.0, exe=None, name="deck", raise_on_error
 
 
 # =============================================================================================================
-# pwlsim helpers (exact values of a pwlsim Result at arbitrary times)
-# =============================================================================================================
-def sample_clusters(t, T, rel=1e-15):
-    """SIMPLIS writes every switching instant as a cluster of samples (before / after, ~1e-21 s apart; several for
-    cascaded events).  Returns a list of (first index, last index) of the clusters (gaps < rel * T, or < 16 ulp of t:
-    late in a long transient the ~1e-21 s spacing is below the resolution of t: SIMPLIS then writes 0 ... 4 ulp)."""
-    t = np.asarray(t, float)
-    if len(t) < 2:
-        return []
-    gap = np.diff(t) < np.maximum(rel * T, 16.0 * np.spacing(np.abs(t[1:])))
-    out, j = [], 0
-    while j < len(gap):
-        if gap[j]:
-            k = j
-            while k < len(gap) and gap[k]:
-                k += 1
-            out.append((j, k))
-            j = k
-        else:
-            j += 1
-    return out
-
-
-class PwlGrid(object):
-    """exact pwlsim solution of a Result at the sample times t of a SIMPLIS table (pwlsim time, inside
-    [res.t0, res.t1]).  The full state z (states and inputs) at every time is computed once (Result.state_at), and an
-    output expression is then one product per piece (Result.values_at).
-    Event alignment (T given): SIMPLIS sample clusters (switching instants) and pwlsim piece boundaries are matched
-    one-to-one in time order within tol = max(tol_abs, tol_rel T) (defaults 1e-12 s, 5e-8 T: the two programs place
-    an event at slightly different times when their orbits differ slightly -- a crossing with a small rate, e.g. the
-    end of a reverse recovery at 20 mA, turns a 1e-8 relative orbit difference into a 1e-13 s time difference); a
-    matched cluster's first sample takes the pwlsim state at the end of the piece ending there (before the event),
-    its other samples the start of the last piece beginning there (after the event, cascades included).  Clusters
-    without a pwlsim event nearby (control-logic events) are evaluated at their times.  `aligned` / `unmatched` =
-    numbers of matched / other clusters, `max_offset` = largest |time difference| of a matched pair."""
-
-    def __init__(self, res, t, T=None, tol_abs=1e-12, tol_rel=5e-8):
-        self.res = res
-        t = np.atleast_1d(np.asarray(t, float))
-        self.t = t
-        n = len(t)
-        npcs = len(res.pieces)
-        tas = np.array([p.ta for p in res.pieces])
-        tbs = np.array([p.tb for p in res.pieces])
-        # piece index and a fixed state (piece end / start) for event-aligned samples
-        fixed = {}            # sample index -> (piece index, 'a' | 'b')
-        self.aligned, self.unmatched, self.max_offset = 0, 0, 0.0
-        if T is not None and npcs > 1:
-            bnd = np.unique(tas[1:])
-            tol = max(tol_abs, tol_rel * T)
-            used = np.zeros(len(bnd), dtype=bool)
-            jb = 0
-            for (j0, j1) in sample_clusters(t, T):
-                tc = 0.5 * (t[j0] + t[j1])
-                while jb < len(bnd) and (bnd[jb] < tc - tol or used[jb]):
-                    jb += 1
-                cand = [c for c in range(jb, len(bnd)) if bnd[c] <= tc + tol and not used[c]]
-                if not cand:
-                    self.unmatched += 1
-                    continue
-                c = min(cand, key=lambda q: abs(bnd[q] - tc))
-                used[c] = True
-                self.max_offset = max(self.max_offset, abs(bnd[c] - tc))
-                tb = bnd[c]
-                # piece ending at tb (before the first event at tb) and the last piece starting at tb
-                k_end = int(np.nonzero(tbs <= tb + 1e-300)[0][-1]) if np.any(tbs <= tb) else 0
-                starts = np.nonzero(tas == tb)[0]
-                k_start = int(starts[-1]) if len(starts) else min(k_end + 1, npcs - 1)
-                fixed[j0] = (k_end, "b")
-                for jj in range(j0 + 1, j1 + 1):
-                    fixed[jj] = (k_start, "a")
-                self.aligned += 1
-        self.k = np.clip(np.searchsorted(tas, t, side="right") - 1, 0, npcs - 1)
-        self.phases = np.minimum(np.maximum(t - tas[self.k], 0.0), (tbs - tas)[self.k])
-        for j, (k, side) in fixed.items():
-            self.k[j], self.phases[j] = k, tbs[k] - tas[k] if side == "b" else 0.0
-        self.Z = np.empty((n, res.net.N))
-        for k in np.unique(self.k):
-            m = self.k == k
-            self.Z[m] = res.state_at(res.pieces[k], self.phases[m])
-
-    def __call__(self, expr):
-        y = np.empty(len(self.t))
-        for k in np.unique(self.k):
-            m = self.k == k
-            y[m] = self.res.values_at(self.res.pieces[k], expr, self.phases[m], self.Z[m])
-        return y
-
-
-def pwl_eval(res, expr, t):
-    """exact value of a pwlsim output expression at the times t of a Result (see PwlGrid)"""
-    return PwlGrid(res, t)(expr)
-
-
-def pwl_state_at(res, t):
-    """exact pwlsim state vector at time t of a Result (see pwl_eval)"""
-    tas = np.array([p.ta for p in res.pieces])
-    k = int(np.clip(np.searchsorted(tas, t, side="right") - 1, 0, len(res.pieces) - 1))
-    p = res.pieces[k]
-    z = res.state_at(p, min(max(t - p.ta, 0.0), p.tb - p.ta))
-    return z[:res.net.n].copy()
-
-
-def _pwl_state_key_after(res, t, tol=None):
-    """(state vector, configuration key) of a Result just after time t, i.e. after every event at t (the last piece
-    starting within tol = 1e-12 T of t, else the piece containing t): the start of a pwlsim transient at t0 = t"""
-    tol = 1e-12 * float(res.span) if tol is None else tol
-    tas = np.array([p.ta for p in res.pieces])
-    near = np.nonzero(np.abs(tas - t) <= tol)[0]
-    if len(near):
-        k = int(near[-1])
-        tau = 0.0
-    else:
-        k = int(np.clip(np.searchsorted(tas, t, side="right") - 1, 0, len(res.pieces) - 1))
-        tau = min(max(t - res.pieces[k].ta, 0.0), res.pieces[k].tb - res.pieces[k].ta)
-    p = res.pieces[k]
-    z = res.state_at(p, tau)
-    return z[:res.net.n].copy(), p.key
-
-
-def _trapz(t, y):
-    return float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(t)))
-
-
-# =============================================================================================================
 # cross-check of a pwlsim steady state against SIMPLIS POP
 # =============================================================================================================
 EXPLAIN = {
@@ -1705,6 +1693,10 @@ EXPLAIN = {
     "digits": "SIMPLIS prints 7 significant digits in .t2/.f2 (relative rounding 5e-8 per sample); the exit state "
               ".init has 17 digits (used for the state comparison).",
 }
+
+
+def _trapz(t, y):
+    return float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(t)))
 
 
 def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", npt=20001, elements=None,
@@ -1734,7 +1726,6 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
     Returns a dict: states (+ states_skipped), quantities (+ quantities_skipped), I_o, waveforms, timing, deck / run
     summary, notes, explain (texts), plus the SimplisRun ('_run') and the pwlsim Result ('_res') (drop the '_' keys
     before json.dump)."""
-    import pwlsim as P
     steady_kw = dict(steady_kw or {})
     export_kw = dict(export_kw or {})
     run_kw = dict(run_kw or {})
@@ -1834,7 +1825,6 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
     p_in_ref = sum(max(-res.power(e.name), 0.0) for e in ckt.elements if e.kind in ("V", "I")) or 1.0
     # circuit scales (floors of the relative measures: signals at rounding level are compared to 1e-9 of these)
     v_cols = [i for i, nme in enumerate(w.names) if nme.startswith("V(")]
-    i_cols = [i for i, nme in enumerate(w.names) if nme.startswith("I(")]
     V_scale = float(np.max(np.abs(w.data[:, v_cols]))) if v_cols else 1.0
     I_scale = float(np.max([res.rms(e.name + ".i") for e in ckt.elements if e.kind not in ("K", "XF")] or [1.0]))
     out["scales"] = dict(V=V_scale, I=I_scale, P=p_in_ref, floor=1e-9)
@@ -2010,20 +2000,7 @@ def modulator_schedule(mod, value=None):
     """(T, gates) of the pwlsim schedule that `mod` produces at the control value `value` (default: its operating
     point): PWM -> pwlsim.pwm, PhaseShift -> pwlsim.fullbridge(shift = phi T/2), VCO -> fullbridge / halfbridge at
     T = 1/f"""
-    import pwlsim as P
-    if isinstance(mod, PWM):
-        d = mod.duty if value is None else float(value)
-        return mod.T, P.pwm(mod.T, d, mod.dead, mod.phase, mod.hi, mod.lo)
-    if isinstance(mod, PhaseShift):
-        ph = mod.phi if value is None else float(value)
-        return mod.T, P.fullbridge(mod.T, 0.5, mod.dead, ph * mod.T / 2.0, mod.names)
-    if isinstance(mod, VCO):
-        f = mod.f if value is None else float(value)
-        T = 1.0 / f
-        if mod.bridge == "full":
-            return T, P.fullbridge(T, 0.5, mod.dead, 0.0, mod.names)
-        return T, P.halfbridge(T, 0.5, mod.dead, 0.0, mod.names[:2])
-    raise SimplisError("unknown modulator %r" % (mod,))
+    return mod.schedule(value)
 
 
 def _merge_gates(base, extra):
@@ -2065,8 +2042,8 @@ def small_signal(ckt, modulator, outputs, f1, f2, n=10, gates=None, inputs=None,
         raise ExportError("small_signal: prints must be 'all' or 'outputs'")
     export_kw = dict(export_kw or {})
     inputs = list(inputs or [modulator.ctrl])
-    T, g_mod = modulator_schedule(modulator)
-    gates = _merge_gates({k: v for k, v in (gates or {}).items() if k not in modulator.gates()}, {})
+    T = modulator.T
+    gates = {k: v for k, v in (gates or {}).items() if k not in modulator.gates()}
     out = dict(f=None, H={}, H_direct={}, H_volt={}, gain={}, unit={}, runs={}, decks={}, timing={},
                probes={})
     prb = {}
@@ -2143,7 +2120,7 @@ def pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, stead
     _refuse_triggers(sim, "pwl_fd_gain")
     steady_kw = dict(steady_kw or {})
     base = {k: v for k, v in (gates or {}).items() if k not in modulator.gates()}
-    T0, g0 = modulator_schedule(modulator)
+    T0, g0 = modulator.schedule()
     g0 = _merge_gates(base, g0)
     if res0 is None:
         sim.set_timing(T0, g0)
@@ -2160,11 +2137,10 @@ def pwl_fd_gain(sim, modulator, expr, h, value=None, res0=None, line=None, stead
                 return fd_gain(fun, float(sim.ckt[line].val), h, levels=levels)
         finally:
             sim.set_timing(T0, g0)
-    x0v = (modulator.duty if isinstance(modulator, PWM) else modulator.phi if isinstance(modulator, PhaseShift)
-           else modulator.f) if value is None else value
+    x0v = modulator.value if value is None else value
 
     def fun(v):
-        T, g = modulator_schedule(modulator, v)
+        T, g = modulator.schedule(v)
         sim.set_timing(T, _merge_gates(base, g))
         r = sim.steady_state(start=res0.start_state, **steady_kw)
         return r.avg(expr)
@@ -2232,11 +2208,10 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
     pwlsim run (else PWLSIM_PRECISION, else InputError).
     Returns dict(t (period ends after the step), avg_simplis, avg_simplis_trapz, avg_simplis_probe, avg_pwl, dev
     (max |difference| / |final change|), final change, t_trig, the SimplisRun)."""
-    import pwlsim as P
     export_kw = dict(export_kw or {})
     steady_kw = dict(steady_kw or {})
     inp = inp or modulator.ctrl
-    T0, g0 = modulator_schedule(modulator)
+    T0, g0 = modulator.schedule()
     gg = {k: v for k, v in (gates or {}).items() if k not in modulator.gates()}
     if res0 is not None:
         _refuse_triggers(getattr(res0, "sim", None), "step_compare (res0)")
@@ -2245,10 +2220,8 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
         res0 = sim.steady_state(**steady_kw)
     # new schedule after the step
     if inp == modulator.ctrl:
-        v0 = (modulator.duty if isinstance(modulator, PWM) else modulator.phi if isinstance(modulator, PhaseShift)
-              else modulator.f)
-        T1, g1 = modulator_schedule(modulator, v0 + delta)
-        dv_ctrl = delta / (modulator.f_scale if isinstance(modulator, VCO) else 1.0)
+        T1, g1 = modulator.schedule(modulator.value + delta)
+        dv_ctrl = delta / modulator.gain
         line = None
     else:
         T1, g1 = T0, g0
@@ -2285,7 +2258,7 @@ def step_compare(ckt, modulator, delta, expr, n_before=2, n_after=40, gates=None
                           "is not supported" % (T0, T1, tt))
     g_new = _merge_gates(gg, g1)
     if tt:
-        start = dict(zip(("x0", "key0"), _pwl_state_key_after(res0, res0.t0 + tt)))
+        start = dict(zip(("x0", "key0"), state_key_after(res0, res0.t0 + tt)))
         g_new = _shift_schedule(g_new, -tt)
     else:
         start = dict(start=res0.start_state)
@@ -2396,101 +2369,6 @@ def export_design(ckt, T, gates, path, analysis="pop+tran", modulator=None, x0=N
 # =============================================================================================================
 # independent time-domain reference of a small-signal response (pwlsim, sinusoidal control)
 # =============================================================================================================
-def _solve_mono(fun, lo, hi, tol):
-    """root of an increasing function on [lo, hi] (bisection + secant)"""
-    flo, fhi = fun(lo), fun(hi)
-    if flo > 0 or fhi < 0:
-        raise SimplisError("edge equation not bracketed")
-    for _ in range(200):
-        m = lo - flo * (hi - lo) / (fhi - flo) if fhi != flo else 0.5 * (lo + hi)
-        if not lo < m < hi:
-            m = 0.5 * (lo + hi)
-        fm = fun(m)
-        if fm > 0:
-            hi, fhi = m, fm
-        else:
-            lo, flo = m, fm
-        if hi - lo <= tol:
-            break
-    return 0.5 * (lo + hi)
-
-
-def _modulated_edges(mod, u, n_per, line=False):
-    """global gate on-intervals {gate: [(t_on, t_off)]} and the period starts t_k (k = 0..n_per) that the SIMPLIS
-    modulator produces for the control waveform u(t) (exact equivalents of the deck's comparators / VCO)"""
-    ints = {}
-    if isinstance(mod, VCO):
-        f0 = mod.f
-        T0 = 1.0 / f0
-        # phase F(t) = int_0^t f(s) ds by adaptive quadrature of u (frequency in Hz); edges at F = k/2
-        tk = [0.0]
-        hk = []
-        t = 0.0
-        F = 0.0
-        tol = 1e-15 * T0
-        for k in range(n_per):
-            for target, store in ((k + 0.5, hk), (k + 1.0, tk)):
-                def g(tq, t_=t, F_=F):
-                    # F(tq) - target with 8-point Gauss-Legendre over [t_, tq]
-                    xg, wg = np.polynomial.legendre.leggauss(8)
-                    mid, half = 0.5 * (tq + t_), 0.5 * (tq - t_)
-                    return F_ + half * float(np.sum(wg * u(mid + half * xg))) - target
-                tq = _solve_mono(g, t, t + T0, tol)
-                xg, wg = np.polynomial.legendre.leggauss(8)
-                mid, half = 0.5 * (tq + t), 0.5 * (tq - t)
-                F = F + half * float(np.sum(wg * u(mid + half * xg)))
-                t = tq
-                store.append(tq)
-        d = mod.dead
-        a_hi = [(tk[k] + d, hk[k]) for k in range(n_per)]
-        a_lo = [(hk[k] + d, tk[k + 1]) for k in range(n_per)]
-        nm = mod.names
-        if mod.bridge == "full":
-            ints = {nm[0]: a_hi, nm[1]: a_lo, nm[2]: a_lo, nm[3]: a_hi}
-        else:
-            ints = {nm[0]: a_hi, nm[1]: a_lo}
-        return ints, np.array(tk)
-    T = mod.T
-    tk = np.arange(n_per + 1) * T
-    if isinstance(mod, PWM):
-        # the ramp restarts at s_k = t_k + phase (SAW DELAY = phase mod T); trailing edge where (t - s_k)/T = u(t)
-        # (comparator q = V_ctrl > ramp); the cycle k = -1 that started before t = 0 covers [0, s_0)
-        phase = mod.phase % T
-        hi, lo = [], []
-        for k in range(-1 if phase > 0.0 else 0, n_per):
-            s = k * T + phase
-            te = _solve_mono(lambda tq: (tq - s) / T - u(tq), s, s + T, 1e-15 * T)
-            hi.append((s + mod.dead, te))
-            lo.append((te + mod.dead, s + T))
-        ints = {}
-        if mod.hi is not None:
-            ints[mod.hi] = hi
-        if mod.lo is not None:
-            ints[mod.lo] = lo
-        return ints, tk
-    if isinstance(mod, PhaseShift):
-        s0 = mod.phi * T / 2.0
-        d_r = (T / 2.0 - s0 - T / 4.0) % T
-        nm, d = mod.names, mod.dead
-        e1, e2 = [], []
-        for k in range(n_per):
-            # ramp r(t) = ((t - d_r) mod T)/T crosses L1 = 1/4 - (phi(t) - phi0)/2 and L2 = L1 + 1/2
-            for lev, store in ((0.25, e1), (0.75, e2)):
-                # bracket +-0.2 T around the nominal edge: ramp levels lev +- 0.2 stay inside one ramp segment
-                a = tk[k] + ((d_r + lev * T - tk[k]) % T) - 0.2 * T
-                fun = (lambda tq, lev_=lev: ((tq - d_r) % T) / T - (lev_ - 0.5 * (u(tq) - mod.phi)))
-                store.append(_solve_mono(fun, a, a + 0.4 * T, 1e-15 * T))
-        a_hi = [(tk[k] + d, tk[k] + T / 2.0) for k in range(n_per)]
-        a_lo = [(tk[k] + T / 2.0 + d, tk[k + 1]) for k in range(n_per)]
-        b_hi = [(e1[k] + d, e2[k]) for k in range(n_per)]
-        b_lo = [(e2[k] + d, e1[k + 1] if k + 1 < n_per else e1[k] + T) for k in range(n_per)]
-        # before the first rising edge of leg B: the low side was on since the previous fall (steady state)
-        b_lo.insert(0, (e2[0] + d - T, e1[0]))
-        ints = {nm[0]: a_hi, nm[1]: a_lo, nm[2]: b_hi, nm[3]: b_lo}
-        return ints, tk
-    raise SimplisError("unknown modulator")
-
-
 def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n_meas=2, nsamp=8, line=None,
                       steady_kw=None):
     """complex response of the pwlsim circuit at f_m = f_sw / N to the control u(t) = u0 + amp sin(2 pi f_m t)
@@ -2501,11 +2379,10 @@ def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n
     modulation cycle, so the window holds whole periods and whole cycles), U = -j amp.  An independent check of
     SIMPLIS-FX at the excitation frequency (to O(amp^2)).  A Simulator with state triggers is refused (ExportError).
     Returns dict(f_m, H, n_periods, cpu_s)."""
-    import pwlsim as P
     _refuse_triggers(sim, "pwl_sine_response")
     steady_kw = dict(steady_kw or {})
     base = {k: v for k, v in (gates or {}).items() if k not in mod.gates()}
-    T0, g0 = modulator_schedule(mod)
+    T0, g0 = mod.schedule()
     f_sw = 1.0 / T0
     f_m = f_sw / float(N)
     w = 2 * math.pi * f_m
@@ -2513,14 +2390,14 @@ def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n
     if res0 is None:
         sim.set_timing(T0, _merge_gates(base, g0))
         res0 = sim.steady_state(**steady_kw)
-    u0 = (mod.duty if isinstance(mod, PWM) else mod.phi if isinstance(mod, PhaseShift) else mod.f)
+    u0 = mod.value
     t_start = time.perf_counter()
     if line is None:
         def u(t):
             return u0 + amp * np.sin(w * np.asarray(t, float))
-        ints, tk = _modulated_edges(mod, u, n_per)
+        ints, tk = mod.edges(u, n_per)
     else:
-        ints, tk = _modulated_edges(mod, lambda t: u0 + 0.0 * np.asarray(t, float), n_per)
+        ints, tk = mod.edges(lambda t: u0 + 0.0 * np.asarray(t, float), n_per)
         v_line = float(sim.ckt[line].val)
     x, key = res0.x0, res0.key_start
     acc = 0.0 + 0.0j
@@ -2560,7 +2437,7 @@ def simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None,
                           method="probe"):
     """SIMPLIS *transient* response at f_m = f_sw / N to the control u(t) = u0 + amp sin(2 pi f_m t): a SIN source
     in series with the modulator's control input, the transient started from the periodic state at t = 0 (res.x0 of
-    the pwlsim steady state under modulator_schedule(mod) merged with the fixed gates, or x0), H = 2 c / (-j amp),
+    the pwlsim steady state under mod.schedule() merged with the fixed gates, or x0), H = 2 c / (-j amp),
     c = Fourier coefficient of expr at f_m over n_meas whole modulation cycles after t_settle (rounded up to whole
     cycles; default 10 cycles).  SIMPLIS's exact time-domain engine, independent of SIMPLIS-FX: the check of
     README sec. 6.6 without a pwlsim transient (to O(amp^2); compare two amplitudes).
@@ -2574,7 +2451,7 @@ def simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None,
         raise ExportError("simplis_sine_response: amp must be > 0")
     if method not in ("probe", "trapezoid"):
         raise ExportError("method must be 'probe' or 'trapezoid'")
-    T0, g_mod = modulator_schedule(mod)
+    T0, g_mod = mod.schedule()
     fixed = {k: v for k, v in (gates or {}).items() if k not in mod.gates()}
     f_m = 1.0 / T0 / float(N)
     Tm = 1.0 / f_m

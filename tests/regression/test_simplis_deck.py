@@ -44,6 +44,7 @@ for _k in ("MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
 import numpy as np                   # noqa: E402
 import pwlsim as P                   # noqa: E402
 from pwlx import simplis_bridge as SB          # noqa: E402
+from pwlx.evaluate import state_key_after      # noqa: E402
 from tests.support.circuits import all_kinds    # noqa: E402
 from tests.support.paths import remove_tree      # noqa: E402
 from tests.support.util import check, check_true, RESULTS, skip, TP     # noqa: E402
@@ -293,7 +294,7 @@ def part_a():
     ck = buck(D)
     resB = P.Simulator(ck, TB, P.pwm(TB, D, 0.0, ph, "g1", "g2")).steady_state()
     resA = P.Simulator(ck, TB, P.pwm(TB, D, 0.0, 0.0, "g1", "g2")).steady_state()
-    xs, ks = SB._pwl_state_key_after(resB, resB.t0 + ph)
+    xs, ks = state_key_after(resB, resB.t0 + ph)
     sc = np.maximum(np.abs(resA.x0), 1e-3)
     check("state after t_trig of the phase-0.3T orbit = start of the phase-0 orbit", float(np.max(np.abs(xs - resA.x0)
                                                                                               / sc)), 0.0, atol=1e-9)

@@ -142,8 +142,8 @@ require(name: str);  skip_reason(name: str) -> 'str | None';  version(name: str,
 ## pwlx.simplis_bridge
 
 The SIMPLIS tool layer under `pwlx.netlist.write_simplis` (both fill one `pwlx.simplis.cards.DeckBuilder`): deck export, running
-the solver, reading its tables, comparison with the engine. Its `ExportError` is the bridge's own (a `SimplisError`), not `pwlx.netlist.ExportError`. Signatures
-below; the docstrings are the specification.
+the solver, reading its tables, comparison with the engine. Its `ExportError` is the bridge's own (a `SimplisError`), not `pwlx.netlist.ExportError`. `sample_clusters`, `PwlGrid`,
+`pwl_eval` and `pwl_state_at`, which only evaluate an engine result, are defined in `pwlx.evaluate`. Signatures below; the docstrings are the specification.
 
 ```python
 SimplisError();  ExportError();  SolverError(msg, run=None);  SolverNotFound();  solver_path(exe=None);  available(exe=None);  fnum(x)
@@ -151,7 +151,7 @@ Deck(b, **kw)
   .write(path)  .node_column(node)  .column_aliases(node)  .summary()
 diode_vpwlr(vf, ron, roff, r_min=1e-06, r_max=1000000000000.0);  consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False, precision=None);  schedule_intervals(gates, T, gate_names)
 Modulator()
-  .gates()  .ctrl  .gain
+  .gates()  .schedule(value=None)  .edges(u, n_per)  .ctrl  .value  .gain  .fixed_period
 PWM(T, duty, hi='g1', lo='g2', dead=0.0, phase=0.0, ctrl='duty', hyst=1e-09, hyst_comp=True)
   .gates()  .emit(b, ac=False, step=None, sine=None)
 PhaseShift(T, phi, names=('g1', 'g2', 'g3', 'g4'), dead=0.0, ctrl='phi', hyst=1e-09, hyst_comp=True)
@@ -183,7 +183,7 @@ simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_s
 - `diode_vpwlr`: VPWLR two-segment model of pwlsim's diode: off `i = v / r_off`, on `i = (v - v_F) / r_on`.
 - `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`; `export`, `cross_check`, `step_compare` and `consistent_start` build their `Simulator` with `precision` (else that of the `sim` given, else `PWLSIM_PRECISION`, else `InputError`).
 - `schedule_intervals`: `{gate: 'const0' | 'const1' | [(t_on, width), ...]}` with pwlsim's own reading of the schedule (intervals modulo T, edges within 1e-12 T snapped together).
-- `Modulator`: base class: `emit(b, ac, step, sine)` writes its cards into the `DeckBuilder` `b` and returns `dict(gates={gate: node}, trigger, t_trig, ctrl, notes)`; `ctrl` names its control input, `gain` is its variable per volt; the deck's one POP trigger is `trigger` (a comparator of the modulator) or a comparator on the 0/5 V node `trigger_node`, and a clock of its own when fixed-time gates run beside the modulator (not beside a `VCO`).
+- `Modulator`: base class: `emit(b, ac, step, sine)` writes its cards into the `DeckBuilder` `b` and returns `dict(gates={gate: node}, trigger, t_trig, ctrl, notes)`; `schedule(value)` is the pwlsim schedule `(T, gates)` at a control value, `edges(u, n_per)` the on-intervals and period starts for a control waveform `u(t)`; `ctrl` names the control input, `value` is its variable at the operating point, `gain` that variable per volt, `fixed_period` whether the period stays when it moves; the deck's one POP trigger is `trigger` (a comparator of the modulator) or a comparator on the 0/5 V node `trigger_node`, and a clock of its own when fixed-time gates run beside the modulator (not beside a `VCO`).
 - `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`; `V` / `I` sources are written as DC values: a time-varying source, a block, a carrier or a discrete element of the circuit raises `ExportError` naming it. An input (the control of the modulator or a `V` source) takes an AC source (`ac_input`), a step (`step`) or a sine (`sine=dict(input=, amplitude=, frequency=)`) in series; an unknown input is refused. A nonzero value below `1e-99` is refused, a computed start state below it is 0.
 - `Deck`: `cards` is the `pwlx.simplis.cards.DeckBuilder` that holds the cards; `text` and `sha256` are made from it when first read.
 - `read_table`: SIMPLIS text table (.t2 transient / POP, .f2 AC) -> `dict(kind, names, data (npts x nvars+1), header)`.
