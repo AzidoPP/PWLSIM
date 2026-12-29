@@ -85,8 +85,8 @@ struct Evaluation {
     int32_t status = ST_SINGULAR;
     std::shared_ptr<const Alg> a;
     std::vector<double> zc;
+    // the verdicts of the pairs: +1 consistent, -1 violated, 0 resting on its threshold; the level that decided
     std::vector<int32_t> sign, level;
-    std::vector<double> exit;
     bool projected = false;        // zc is not the state itself: the constraints of a do not hold there
     Behind behind;
 };
@@ -144,132 +144,195 @@ struct Cycle {
     ConfigKey singular;
 };
 
-// The pair incoming state and the candidate's rows from the exact stamps (pairs) determine its right-hand signs.
-void physical_verdicts(const InstantProblem& problem, const ConfigKey& key, const PairOperator& generator,
-                       const PairMatrix& Y, const Behind* behind, const std::vector<int32_t>* resolution, Evaluation& ev) {
-    const PairMatrix& M = generator.rows;
-    const auto& net = *problem.net;
-    const int32_t N = net.N, nd = net.nd, n = net.n;
-    const auto& state = *problem.precise_z;
-    // behind transients the guard that located the crossing is not on zero any more (a diode of small resistance between two
-    // capacitors carries their charging current then), and the slow motion lags by up to the time resolution
-    const auto* roots = behind ? nullptr : problem.root_diodes;
-    const double time_tol = behind || problem.precise_crossing ? problem.time_tol : 0.0;
-    ev.sign.assign(nd, 0);
-    ev.level.assign(nd, N + 1);
-    ev.exit.assign(nd, INF);
-    // the bands of the pair state, below; envelope: pair_envelope
-    PairState field = state;
-    std::vector<double> envelope(N);
-    pair_envelope(net, state.hi.data(), envelope.data());
-    PairMatrix rows(nd, N);
-    for (int32_t j = 0; j < nd; ++j) {
-        const int32_t sw = net.nsw + j;
-        const bool on = key[sw] != 0;
-        const int32_t r = on ? net.swl_irow[sw] : net.swl_vrow[sw];
-        for (int32_t i = 0; i < N; ++i) {
-            rows.hi(j, i) = on ? Y.hi(r, i) : -Y.hi(r, i);
-            rows.lo(j, i) = on ? Y.lo(r, i) : -Y.lo(r, i);
-        }
-        if (!on) pair_accumulate(rows.hi(j, n + net.ic), rows.lo(j, n + net.ic), net.d_vf[j], 0.0);
-        if (on && net.d_xq[j] >= 0 &&
-            state.hi[net.d_xq[j]] > (problem.viq ? CIRCUIT_SCALE_FLOOR * problem.viq[2] : 0)) {
-            ev.sign[j] = 1;
-            ev.level[j] = 0;
-        }
-    }
-    // a root (a pair whose guard located the crossing), read through a candidate's own rows: at its threshold to
-    // LCP_ARITH_FACTOR N eps of its scale (the binary64 evaluation bound of the guard rows the location used)
-    const double root_error = LCP_ARITH_FACTOR * N * MACHINE_EPSILON;
-    int32_t contact = -1;
-    // a diode that interrupts a winding, or closes a loop of capacitors, adds a constraint to those of the configuration left:
-    // its voltage (its current) jumps at the crossing and is judged by its value.  One that releases a winding takes one away:
-    // its current leaves zero at the rate (v - vf) / L, on zero as v - vf is
-    auto constraints = [](const Alg& a) { return a.cons.any() ? a.cons.x.rows : 0; };
-    const int32_t added = roots && problem.contact_key
-                              ? constraints(*ev.a) - constraints(*problem.cache->lookup(*problem.contact_key)) : 0;
-    const int32_t root_levels = added < 0 ? 2 : 1;
-    if (roots && problem.contact_key && roots->size() == 1 && added == 0) {
-        const int32_t diode = roots->front(), sw = net.nsw + diode;
-        const auto& incoming = problem.contact_key->vals;
-        bool common = key.vals == incoming;
-        if (!common && std::equal(key.vals.begin(), key.vals.begin() + sw, incoming.begin()) &&
-            std::equal(key.vals.begin() + sw + 1, key.vals.end(), incoming.begin() + sw + 1)) {
-            // At zero current the conducting law gives v=vf. The blocking law
-            // shares that point for zero vf or infinite blocking resistance.
-            common = net.d_vf[diode] == 0.0 || std::any_of(net.diag_elements.begin(), net.diag_elements.end(),
-                [sw](const auto& el) { return el.swl_idx == sw && std::isinf(el.roff); });
-        }
-        if (common) contact = diode;
-    }
-    // level k: 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z) (the pair state carries a few units of PAIR_UNIT of its largest
-    // energy-coordinate component in every component, every product adds PAIR_UNIT per term); level 0 at a located
-    // crossing also the time resolution of the instant,
-    // min(|slope| time_tol, 1e-6 of the circuit's current / voltage scale), as for binary64 states: a pair that reaches
-    // its threshold within the timing tolerance of the crossing is decided at it by its derivatives (none at a scheduled
-    // instant, whose time is exact, and for a pair at the resolution 'exact' or 'window', whose crossing is a separate
-    // instant)
-    auto read = [&](const PairState& f, const std::vector<double>& env, std::vector<double>& values,
-                    std::vector<double>& scales) {
-        values.assign(nd, 0.0);
-        scales.assign(nd, 0.0);
-        for (int32_t j = 0; j < nd; ++j) {
-            double low;
-            pair_dot(rows.hi.row(j), rows.lo.row(j), f.hi.data(), f.lo.data(), N, values[j], low);
-            for (int32_t i = 0; i < N; ++i) scales[j] += std::abs(rows.hi(j, i)) * env[i];
-        }
-    };
-    auto advance = [&](const PairState& f, const std::vector<double>& env, PairState& next,
-                       std::vector<double>& upper) {
-        next = PairState(N);
-        upper.assign(N, 0.0);
-        pair_apply(generator, n, N, f.hi.data(), f.lo.data(), next.hi.data(), next.lo.data());
-        for (int32_t i = 0; i < n; ++i)
-            for (int32_t j = 0; j < N; ++j) upper[i] += std::abs(M.hi(i, j)) * env[j];
-    };
-    std::vector<double> values, scales, next_values, next_scales;
-    read(field, envelope, values, scales);
-    for (int32_t k = 0; k <= N; ++k) {
-        bool tied = false;
-        PairState next;
-        std::vector<double> upper;
-        const bool more = k < N;
-        if (more) {
-            advance(field, envelope, next, upper);
-            read(next, upper, next_values, next_scales);
-        }
-        for (int32_t j = 0; j < nd; ++j) {
-            if (ev.sign[j]) continue;
-            if (k == 0 && j == contact) {
-                tied = true;
-                continue;
-            }
-            const bool root = k < root_levels && roots && std::find(roots->begin(), roots->end(), j) != roots->end();
-            double band = (root ? root_error : 4.0 * N * PAIR_UNIT * (k + 1)) * scales[j];
-            if (k == 0 && more && !(resolution && !resolution->empty() && (*resolution)[j])) {
-                const double cap = problem.viq ? 1e-6 * (key[net.nsw + j] ? problem.viq[1] : problem.viq[0]) : 0.0;
-                band += std::min(std::abs(next_values[j]) * time_tol, cap);
-            }
-            if (k == 0 && behind) band += (key[net.nsw + j] ? behind->current : behind->voltage)[j];
-            if (std::abs(values[j]) > band) {
-                ev.sign[j] = values[j] > 0 ? 1 : -1;
-                ev.level[j] = k;
-            } else {
-                tied = true;
-            }
-        }
-        if (!tied || !more) break;
-        field = std::move(next);
-        envelope.swap(upper);
-        values.swap(next_values);
-        scales.swap(next_scales);
+// Two readings give the pairs of a configuration level by level: the values y^(k) = c M^k z of their basic variables, their bands,
+// and whether a violation counts as resting all the same.  judge decides the pairs `open` on one of them: a conducting diode with
+// stored charge is consistent, every other pair takes the sign of its first value outside its band; one without any rests on
+// its threshold (sign 0)
+struct Reading {
+    double value = 0.0, band = 0.0;
+};
+
+template <class PairReading>
+void judge(const CompiledNet& net, const ConfigKey& key, const double* viq, const double* z, PairReading& reading,
+           std::vector<int32_t> open, Evaluation& ev) {
+    std::erase_if(open, [&](int32_t j) {
+        const bool recovering = key[net.nsw + j] && net.d_xq[j] >= 0 && z[net.d_xq[j]] > CIRCUIT_SCALE_FLOOR * viq[2];
+        if (recovering) ev.sign[j] = 1;
+        return recovering;
+    });
+    for (int32_t level = 0;; ++level) {
+        std::erase_if(open, [&](int32_t j) {
+            const Reading y = reading.at(j);
+            if (!(std::abs(y.value) > y.band)) return false;
+            ev.sign[j] = y.value > 0.0 ? 1 : reading.rests(j, y.value) ? 0 : -1;
+            ev.level[j] = level;
+            return true;
+        });
+        if (open.empty() || level == net.N) return;
+        reading.advance();
     }
 }
 
+// The pairs of configuration a at the binary64 state z.  Bands: level 0 InstantBands, at the resolution 'exact' the arithmetic
+// bound; levels >= 1 the rounding band (or the arithmetic bound).  generator, state: the derivatives M^k z in pair arithmetic on
+// the unrounded state with the generator from the exact stamps, in place of the binary64 one on z
+class Binary64Reading {
+public:
+    Binary64Reading(const CompiledNet& net, const Alg& a, const double* viq, double time_tol, const double* z,
+                    const std::vector<int32_t>& resolution, const Behind* floors = nullptr, const PairOperator* generator = nullptr,
+                    const PairState* state = nullptr)
+        : net_(net), a_(a), time_tol_(time_tol), z_(z), resolution_(resolution), generator_(generator),
+          pair_(generator ? net.n : 0), pair_next_(generator ? net.n : 0),
+          rate_(generator ? rate_on(*generator, *state) : flow_rate(a, z)), next_(rate_.size()), room_(net.nd),
+          bands_(a, viq, time_tol, z, rate_, floors) {}
+
+    Reading at(int32_t j) {
+        const bool on = a_.key[net_.nsw + j] != 0, exact = resolved(j) == RES_EXACT;
+        const double *row = (on ? a_.Ydi : a_.Ydv).row(j), *size = (on ? a_.Ydi_abs : a_.Ydv_abs).row(j);
+        const int32_t count = level_ ? net_.n : net_.N;
+        const double* x = level_ ? rate_.data() : z_;
+        const double y = dot_n(count, row, x);
+        Reading out{on ? y : -y, 0.0};
+        if (exact || level_)
+            out.band = (exact ? LCP_ARITH_FACTOR * net_.N * MACHINE_EPSILON : RESOLUTION_RELATIVE_TOLERANCE) * abs_dot_n(count, size, x);
+        else
+            out.band = on ? bands_.current(j) : bands_.voltage(j);
+        if (!level_) room_[j] = std::max(out.value + out.band, 0.0);
+        return out;
+    }
+
+    // a violation at a derivative, of a pair at the resolution 'window', that needs longer to leave the band of the value
+    bool rests(int32_t j, double value) const {
+        if (!level_ || resolved(j) != RES_WINDOW) return false;
+        double factorial = 1.0;
+        for (int32_t q = 2; q <= level_; ++q) factorial *= q;
+        const double leaves = std::pow(factorial * room_[j] / -value, 1.0 / level_);
+        return !std::isfinite(leaves) || leaves >= LCP_WINDOW_FACTOR * time_tol_;
+    }
+
+    void advance() {
+        if (level_++ == 0) return;                                  // the first derivative stands
+        const int32_t n = net_.n;
+        if (generator_) {
+            pair_apply(*generator_, n, n, pair_.hi.data(), pair_.lo.data(), pair_next_.hi.data(), pair_next_.lo.data());
+            std::swap(pair_, pair_next_);
+            std::copy(pair_.hi.begin(), pair_.hi.end(), rate_.begin());
+        } else if (n > 0) {
+            BlasLapack::instance().gemv(false, n, n, 1.0, a_.A.ptr(), rate_.data(), 0.0, next_.data());
+            rate_.swap(next_);
+        }
+    }
+
+private:
+    std::vector<double> rate_on(const PairOperator& generator, const PairState& state) {
+        pair_apply(generator, net_.n, net_.N, state.hi.data(), state.lo.data(), pair_.hi.data(), pair_.lo.data());
+        return pair_.hi;
+    }
+    int32_t resolved(int32_t j) const { return resolution_.empty() ? RES_INSTANT : resolution_[j]; }
+    const CompiledNet& net_;
+    const Alg& a_;
+    double time_tol_;
+    const double* z_;
+    const std::vector<int32_t>& resolution_;
+    const PairOperator* generator_;
+    PairState pair_, pair_next_;                     // M^level z (level >= 1) in pair arithmetic, with a generator
+    std::vector<double> rate_, next_;                // M^level z (level >= 1)
+    std::vector<double> room_;                       // the distance of the values from the far side of their bands
+    InstantBands bands_;
+    int32_t level_ = 0;
+};
+
+// The pairs of the configuration `key` at an unrounded state, through its rows from the exact stamps.  Bands: level k
+// 4 N PAIR_UNIT (k + 1) |row| |M|^k envelope(z) (the pair state carries a few units of PAIR_UNIT of its largest energy-coordinate
+// component in every component, every product adds PAIR_UNIT per term); level 0 at a located crossing also the time resolution of
+// the instant as for the binary64 state: a pair that reaches its threshold within the timing tolerance of the crossing is decided
+// at it by its derivatives (none at a scheduled instant, whose time is exact, and for a pair at the resolution 'exact' or
+// 'window', whose crossing is a separate instant); behind transients also what they leave (behind).  A root (a pair whose guard
+// located the crossing), read through a candidate's own rows, is at its threshold to LCP_ARITH_FACTOR N eps of its scale (the
+// binary64 evaluation bound of the guard rows the location used)
+class UnroundedReading {
+public:
+    // root_levels: the levels at which a root is on its threshold; contact: a pair on its threshold exactly (-1: none)
+    UnroundedReading(const CompiledNet& net, const ConfigKey& key, const PreciseRows& rows, const PairState& z, const double* viq,
+                     double time_tol, const std::vector<int32_t>& resolution, const Behind* behind, const std::vector<int32_t>& roots,
+                     int32_t root_levels, int32_t contact)
+        : net_(net), key_(key), generator_(*rows.first), viq_(viq), time_tol_(time_tol), resolution_(resolution), behind_(behind),
+          roots_(roots), root_levels_(root_levels), contact_(contact), rows_(net.nd, net.N), z_(z), next_(net.N), size_(net.N),
+          next_size_(net.N) {
+        const PairMatrix& Y = *rows.second;
+        for (int32_t j = 0; j < net.nd; ++j) {
+            const int32_t sw = net.nsw + j;
+            const bool on = key[sw] != 0;
+            const int32_t r = on ? net.swl_irow[sw] : net.swl_vrow[sw];
+            for (int32_t i = 0; i < net.N; ++i) {
+                rows_.hi(j, i) = on ? Y.hi(r, i) : -Y.hi(r, i);
+                rows_.lo(j, i) = on ? Y.lo(r, i) : -Y.lo(r, i);
+            }
+            if (!on) pair_accumulate(rows_.hi(j, net.n + net.ic), rows_.lo(j, net.n + net.ic), net.d_vf[j], 0.0);
+        }
+        pair_envelope(net, z.hi.data(), size_.data());
+        differentiate();
+    }
+
+    Reading at(int32_t j) const {
+        if (level_ == 0 && j == contact_) return {0.0, INF};
+        const bool root = level_ < root_levels_ && std::find(roots_.begin(), roots_.end(), j) != roots_.end();
+        double scale = 0.0;
+        for (int32_t i = 0; i < net_.N; ++i) scale += std::abs(rows_.hi(j, i)) * size_[i];
+        Reading out{value(j, z_), (root ? LCP_ARITH_FACTOR * net_.N * MACHINE_EPSILON : 4.0 * net_.N * PAIR_UNIT * (level_ + 1)) * scale};
+        if (level_ == 0) {
+            const bool on = key_[net_.nsw + j] != 0;
+            if (resolution_.empty() || resolution_[j] == RES_INSTANT)
+                out.band += std::min(std::abs(value(j, next_)) * time_tol_, INSTANT_BAND_CAP * viq_[on]);
+            if (behind_) out.band += (on ? behind_->current : behind_->voltage)[j];
+        }
+        return out;
+    }
+
+    bool rests(int32_t, double) const { return false; }
+
+    void advance() {
+        if (level_++ > 0) differentiate();
+        std::swap(z_, next_);
+        std::swap(size_, next_size_);
+    }
+
+private:
+    double value(int32_t j, const PairState& z) const {
+        double high, low;
+        pair_dot(rows_.hi.row(j), rows_.lo.row(j), z.hi.data(), z.lo.data(), net_.N, high, low);
+        return high;
+    }
+    // next = M z, with its envelope |M| size
+    void differentiate() {
+        const int32_t n = net_.n, N = net_.N;
+        const Matrix& M = generator_.rows.hi;
+        pair_apply(generator_, n, N, z_.hi.data(), z_.lo.data(), next_.hi.data(), next_.lo.data());
+        std::fill(next_.hi.begin() + n, next_.hi.end(), 0.0);
+        std::fill(next_.lo.begin() + n, next_.lo.end(), 0.0);
+        std::fill(next_size_.begin(), next_size_.end(), 0.0);
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < N; ++j) next_size_[i] += std::abs(M(i, j)) * size_[j];
+    }
+    const CompiledNet& net_;
+    const ConfigKey& key_;
+    const PairOperator& generator_;
+    const double* viq_;
+    double time_tol_;
+    const std::vector<int32_t>& resolution_;
+    const Behind* behind_;
+    const std::vector<int32_t>& roots_;
+    int32_t root_levels_, contact_;
+    int32_t level_ = 0;
+    PairMatrix rows_;                         // the basic variables of the pairs over z
+    PairState z_, next_;                      // M^level z and M^(level + 1) z
+    std::vector<double> size_, next_size_;    // their componentwise bounds
+};
+
 class Solver {
 public:
-    Solver(InstantProblem& p, const double* z, std::optional<PairState>& reached)
-        : p_(p), net_(*p.net), z_(z), reached_(reached), given_z_(z), given_precise_(p.precise_z), given_field_(p.field_z) {
+    Solver(const InstantProblem& p, const double* z, std::optional<PairState>& reached)
+        : p_(p), net_(p.net), z_(z), unrounded_(p.unrounded.z), roots_(&p.unrounded.roots), reached_(reached), given_z_(z) {
         if (reached_) {
             standing_ = *reached_;
             start_from(*standing_);
@@ -286,8 +349,7 @@ public:
         } else {
             reached_.reset();
             z_ = given_z_;
-            p_.precise_z = given_precise_;
-            p_.field_z = given_field_;
+            unrounded_ = p_.unrounded.z;
             first_.reset();
             memo_.clear();
         }
@@ -318,7 +380,7 @@ public:
                     // the cycle runs through exchange pivots forced by a singular diagonal target: the configuration this
                     // instant needs is that singular one
                     try {
-                        p_.cache->lookup(cyc.singular);
+                        p_.cache.lookup(cyc.singular);
                     } catch (const PwlException& e) {
                         if (e.info.status != PWL_ERR_SINGULAR) throw;
                         throw PwlException(PWL_ERR_SINGULAR,
@@ -336,8 +398,8 @@ public:
                                           "and no configuration of these pairs is consistent",
                                       key, cyc.pairs);
                 }
-                if (stage == RES_INSTANT) ++p_.stats->exact;
-                else ++p_.stats->window;
+                if (stage == RES_INSTANT) ++p_.stats.exact;
+                else ++p_.stats.window;
                 for (int32_t j : cyc.pairs) resolution[j] = stage + 1;
             }
         }
@@ -345,8 +407,7 @@ public:
 
     // the state as a pair state
     PairState pair() const {
-        const PairState* given = p_.precise_z ? p_.precise_z : p_.field_z;
-        return given ? *given : PairState(z_, net_.N);
+        return unrounded_ ? *unrounded_ : PairState(z_, net_.N);
     }
 
     // the solver goes on from a pair state
@@ -354,7 +415,7 @@ public:
         reached_ = std::move(state);
         moved_ = true;
         z_ = reached_->hi.data();
-        (p_.precise_z ? p_.precise_z : p_.field_z) = &*reached_;
+        unrounded_ = &*reached_;
         first_.reset();
         memo_.clear();
     }
@@ -365,9 +426,9 @@ public:
         const std::vector<int32_t> exact(net_.nd, RES_EXACT);
         std::vector<int32_t> all(net_.nd);
         std::iota(all.begin(), all.end(), 0);
-        const auto* roots = std::exchange(p_.root_diodes, &all);
-        const std::vector<int32_t>& sign = evaluate(key, &exact).sign;
-        p_.root_diodes = roots;
+        const auto* roots = std::exchange(roots_, &all);
+        const std::vector<int32_t>& sign = evaluate(key, exact).sign;
+        roots_ = roots;
         return std::none_of(sign.begin(), sign.end(), [](int32_t s) { return s < 0; });
     }
 
@@ -399,15 +460,16 @@ public:
         if (!reached_ && !ev.behind.passage && (last || !ev.projected)) return;
         const Alg& a = *ev.a;
         PairState state = pair();
-        if (a.cons.any() && ((*p_.jump_ok)(a, z_) || (last && p_.allow_jump))) {
+        if (a.cons.any() && (p_.jump_ok(a, z_) || (last && p_.allow_jump))) {
             pair_project(a.onto, state);
         }
         if (ev.behind.passage) state = ev.behind.passage->behind(state, share);
         start_from(std::move(state));
     }
 
-    const Evaluation& evaluate(const ConfigKey& key, const std::vector<int32_t>* res) {
-        MemoKey mk{key, res ? *res : std::vector<int32_t>{}};
+    // resolution: per pair RES_INSTANT / RES_EXACT / RES_WINDOW; empty: RES_INSTANT
+    const Evaluation& evaluate(const ConfigKey& key, const std::vector<int32_t>& resolution) {
+        MemoKey mk{key, resolution};
         // The initial candidate needs no hash table. Keep its reference stable across pivots.
         if (first_ && first_->first == mk) return first_->second;
         if (auto it = memo_.find(mk); it != memo_.end()) return it->second;
@@ -416,83 +478,96 @@ public:
             if (!first_) return first_.emplace(std::move(mk), std::move(ev)).second;
             return memo_.emplace(std::move(mk), std::move(ev)).first->second;
         };
-        ev.a = p_.cache->lookup_candidate(key);
-        if (!ev.a) {
-            ev.status = ST_SINGULAR;
-            ev.zc.assign(z_, z_ + net_.N);
-            return save();
-        }
-        ev.status = ST_OK;
+        ev.a = p_.cache.lookup_candidate(key);
         ev.zc.assign(z_, z_ + net_.N);
+        if (!ev.a) return save();
+        ev.status = ST_OK;
         std::vector<std::pair<int32_t, double>> charges, fluxes;
-        bool has_impulse = false;
-        const bool projected = ev.projected = constraints_violated(*ev.a, z_);
-        if (projected) {
+        ev.projected = constraints_violated(*ev.a, z_);
+        if (ev.projected) {
             const std::vector<double> move = constraint_correction(*ev.a, z_);
             for (size_t i = 0; i < move.size(); ++i) ev.zc[i] += move[i];
-            if (p_.jump_ok && !(*p_.jump_ok)(*ev.a, z_)) {
+            if (!p_.jump_ok(*ev.a, z_)) {
                 // a jump beyond the allowance: decided here at a run start / source step (impulses in the conducting
                 // direction), not admissible during a run (ST_JUMP, its verdicts with the impulses: the jump an instant
                 // needs, reported by the projection)
                 impulse_charges(net_, key, z_, ev.zc.data(), charges);
                 impulse_fluxes(net_, key, z_, ev.zc.data(), fluxes);
-                has_impulse = !charges.empty() || !fluxes.empty();
                 if (!p_.allow_jump) ev.status = ST_JUMP;
             }
         }
         if (p_.passage) {
-            ev.behind = (*p_.passage)(*ev.a, projected ? PairState(ev.zc.data(), net_.N) : pair(), wide_);
+            ev.behind = p_.passage(*ev.a, ev.projected ? PairState(ev.zc.data(), net_.N) : pair(), wide_);
             held_ = held_ || ev.behind.held;
         }
-        if (net_.nd > 0) {
-            const Passage* passage = ev.behind.passage.get();
-            const Alg& judged = passage ? *passage->slow : *ev.a;
-            const Behind* floors = passage ? &ev.behind : nullptr;
-            if (p_.precise_z && !projected) {
-                const auto rows = passage ? PreciseRows{passage->generator, passage->output} : p_.cache->precise_rows(*ev.a);
-                physical_verdicts(p_, key, *rows.first, *rows.second, floors, res, ev);
-                if (p_.banded_pairs && !p_.banded_pairs->empty()) {
-                    // these pairs keep the banded verdicts of the binary64 state
-                    std::vector<int32_t> sign, level;
-                    std::vector<double> exit;
-                    pair_verdicts(net_, judged, p_.viq, p_.time_tol, ev.zc.data(), key,
-                                  res && !res->empty() ? res->data() : nullptr, sign, level, exit, nullptr, nullptr, floors);
-                    for (int32_t j : *p_.banded_pairs) {
-                        ev.sign[j] = sign[j];
-                        ev.level[j] = level[j];
-                        ev.exit[j] = exit[j];
-                    }
-                }
-            } else {
-                // a stiff candidate at a crossing on tables from the exact stamps: its Lie fields in pair arithmetic
-                const auto generator = !p_.field_z || projected ? nullptr
-                                       : passage                ? passage->generator
-                                                                : p_.cache->field_generator(*ev.a);
-                pair_verdicts(net_, judged, p_.viq, p_.time_tol, ev.zc.data(), key,
-                              res && !res->empty() ? res->data() : nullptr, ev.sign, ev.level, ev.exit,
-                              generator.get(), generator ? p_.field_z : nullptr, floors);
-            }
-            if (has_impulse) {
-                // level -1: charge impulses forward through conducting ideal pairs, flux impulses reverse across
-                // blocking ones; each kind relative to its total
-                for (int32_t part = 0; part < 2; ++part) {
-                    const auto& v = part == 0 ? charges : fluxes;
-                    const double orient = part == 0 ? 1.0 : -1.0;
-                    double qs = 0.0;
-                    for (const auto& [j, q] : v) qs += std::abs(q);
-                    for (const auto& [j, q] : v) {
-                        if (std::abs(q) > RESOLUTION_RELATIVE_TOLERANCE * qs) {
-                            ev.sign[j] = orient * q > 0.0 ? 1 : -1;
-                            ev.level[j] = -1;
-                        }
-                    }
+        ev.sign.assign(net_.nd, 0);
+        ev.level.assign(net_.nd, 0);
+        read_pairs(key, mk.res, ev);
+        // level -1: charge impulses forward through conducting ideal pairs, flux impulses reverse across
+        // blocking ones; each kind relative to its total
+        for (const auto* impulses : {&charges, &fluxes}) {
+            const double orient = impulses == &charges ? 1.0 : -1.0;
+            double total = 0.0;
+            for (const auto& [j, q] : *impulses) total += std::abs(q);
+            for (const auto& [j, q] : *impulses) {
+                if (std::abs(q) > RESOLUTION_RELATIVE_TOLERANCE * total) {
+                    ev.sign[j] = orient * q > 0.0 ? 1 : -1;
+                    ev.level[j] = -1;
                 }
             }
         }
         return save();
     }
 
-    int32_t status(const ConfigKey& key) { return evaluate(key, nullptr).status; }
+    // the signs of the pairs of an evaluation: on the unrounded state where that is what its instant reads and the constraints of
+    // the configuration hold at it, else, and for the banded pairs, on the binary64 state
+    void read_pairs(const ConfigKey& key, const std::vector<int32_t>& resolution, Evaluation& ev) {
+        const UnroundedState& given = p_.unrounded;
+        const Passage* passage = ev.behind.passage.get();
+        const Behind* behind = passage ? &ev.behind : nullptr;
+        std::vector<int32_t> open(net_.nd);
+        std::iota(open.begin(), open.end(), 0);
+        if (given.use != UnroundedState::Rates && !ev.projected) {
+            std::erase_if(open, [&](int32_t j) { return std::find(given.banded.begin(), given.banded.end(), j) != given.banded.end(); });
+            const auto rows = passage ? PreciseRows{passage->generator, passage->output} : p_.cache.precise_rows(*ev.a);
+            // behind transients the guard that located the crossing is not on zero any more (a diode of small resistance between
+            // two capacitors carries their charging current then), and the slow motion lags by up to the time resolution
+            static const std::vector<int32_t> none;
+            const auto [levels, contact] = passage ? std::pair{0, -1} : threshold(key, *ev.a);
+            UnroundedReading reading(net_, key, rows, *unrounded_, p_.viq, passage || given.use == UnroundedState::Crossing ? p_.time_tol : 0.0,
+                                     resolution, behind, passage ? none : *roots_, levels, contact);
+            judge(net_, key, p_.viq, unrounded_->hi.data(), reading, std::move(open), ev);
+            open = given.banded;
+        }
+        if (open.empty()) return;
+        // a stiff candidate at a crossing on tables from the exact stamps: its derivatives in pair arithmetic
+        const bool rates = unrounded_ && given.use == UnroundedState::Rates && !ev.projected;
+        const auto generator = !rates ? nullptr : passage ? passage->generator : p_.cache.field_generator(*ev.a);
+        Binary64Reading reading(net_, passage ? *passage->slow : *ev.a, p_.viq, p_.time_tol, ev.zc.data(), resolution, behind,
+                                generator.get(), unrounded_);
+        judge(net_, key, p_.viq, ev.zc.data(), reading, std::move(open), ev);
+    }
+
+    // where the pairs that located a crossing stand in configuration a: the levels at which a root is on its threshold, and the pair
+    // that is on it exactly (-1: none).
+    // A diode that interrupts a winding, or closes a loop of capacitors, adds a constraint to those of the configuration left:
+    // its voltage (its current) jumps at the crossing and is judged by its value.  One that releases a winding takes one away:
+    // its current leaves zero at the rate (v - vf) / L, on zero as v - vf is
+    std::pair<int32_t, int32_t> threshold(const ConfigKey& key, const Alg& a) const {
+        const Alg* left = p_.unrounded.left;
+        if (!left) return {1, -1};
+        auto constraints = [](const Alg& of) { return of.cons.any() ? of.cons.x.rows : 0; };
+        const int32_t added = constraints(a) - constraints(*left);
+        if (added < 0) return {2, -1};
+        if (added > 0 || roots_->size() != 1) return {1, -1};
+        // At zero current the conducting law gives v = vf. The blocking law shares that point for zero vf or infinite
+        // blocking resistance.
+        const int32_t diode = roots_->front();
+        const bool shared = net_.d_vf[diode] == 0.0 || std::isinf(net_.d_roff[diode]);
+        return {1, key == left->key || (shared && key == flip(left->key, net_.nsw, {diode})) ? diode : -1};
+    }
+
+    int32_t status(const ConfigKey& key) { return evaluate(key, {}).status; }
 
     static ConfigKey flip(const ConfigKey& key, int32_t nsw, std::initializer_list<int32_t> js) {
         ConfigKey k = key;
@@ -530,7 +605,7 @@ public:
     // one pass of the least-index criss-cross; throws Cycle
     ConfigKey criss_cross(const ConfigKey& start, const std::vector<int32_t>& resolution, const Evaluation** out_ev) {
         const int32_t nsw = net_.nsw, nd = net_.nd, ncq = net_.ncq, nmode = net_.nmode();
-        InstantStats& st = *p_.stats;
+        InstantStats& st = p_.stats;
         ConfigKey key = start;
         std::unordered_map<ConfigKey, size_t, ConfigKeyHash> seen;
         std::vector<int32_t> trail;
@@ -538,7 +613,7 @@ public:
         int32_t cq_moves = 0;
         std::unordered_map<ConfigKey, int32_t, ConfigKeyHash> mode_seen;
         bool any_res = std::any_of(resolution.begin(), resolution.end(), [](int32_t v) { return v != 0; });
-        const std::vector<int32_t>* res = any_res ? &resolution : nullptr;
+        const std::vector<int32_t> res = any_res ? resolution : std::vector<int32_t>();
         std::vector<std::pair<int32_t, int32_t>> deps;
         std::vector<std::pair<size_t, ConfigKey>> forced;    // (trail position, singular diagonal target)
         auto cycle_from = [&](size_t pos) {
@@ -585,7 +660,7 @@ public:
                         }
                     }
                     try {
-                        p_.cache->lookup(key);
+                        p_.cache.lookup(key);
                     } catch (const PwlException& e) {
                         if (e.info.status == PWL_ERR_SINGULAR) {
                             throw PwlException(PWL_ERR_SINGULAR,
@@ -666,7 +741,7 @@ public:
             if (!found) {
                 // every pivot on r gives a singular configuration: the configuration the instant needs is singular
                 try {
-                    p_.cache->lookup(flip(key, nsw, {r}));
+                    p_.cache.lookup(flip(key, nsw, {r}));
                 } catch (const PwlException& e) {
                     if (e.info.status == PWL_ERR_SINGULAR) {
                         throw PwlException(PWL_ERR_SINGULAR,
@@ -698,7 +773,7 @@ public:
     bool search(const ConfigKey& start, const std::vector<int32_t>& pairs, const std::vector<int32_t>& resolution,
                 ConfigKey& out, const Evaluation** out_ev) {
         const int32_t nd = net_.nd;
-        ++p_.stats->searched;
+        ++p_.stats.searched;
         std::vector<std::vector<int32_t>> sets;
         std::vector<int32_t> sp(pairs);
         std::sort(sp.begin(), sp.end());
@@ -723,7 +798,7 @@ public:
                     while (true) {
                         ConfigKey cand = start;
                         for (int32_t i : idx) cand.vals[net_.nsw + pool[i]] ^= 1;
-                        const Evaluation& ev = evaluate(cand, any_res ? &res : nullptr);
+                        const Evaluation& ev = evaluate(cand, any_res ? res : std::vector<int32_t>());
                         bool ok = ev.status == wanted;
                         for (int32_t j = 0; ok && j < nd; ++j) if (ev.sign[j] < 0) ok = false;
                         if (ok && net_.ncq > 0) {
@@ -761,7 +836,7 @@ public:
                 while (true) {
                     ConfigKey cand = start;
                     for (int32_t i : idx) cand.vals[net_.nsw + pool[i]] ^= 1;
-                    const Evaluation& ev = evaluate(cand, nullptr);
+                    const Evaluation& ev = evaluate(cand, {});
                     if (ev.status == ST_JUMP) {
                         out = cand;
                         *out_ev = &ev;
@@ -781,27 +856,23 @@ public:
 
     void check_unique(const ConfigKey& key, const Evaluation& ev) {
         const int32_t nsw = net_.nsw, nd = net_.nd;
-        std::vector<double> roff(nd, INF);
-        for (const auto& de : net_.diag_elements) {
-            if (de.kind == 7 && de.swl_idx >= nsw) roff[de.swl_idx - nsw] = de.roff;
-        }
         for (int32_t j = 0; j < nd; ++j) {
             // certificate: d_self = -1 / (R_mode + R_th) < 0 and R_other + R_th >= 0
             bool certified = false;
             if (!ev.a->d_self.empty() && ev.sign[j] != 0 && ev.a->d_self[j] < 0.0) {
                 const bool on = key[nsw + j] != 0;
-                const double r_mode = on ? net_.d_ron[j] : roff[j];
-                const double r_other = on ? roff[j] : net_.d_ron[j];
+                const double r_mode = on ? net_.d_ron[j] : net_.d_roff[j];
+                const double r_other = on ? net_.d_roff[j] : net_.d_ron[j];
                 certified = !std::isfinite(r_other) || r_other + (-1.0 / ev.a->d_self[j] - r_mode) >= 0.0;
             }
             if (certified) continue;
             ConfigKey cand = flip(key, nsw, {j});
-            const Evaluation& eb = evaluate(cand, nullptr);
+            const Evaluation& eb = evaluate(cand, {});
             if (eb.status != ST_OK) continue;
             bool viol = false;
             for (int32_t s : eb.sign) if (s < 0) { viol = true; break; }
             if (viol) continue;
-            ++p_.stats->checks;
+            ++p_.stats.checks;
             if (trajectories_differ(net_, *ev.a, ev.zc, *eb.a, eb.zc)) {
                 raise_consistency(net_, PWL_ERR_NONUNIQUE,
                                   "non-unique configuration at this state: " + net_.d_names[j] +
@@ -816,13 +887,14 @@ public:
     }
 
 private:
-    InstantProblem& p_;
+    const InstantProblem& p_;
     const CompiledNet& net_;
     const double* z_;
+    const PairState* unrounded_;                                   // the state z_ is the binary64 value of (null: not known)
+    const std::vector<int32_t>* roots_;                            // the pairs whose guards located the crossing
     std::optional<PairState>& reached_;                            // the state the pivots have moved to, that z_ reads then
     std::optional<PairState> standing_;                            // the one another solve handed over
     const double* const given_z_;                                  // the state that stands without it, as the caller gave it
-    const PairState *const given_precise_, *const given_field_;
     bool moved_ = false;                                           // the pivots have moved the state
     bool wide_ = false, held_ = false;                            // what back_to_standing was given; held: held()
     std::optional<std::pair<MemoKey, Evaluation>> first_;
@@ -831,136 +903,31 @@ private:
 
 } // namespace
 
-void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
-                   const ConfigKey& key, const int32_t* resolution, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M,
-                   const PairState* field_z, const Behind* floors) {
-    const int32_t nd = net.nd, nsw = net.nsw, n = net.n, N = net.N;
-    sign.assign(nd, 0);
-    level.assign(nd, 0);
-    exit_out.assign(nd, INF);
-    if (nd == 0) return;
-    const auto& bl = BlasLapack::instance();
-    std::vector<double> f;
-    // the pair Lie field (field_M, field_z): f_k = M^k z with every product in pair arithmetic, the state part only
-    // after the first (the inputs are constant)
-    PairState field;
-    if (field_M && field_z) {
-        field = PairState(n);
-        pair_apply(*field_M, n, N, field_z->hi.data(), field_z->lo.data(), field.hi.data(), field.lo.data());
-        f = field.hi;
-    } else {
-        f = flow_rate(alg, z);
-    }
-    const double sv0 = viq ? viq[0] : 0.0;
-    const double sv1 = viq ? viq[1] : 0.0;
-    const double capi = viq ? 1e-6 * sv1 : 0.0;
-    const double capv = viq ? 1e-6 * sv0 : 0.0;
-    const double fl_q = viq ? CIRCUIT_SCALE_FLOOR * viq[2] : 0.0;
-    const double arith = LCP_ARITH_FACTOR * static_cast<double>(N) * MACHINE_EPSILON;
-    // A zero sign denotes an unresolved pair until the Lie derivative sequence ends.
-    std::vector<double> room;
-    bool any_tied = false;
-    for (int32_t j = 0; j < nd; ++j) {
-        const bool on = key[nsw + j] != 0;
-        if (on && net.d_xq[j] >= 0 && z[net.d_xq[j]] > fl_q) {
-            sign[j] = 1;
-            continue;
-        }
-        const double* y = on ? alg.Ydi.row(j) : alg.Ydv.row(j);
-        const double* ya = on ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
-        double y0 = dot_n(N, y, z);
-        if (!on) y0 = -y0;
-        const double fl_i = floors ? floors->current[j] : CIRCUIT_SCALE_FLOOR * sv1;
-        const double fl_v = floors ? floors->voltage[j] : CIRCUIT_SCALE_FLOOR * sv0;
-        double b0;
-        if (resolution && resolution[j] == RES_EXACT) {
-            b0 = arith * abs_dot_n(N, ya, z);
-        } else {
-            const double dvd = dot_n(n, alg.Ydv.row(j), f.data());
-            const double tv = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, alg.Ydv_abs.row(j), z) + fl_v;
-            const double bv = tv + std::min(std::abs(dvd) * time_tol, capv);
-            if (on) {
-                const double ti = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, ya, z) + fl_i;
-                const double did = dot_n(n, y, f.data());
-                b0 = std::max(ti + std::min(std::abs(did) * time_tol, capi), bv * alg.d_sens[j]);
-            } else {
-                b0 = bv;
-            }
-        }
-        if (y0 > b0) {
-            sign[j] = 1;
-        } else if (y0 < -b0) {
-            sign[j] = -1;
-        } else {
-            if (!any_tied) room.resize(nd);
-            room[j] = std::max(y0 + b0, 0.0);
-            any_tied = true;
-        }
-    }
-    int32_t k = 1;
-    std::vector<double> fk = std::move(f), fn;
-    while (any_tied && k <= N) {
-        any_tied = false;
-        for (int32_t j = 0; j < nd; ++j) {
-            if (sign[j] != 0) continue;
-            const bool on = key[nsw + j] != 0;
-            const double* c = on ? alg.Ydi.row(j) : alg.Ydv.row(j);
-            const double* ca = on ? alg.Ydi_abs.row(j) : alg.Ydv_abs.row(j);
-            double yk = dot_n(n, c, fk.data());
-            if (!on) yk = -yk;
-            const double ak = abs_dot_n(n, ca, fk.data());
-            const double bk = (resolution && resolution[j] == RES_EXACT) ? arith * ak
-                                                                            : RESOLUTION_RELATIVE_TOLERANCE * ak;
-            if (yk > bk) {
-                sign[j] = 1;
-                level[j] = k;
-            } else if (yk < -bk) {
-                sign[j] = -1;
-                level[j] = k;
-                double fact = 1.0;
-                for (int32_t q = 2; q <= k; ++q) fact *= q;
-                const double e = std::pow(fact * room[j] / -yk, 1.0 / k);
-                exit_out[j] = std::isfinite(e) ? e : INF;
-            } else {
-                any_tied = true;
-            }
-        }
-        if (!any_tied) break;
-        if (!field.empty()) {
-            PairState next(n);
-            pair_apply(*field_M, n, n, field.hi.data(), field.lo.data(), next.hi.data(), next.lo.data());
-            field = std::move(next);
-            fn = field.hi;
-        } else if (n > 0) {
-            fn.resize(n);
-            bl.gemv(false, n, n, 1.0, alg.A.ptr(), fk.data(), 0.0, fn.data());
-        }
-        fk.swap(fn);
-        ++k;
-    }
-    for (int32_t j = 0; j < nd; ++j) {
-        if (sign[j] == 0) level[j] = k;
-    }
-    if (resolution) {
-        for (int32_t j = 0; j < nd; ++j) {
-            if (resolution[j] == RES_WINDOW && sign[j] < 0 && level[j] >= 1 && exit_out[j] >= LCP_WINDOW_FACTOR * time_tol) {
-                sign[j] = 0;
-            }
-        }
-    }
+double InstantBands::band(const Matrix& row, const Matrix& size, int32_t j, double floor, double scale) const {
+    const double rounding = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(size.cols, size.row(j), z_) + floor;
+    return rounding + std::min(std::abs(dot_n(a_.A.rows, row.row(j), rate_.data())) * time_tol_, INSTANT_BAND_CAP * scale);
 }
 
-void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
-                    const ConfigKey& key, std::vector<int32_t>& idx_out) {
-    idx_out.clear();
-    if (net.nd == 0) return;
-    std::vector<int32_t> sign, level;
-    std::vector<double> ex;
-    pair_verdicts(net, alg, viq, time_tol, z, key, nullptr, sign, level, ex);
-    for (int32_t j = 0; j < net.nd; ++j) {
-        if (sign[j] < 0) idx_out.push_back(j);
-    }
+double InstantBands::voltage(int32_t j) const {
+    return band(a_.Ydv, a_.Ydv_abs, j, floors_ ? floors_->voltage[j] : CIRCUIT_SCALE_FLOOR * viq_[0], viq_[0]);
+}
+
+double InstantBands::current(int32_t j) const {
+    return std::max(band(a_.Ydi, a_.Ydi_abs, j, floors_ ? floors_->current[j] : CIRCUIT_SCALE_FLOOR * viq_[1], viq_[1]),
+                    voltage(j) * a_.d_sens[j]);
+}
+
+std::vector<int32_t> violated_pairs(const CompiledNet& net, const Alg& a, const double* viq, double time_tol, const double* z) {
+    Evaluation ev;
+    ev.sign.assign(net.nd, 0);
+    ev.level.assign(net.nd, 0);
+    std::vector<int32_t> all(net.nd), out;
+    std::iota(all.begin(), all.end(), 0);
+    const std::vector<int32_t> resolution;
+    Binary64Reading reading(net, a, viq, time_tol, z, resolution);
+    judge(net, a.key, viq, z, reading, all, ev);
+    std::copy_if(all.begin(), all.end(), std::back_inserter(out), [&](int32_t j) { return ev.sign[j] < 0; });
+    return out;
 }
 
 void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out) {
@@ -1001,14 +968,10 @@ void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<in
     }
 }
 
-ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& start_key, std::optional<PairState>& reached) {
-    const CompiledNet& net = *problem.net;
+ConfigKey solve_instant(const InstantProblem& p, const double* z, const ConfigKey& start_key, std::optional<PairState>& reached) {
+    const CompiledNet& net = p.net;
     const int32_t nsw = net.nsw, nd = net.nd, ncq = net.ncq;
-    InstantStats local;
-    InstantProblem p = problem;
-    if (!p.stats) p.stats = &local;
-    InstantStats& st = *p.stats;
-    ++st.solves;
+    ++p.stats.solves;
     ConfigKey key = start_key;
     for (int32_t c = 0; c < ncq; ++c) {
         const auto& cq = net.cq_els[c];
@@ -1046,8 +1009,8 @@ ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKe
     }
     if (!found.ev) found = solver.decide(key);
     const auto& [k, ev] = found;
-    if (p.active && nd > 0) solver.check_unique(k, *ev);
-    if (p.allow_jump && ev->a && k != key && constraints_violated(*ev->a, z)) ++st.jumps;
+    if (net.active_elements && nd > 0) solver.check_unique(k, *ev);
+    if (p.allow_jump && ev->a && k != key && constraints_violated(*ev->a, z)) ++p.stats.jumps;
     if (ev->a) solver.follow(*ev, 1.0, true);
     return k;
 }

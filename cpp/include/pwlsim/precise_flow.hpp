@@ -91,7 +91,7 @@ struct Passage {
     PairOperator held;                                  // n x N: what the transients hold of a state
     std::shared_ptr<const PairOperator> generator;      // of the slow motion (N x N), and its output rows
     std::shared_ptr<const PairMatrix> output;
-    std::shared_ptr<const Alg> slow;                    // its generator and diode rows in binary64 (those that pair_verdicts reads)
+    std::shared_ptr<const Alg> slow;                    // its generator and diode rows in binary64 (those the instantaneous solver reads)
     size_t nbytes() const;
     // the pair state z with this share of its transients passed
     PairState behind(const PairState& z, double share) const;

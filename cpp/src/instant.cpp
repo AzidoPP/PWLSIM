@@ -947,20 +947,21 @@ static Decision decision_at(const Run& run, const Instant& instant, const Bracke
     const Alg& a = *instant.a;
     if (instant.start) return {.jump = true, .exact = true, .bracket = bracket};
     Decision decision{.jump = jump, .bracket = bracket};
-    if (instant.pair && !instant.pair->empty() && instant.pair->hi == run.z) decision.precise_z = instant.pair;
-    if (instant.crossing) {
-        const EventCrossing& ev = *instant.crossing;
-        if (decision.precise_z) {
+    UnroundedState& unrounded = decision.unrounded;
+    if (instant.pair && !instant.pair->empty() && instant.pair->hi == run.z) {
+        unrounded.z = instant.pair;
+        if (instant.crossing) {
+            unrounded.use = UnroundedState::Crossing;
             for (int32_t row : instant.rows)
-                if (a.ev_kind[row] == EV_DON || a.ev_kind[row] == EV_DOFF) decision.roots.push_back(a.ev_el[row]);
-            decision.precise_crossing = true;
-            if (instant.rows.size() == 1 && instant.rows.front() == ev.bracketed_guard) decision.contact_key = &a.key;
-        } else if (!jump && !ev.field_z.empty()) {
-            decision.field_z = &ev.field_z;
+                if (a.ev_kind[row] == EV_DON || a.ev_kind[row] == EV_DOFF) unrounded.roots.push_back(a.ev_el[row]);
+            if (instant.rows.size() == 1 && instant.rows.front() == instant.crossing->bracketed_guard) unrounded.left = &a;
+        } else {
+            unrounded.use = UnroundedState::Scheduled;
+            for (int32_t j = 0; j < net.nd; ++j)
+                if (!a.key[net.nsw + j] || !net.d_ni[j]) unrounded.banded.push_back(j);
         }
-    } else if (decision.precise_z) {
-        for (int32_t j = 0; j < net.nd; ++j)
-            if (!a.key[net.nsw + j] || !net.d_ni[j]) decision.banded.push_back(j);
+    } else if (instant.crossing && !jump && !instant.crossing->field_z.empty()) {
+        unrounded.z = &instant.crossing->field_z;
     }
     return decision;
 }
@@ -1046,7 +1047,7 @@ void resolve_instant(Run& run, Instant instant, RecorderSink* rec) {
         } else if (settled.key != a->key || settled.reached) {
             const PairState* reached = settled.reached ? &*settled.reached : nullptr;
             // the pair state from which the solver started
-            const PairState* given = decision.precise_z ? decision.precise_z : decision.field_z;
+            const PairState* given = decision.unrounded.z;
             const PairState stood = !reached || given ? PairState() : PairState(run.z.data(), run.context.net.N);
             if (!given) given = &stood;
             if (jump) {

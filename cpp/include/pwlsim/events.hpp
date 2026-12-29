@@ -224,10 +224,6 @@ void track_diode_currents(std::vector<double>& diode_maxima, const Alg& alg,
 bool build_event_knees(const std::vector<double>* diode_maxima, const Alg& alg,
                        std::vector<double>& cap_out);
 
-void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
-                      double time_tol, const double* z,
-                      std::vector<double>& bi_out, std::vector<double>& bv_out);
-
 // ============================================================================
 // First Crossing, Dyadic Bisection & Hump Detection
 // ============================================================================

@@ -253,28 +253,12 @@ std::string RunContext::event_name(int32_t kind, int32_t el) const {
 
 ConfigKey RunContext::resolve(const double* z, const ConfigKey& key, const Decision& decision,
                               std::optional<PairState>* reached) const {
-    InstantProblem p;
-    p.net = &net;
-    p.cache = cache.get();
-    p.viq = viq();
-    p.time_tol = timing.tolerance;
-    p.active = net.active_elements;
-    p.stats = &stats.lcp;
-    p.allow_jump = decision.jump;
-    p.exact = decision.exact;
-    p.precise_z = decision.precise_z;
-    p.precise_crossing = decision.precise_crossing;
-    p.root_diodes = &decision.roots;
-    p.contact_key = decision.contact_key;
-    p.banded_pairs = &decision.banded;
-    p.field_z = decision.field_z;
-    const std::function<bool(const Alg&, const double*)> jump_ok = [&](const Alg& a, const double* at) {
-        return strict_jump_ok(a, at, decision.bracket);
-    };
-    p.jump_ok = &jump_ok;
-    const std::function<Behind(const Alg&, const PairState&, bool)> judged =
-        [&](const Alg& a, const PairState& at, bool wide) { return passage(a, at, decision.bracket, wide); };
-    if (!decision.exact) p.passage = &judged;
+    InstantProblem p{.net = net, .cache = *cache, .viq = viq(), .time_tol = timing.tolerance, .unrounded = decision.unrounded,
+                     .allow_jump = decision.jump, .exact = decision.exact,
+                     .jump_ok = [&](const Alg& a, const double* at) { return strict_jump_ok(a, at, decision.bracket); },
+                     .passage = {}, .stats = stats.lcp};
+    if (!decision.exact)
+        p.passage = [&](const Alg& a, const PairState& at, bool wide) { return passage(a, at, decision.bracket, wide); };
     std::optional<PairState> own;
     return solve_instant(p, z, key, reached ? *reached : own);
 }
@@ -678,18 +662,16 @@ static void open_guards(Interval& s) {
         // configuration change) is not suppressed: (a) if the resolution judges that diode inconsistent it fires at once;
         // (b) else it fires when it leaves twice the resolution band
         ++context.stats.start_fire;
-        std::vector<int32_t> inconsistent;
-        std::vector<double> current, voltage;
         const Behind behind = context.passage(a, PairState(z, s.net.N), {});
         const Alg& judged = behind.passage ? *behind.passage->slow : a;             // as the instant judged it
-        violated_pairs(s.net, judged, viq, context.timing.tolerance, z, a.key, inconsistent);
-        constraint_bands(s.net, judged, viq, context.timing.tolerance, z, current, voltage);
+        const std::vector<int32_t> inconsistent = violated_pairs(s.net, judged, viq, context.timing.tolerance, z);
+        const InstantBands bands(judged, viq, context.timing.tolerance, z, flow_rate(judged, z));
         for (int32_t i = 0; i < nev; ++i) {
             if (!diode(i)) continue;
             suppressed[i] = 0;
             const int32_t el = a.ev_el[i];
             if (std::find(inconsistent.begin(), inconsistent.end(), el) != inconsistent.end()) continue;
-            const double band = a.ev_kind[i] == EV_DOFF ? current[el] : voltage[el];
+            const double band = a.ev_kind[i] == EV_DOFF ? bands.current(el) : bands.voltage(el);
             floor[i] = std::max(floor[i], 2.0 * band / UNARMED_THRESHOLD_FACTOR);
         }
     }
@@ -1406,12 +1388,9 @@ bool goes_on(const Run& run, const ConfigKey& key) {
     const double* z = left ? left->data() : run.z.data();
     const auto a = run.configuration(key);
     if (!context.strict_jump_ok(*a, z, {})) return false;
-    std::vector<double> current, voltage;
-    if (context.net.nd > 0) {
-        const Behind behind = context.passage(*a, PairState(z, context.net.N), {});
-        constraint_bands(context.net, behind.passage ? *behind.passage->slow : *a, context.viq(), context.timing.tolerance, z, current,
-                         voltage);
-    }
+    const Behind behind = context.net.nd > 0 ? context.passage(*a, PairState(z, context.net.N), {}) : Behind{};
+    const Alg& judged = behind.passage ? *behind.passage->slow : *a;
+    const InstantBands bands(judged, context.viq(), context.timing.tolerance, z, flow_rate(judged, z));
     GuardReading reading;
     reading.read(*a, z, context.viq());
     const int32_t comparators = run.discrete() ? 2 * static_cast<int32_t>(run.discrete()->comparators.size()) : 0;
@@ -1419,8 +1398,8 @@ bool goes_on(const Run& run, const ConfigKey& key) {
         const int32_t kind = a->ev_kind[i], el = a->ev_el[i];
         if (!reading.above(i)) continue;
         if (kind == EV_CQUP || kind == EV_CQDN || is_mode_event(kind)) return false;
-        if (kind == EV_DON && reading.value[i] > voltage[el]) return false;
-        if (kind == EV_DOFF && reading.value[i] > current[el]) return false;
+        if (kind == EV_DON && reading.value[i] > bands.voltage(el)) return false;
+        if (kind == EV_DOFF && reading.value[i] > bands.current(el)) return false;
         if (kind != EV_TRIG || el >= comparators) continue;
         const TriggerDef& trigger = context.triggers[el];
         if (run.gv[trigger.gate] != trigger.value && !run.schedule.waits(trigger.gate, trigger.value)) return false;

@@ -102,34 +102,6 @@ bool build_event_knees(const std::vector<double>* diode_maxima, const Alg& alg,
     return true;
 }
 
-void constraint_bands(const CompiledNet& net, const Alg& alg, const double* viq,
-                      double time_tol, const double* z,
-                      std::vector<double>& bi_out, std::vector<double>& bv_out) {
-    const int32_t nd = net.nd;
-    bi_out.resize(nd);
-    bv_out.resize(nd);
-    if (nd == 0) return;
-    const int32_t n = net.n;
-    const int32_t N = net.N;
-    const std::vector<double> f_top = flow_rate(alg, z);
-    const double sv0 = viq ? viq[0] : 0.0;
-    const double sv1 = viq ? viq[1] : 0.0;
-    const double capi = viq ? 1e-6 * sv1 : 0.0;
-    const double capv = viq ? 1e-6 * sv0 : 0.0;
-    const double fl_i = CIRCUIT_SCALE_FLOOR * sv1;
-    const double fl_v = CIRCUIT_SCALE_FLOOR * sv0;
-    for (int32_t j = 0; j < nd; ++j) {
-        double ti = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, alg.Ydi_abs.row(j), z) + fl_i;
-        double tv = RESOLUTION_RELATIVE_TOLERANCE * abs_dot_n(N, alg.Ydv_abs.row(j), z) + fl_v;
-        double did = dot_n(n, alg.Ydi.row(j), f_top.data());
-        double dvd = dot_n(n, alg.Ydv.row(j), f_top.data());
-        double bi = ti + std::min(std::abs(did) * time_tol, capi);
-        double bv = tv + std::min(std::abs(dvd) * time_tol, capv);
-        bi_out[j] = std::max(bi, bv * alg.d_sens[j]);
-        bv_out[j] = bv;
-    }
-}
-
 int32_t first_crossing(const double* G, const double* TOL, int32_t nrows, int32_t nev,
                        const uint8_t* armed_in, const uint8_t* supp_or_null,
                        uint8_t* armed_out) {

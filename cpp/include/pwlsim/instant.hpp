@@ -62,12 +62,7 @@ struct Decision {
     bool jump = false;                     // the instantaneous solver decides state jumps (a run start, a source step)
     bool exact = false;                    // the state is exact (a run start: the pairs are decided with the arithmetic
                                            // bound, a crossing ahead of the start is a later instant)
-    const PairState* precise_z = nullptr;
-    bool precise_crossing = false;         // precise_z is a located crossing (else a scheduled instant)
-    std::vector<int32_t> roots = {};       // the diodes whose guards located it
-    const ConfigKey* contact_key = nullptr;               // incoming configuration of a bracketed single guard
-    std::vector<int32_t> banded = {};      // pairs that keep the banded binary64 verdicts
-    const PairState* field_z = nullptr;    // the pair state of a crossing on tables from the exact stamps
+    UnroundedState unrounded = {};         // (lcp.hpp)
     Bracket bracket = {};
 };
 

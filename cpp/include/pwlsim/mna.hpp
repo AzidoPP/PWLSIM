@@ -138,6 +138,7 @@ struct CompiledNet {
     std::vector<double> d_tau;
     std::vector<double> d_vf;
     std::vector<double> d_ron;
+    std::vector<double> d_roff;
     std::vector<int32_t> d_xq; // -1 if no tau
     std::vector<uint8_t> d_ni; // near-ideal (0 < ron < inf)
     std::vector<int32_t> d_br;

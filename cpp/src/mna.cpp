@@ -183,6 +183,10 @@ void CompiledNet::finalize_derived() {
     for (const auto& s : sw_names) swl_names.push_back(s);
     for (const auto& d : d_names) swl_names.push_back(d);
 
+    d_roff.assign(static_cast<size_t>(nd), INF);
+    for (const auto& element : diag_elements)
+        if (element.kind == 7) d_roff[static_cast<size_t>(element.swl_idx - nsw)] = element.roff;
+
     d_q_out_row.assign(static_cast<size_t>(nd), -1);
     for (int32_t j = 0; j < nd; ++j) {
         if (j < static_cast<int32_t>(d_xq.size()) && d_xq[j] >= 0 && j < static_cast<int32_t>(d_names.size())) {

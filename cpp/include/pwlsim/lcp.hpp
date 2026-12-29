@@ -17,7 +17,7 @@
 // directions, and during a run only within the jump allowance.
 //
 // Zero bands: level 0 the resolution band of the instant (rounding band plus the distance the value moves within the
-// event-time tolerance, capped at 1e-6 of the circuit scale): two crossings within that tolerance are one instant;
+// event-time tolerance, capped at INSTANT_BAND_CAP of the circuit scale): two crossings within that tolerance are one instant;
 // levels >= 1 the rounding band.  A pair whose decision cycles under them is decided with the arithmetic bound
 // (RES_EXACT: its crossing is a separate instant, located by its event function); if it still cycles, a violation that
 // needs more than LCP_WINDOW_FACTOR event-time tolerances to leave its band counts as resting (RES_WINDOW).
@@ -56,6 +56,7 @@ constexpr double LCP_ARITH_FACTOR = 4.0;      // (arith) resolution 'exact': k N
 constexpr double LCP_WINDOW_FACTOR = 1e3;     // (tol) resolution 'window': violations needing >= this many event-time
                                               // tolerances to leave their band are below the time resolution
 constexpr double LCP_CONSTRAINT_RTOL = 1e-10; // (tol) constraints hold at z without a projection within this residual
+constexpr double INSTANT_BAND_CAP = 1e-6;     // (tol) of the circuit's scale: the most that the time tolerance adds to a band
 constexpr int32_t LCP_SEARCH_PAIRS = 12;      // (budget) last-stage search over at most this many cycling pairs
 constexpr int32_t RES_INSTANT = 0;
 constexpr int32_t RES_EXACT = 1;
@@ -89,32 +90,38 @@ struct InstantStats {
 // a configuration judged behind its transients
 struct Behind {
     std::shared_ptr<const Passage> passage;          // null: it is not
-    bool held = false;                               // it is so only where the solver asks widely (InstantProblem.passage)
-    std::vector<double> current, voltage;            // per diode the values that count as zero (pair_verdicts)
+    bool held = false;                               // it is so only where the solver asks widely (InstantProblem::passage)
+    std::vector<double> current, voltage;            // per diode the values that count as zero
+};
+
+// The unrounded state at an instant (null: none, its binary64 value stands for it) and what the solver reads on it
+struct UnroundedState {
+    enum Use {
+        Rates,       // the derivatives of a stiff configuration (a crossing of binary64 stepping on tables from the exact stamps);
+                     // the values are those of the binary64 state
+        Scheduled,   // the values too, at an instant whose time is exact
+        Crossing     // the values too, at a located crossing
+    } use = Rates;
+    const PairState* z = nullptr;
+    std::vector<int32_t> roots = {};     // Crossing: the diodes whose guards located it
+    const Alg* left = nullptr;           // Crossing: the configuration left, where a single guard brackets it
+    std::vector<int32_t> banded = {};    // Scheduled: the pairs read on the binary64 state all the same
 };
 
 struct InstantProblem {
-    const CompiledNet* net = nullptr;
-    ConfigurationCache* cache = nullptr;
-    const PairState* precise_z = nullptr;
-    const std::vector<int32_t>* root_diodes = nullptr;
-    const ConfigKey* contact_key = nullptr;    // incoming configuration of a bracketed single guard
-    const std::vector<int32_t>* banded_pairs = nullptr;   // pairs that keep the banded binary64 verdicts
-    // the pair state at a crossing of a configuration on tables from the exact stamps: the Lie fields of a stiff
-    // candidate (ConfigurationCache::field_generator) are read on it
-    const PairState* field_z = nullptr;
-    bool precise_crossing = false;   // precise_z is a located crossing (else a scheduled instant)
-    const double* viq = nullptr;
-    double time_tol = 0.0;
-    bool allow_jump = false;     // jumps are decided here (run start, source step)
-    bool exact = false;          // an exact state (run start): every pair starts at the resolution 'exact'
-    bool active = false;         // active elements present: non-uniqueness checks
+    const CompiledNet& net;
+    ConfigurationCache& cache;
+    const double* viq;                   // the scales of the circuit (StateScales::viq)
+    double time_tol;
+    const UnroundedState& unrounded;
+    bool allow_jump;                     // jumps are decided here (run start, source step)
+    bool exact;                          // an exact state (run start): every pair starts at the resolution 'exact'
     // during a run: can the constraints of a be enforced at z without a state jump (strict projection test)?
-    const std::function<bool(const Alg&, const double*)>* jump_ok = nullptr;
-    InstantStats* stats = nullptr;
+    std::function<bool(const Alg&, const double*)> jump_ok;
     // whether a configuration is judged behind its transients at a pair state; the last argument (wide): the pivoting cycles at
-    // the state as it stands (null: none is)
-    const std::function<Behind(const Alg&, const PairState&, bool)>* passage = nullptr;
+    // the state as it stands (none: none is)
+    std::function<Behind(const Alg&, const PairState&, bool)> passage;
+    InstantStats& stats;
 };
 
 // The constraints C'x + c'u = 0 of configuration a (a.cons.any()) at z = [x; u].
@@ -126,26 +133,35 @@ bool constraints_violated(const Alg& a, const double* z);
 // that its diodes block stands alone: its current is then zero, not the rounding of the other currents
 std::vector<double> constraint_correction(const Alg& a, const double* z);
 
-// Lexicographic verdicts of the pairs of configuration `alg` (key) at z: sign +1 consistent, -1 violated, 0 resting;
-// level = deciding level; exit = time a level >= 1 violation needs to leave its band (inf otherwise).
-// resolution_or_null: per pair RES_INSTANT / RES_EXACT / RES_WINDOW.
-// field_M / field_z: the Lie fields M^k z read in pair arithmetic on a pair state with the generator from the exact
-// stamps (a stiff configuration at a crossing), instead of the binary64 generator on z.
-// floors: per pair the values of its current and its voltage that count as zero (null: CIRCUIT_SCALE_FLOOR of viq).
-void pair_verdicts(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
-                   const ConfigKey& key, const int32_t* resolution_or_null, std::vector<int32_t>& sign,
-                   std::vector<int32_t>& level, std::vector<double>& exit_out, const PairOperator* field_M = nullptr,
-                   const PairState* field_z = nullptr, const Behind* floors = nullptr);
+// The bands of level 0 of the diodes of configuration a at z: of a current and of a voltage, the rounding band plus the distance
+// the value moves within the event-time tolerance, capped at INSTANT_BAND_CAP of the circuit's scale.  A current reads the
+// voltages of the network, so its band is at least that of its own voltage through d_sens
+class InstantBands {
+public:
+    // rate: z' of the states; floors: per diode the values that count as zero (null: CIRCUIT_SCALE_FLOOR of the circuit's scales viq)
+    InstantBands(const Alg& a, const double* viq, double time_tol, const double* z, std::vector<double> rate,
+                 const Behind* floors = nullptr)
+        : a_(a), viq_(viq), time_tol_(time_tol), z_(z), rate_(std::move(rate)), floors_(floors) {}
+    double voltage(int32_t j) const;
+    double current(int32_t j) const;
+private:
+    double band(const Matrix& row, const Matrix& size, int32_t j, double floor, double scale) const;
+    const Alg& a_;
+    const double* viq_;
+    double time_tol_;
+    const double* z_;
+    std::vector<double> rate_;
+    const Behind* floors_;
+};
 
-// indices of the pairs violated at z (resolution 'instant')
-void violated_pairs(const CompiledNet& net, const Alg& alg, const double* viq, double time_tol, const double* z,
-                    const ConfigKey& key, std::vector<int32_t>& idx_out);
+// the diodes of configuration a violated at z (resolution 'instant')
+std::vector<int32_t> violated_pairs(const CompiledNet& net, const Alg& a, const double* viq, double time_tol, const double* z);
 
 // CQ segment departures at a breakpoint contact (first resolved Lie derivative, arithmetic bound)
 void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out);
 
 // reached: in, the pair state that another solve reached at this instant, from which this one goes on (empty: z stands); out,
 // the one this solve reached
-ConfigKey solve_instant(InstantProblem& problem, const double* z, const ConfigKey& key, std::optional<PairState>& reached);
+ConfigKey solve_instant(const InstantProblem& p, const double* z, const ConfigKey& key, std::optional<PairState>& reached);
 
 } // namespace pwlsim
