@@ -106,13 +106,10 @@ def columns(text, probes, target):
             label=aliases.get(node,node) if target=="simplis" else node
             p=replace(p,gain=gain)
         elif target=="simplis":
-            # Read the emitted witness branch by its node alias. Native and extra nodes
-            # use different prefixes, and user names can collide with sanitized aliases.
-            mapping = re.search(r'^\* node "'+re.escape(p.channel)+r'" = (\d+)$',text,re.M)
-            if mapping:
-                label=aliases.get(mapping[1],mapping[1])
-            else:
-                label="#n_"+p.channel
+            # The deck lists the number of every node of its circuit; an alias can differ from the name (other
+            # characters, two names that differ in case only).
+            number=re.search(r"^\* node "+re.escape(json.dumps(p.channel))+r" = (\d+)$",text,re.M)[1]
+            label=aliases.get(number,number)
         else:
             label=p.channel
         result.append((p,label))

@@ -239,7 +239,7 @@ def simplis_ac(exe, folder, probe, level, timeout=600.):
         raise ValueError("the AC grid misses a tone frequency")
     if probe == "analog":
         return -node("out")/node("sense"), run.dbg
-    return -node("n_dn")/node("n_x"), run.dbg
+    return -node("dn")/node("x"), run.dbg
 
 
 def time_fra_run(probe, orbit, steps, rtol=1e-8):
