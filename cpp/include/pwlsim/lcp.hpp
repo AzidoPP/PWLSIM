@@ -111,7 +111,7 @@ struct UnroundedState {
 struct InstantProblem {
     const CompiledNet& net;
     ConfigurationCache& cache;
-    const double* viq;                   // the scales of the circuit (StateScales::viq)
+    const double* viq;                   // the scales of the circuit (StateScales::viq), zero before the first run
     double time_tol;
     const UnroundedState& unrounded;
     bool allow_jump;                     // jumps are decided here (run start, source step)

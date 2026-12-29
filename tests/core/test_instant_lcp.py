@@ -440,10 +440,34 @@ def nonunique():
           'different trajectories) is reported: %s...' % (msg[:90]))
 
 
+def before_any_run():
+    """the configuration at a state asked for before the first run, when the circuit has no scales yet: diodes with and without
+    a state, ideal, with a stored charge; the same after a run"""
+    def circuit(level, storage, ron=0.1, roff=1e9, tau=None):
+        c = P.Circuit()
+        c.V('E', 'a', 0, level)
+        c.D('D', 'a', 'b', 0.7, ron, roff, tau)
+        c.R('R', 'b', 0, 1.0)
+        if storage:
+            c.C('C', 'b', 0, 1e-6)
+        return c
+    for storage in (False, True):
+        for diode in ({}, dict(ron=0.0, roff=math.inf), dict(tau=1e-7)):
+            for level, on in ((5.0, 1), (0.5, 0), (-5.0, 0)):
+                sim = P.Simulator(circuit(level, storage, **diode), 1e-5)
+                z = np.r_[np.zeros(sim.net.n), sim.source_vector()]
+                for start in ((0,), (1,)):
+                    assert sim.consistent_key(z, start) == (on,), (storage, diode, level, start)
+                sim.transient(1e-5, nsamp=2)
+                assert sim.consistent_key(z, (1 - on,)) == (on,), (storage, diode, level, 'after a run')
+    print('[PASS] the configuration at a state is found before the first run as after it')
+
+
 def main():
     only = sys.argv[1:] or None
     tests = (single_turn_on, single_turn_off, bridge, switch_and_diode, six_phase_bridge, inductor_diode_loop,
-             capacitive_jump, grazing_tank, derivative_ties, source_corner, window_cycle, band_gap, nonunique)
+             capacitive_jump, grazing_tank, derivative_ties, source_corner, window_cycle, band_gap, nonunique,
+             before_any_run)
     for t in tests:
         if only is None or t.__name__ in only:
             t()

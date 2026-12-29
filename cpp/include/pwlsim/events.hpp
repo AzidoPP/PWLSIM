@@ -155,9 +155,9 @@ inline void compute_event_tolerance(int32_t nev, const double* S, const double* 
 }
 
 // the absolute floor of the event tolerance of guard `row` of configuration a: CIRCUIT_SCALE_FLOOR of the circuit scale of
-// the guard's quantity (viq: StateScales::viq, null before the first run)
+// the guard's quantity (viq: StateScales::viq, zero before the first run)
 inline double guard_floor(const Alg& a, int32_t row, const double* viq) noexcept {
-    return viq ? CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]] : 0.0;
+    return CIRCUIT_SCALE_FLOOR * viq[a.ev_sk[static_cast<size_t>(row)]];
 }
 
 // The guards of configuration a at the state z, one entry per row of a.Cev: value; scale, the summed absolute terms of the

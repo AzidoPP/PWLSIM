@@ -268,7 +268,7 @@ struct RunContext {
     PublicCall& call;
 
     // the circuit scales V, I, Q, 0 (null before the first run)
-    const double* viq() const noexcept { return scales.has_viq ? scales.viq.data() : nullptr; }
+    const double* viq() const noexcept { return scales.viq.data(); }
     // the key with the switches at the gates gv
     ConfigKey scheduled_key(const ConfigKey& key, const std::vector<int32_t>& gv) const;
     ConfigKey initial_key(const double* z, const std::vector<int32_t>& gv) const;
