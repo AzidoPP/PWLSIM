@@ -256,9 +256,9 @@ public:
     UnroundedReading(const CompiledNet& net, const ConfigKey& key, const PreciseRows& rows, const PairState& z, const double* viq,
                      double time_tol, const std::vector<int32_t>& resolution, const Behind* behind, const std::vector<int32_t>& roots,
                      int32_t root_levels, int32_t contact)
-        : net_(net), key_(key), generator_(*rows.generator), rows_(*rows.pairs), viq_(viq), time_tol_(time_tol), resolution_(resolution), behind_(behind),
-          roots_(roots), root_levels_(root_levels), contact_(contact), z_(z), next_(net.N), size_(net.N),
-          next_size_(net.N) {
+        : net_(net), key_(key), generator_(*rows.generator), rows_(*rows.pairs), viq_(viq), time_tol_(time_tol),
+          resolution_(resolution), behind_(behind), roots_(roots), root_levels_(root_levels), contact_(contact), z_(z), next_(net.N),
+          size_(net.N), next_size_(net.N) {
         pair_envelope(net, z.hi.data(), size_.data());
         differentiate();
     }
@@ -511,6 +511,7 @@ public:
     // the signs of the pairs of an evaluation: on the unrounded state where that is what its instant reads and the constraints of
     // the configuration hold at it, else, and for the banded pairs, on the binary64 state
     void read_pairs(const ConfigKey& key, const std::vector<int32_t>& resolution, Evaluation& ev) {
+        if (net_.nd == 0) return;
         const UnroundedState& given = p_.unrounded;
         const Passage* passage = ev.behind.passage.get();
         const Behind* behind = passage ? &ev.behind : nullptr;
@@ -523,8 +524,9 @@ public:
             // two capacitors carries their charging current then), and the slow motion lags by up to the time resolution
             static const std::vector<int32_t> none;
             const auto [levels, contact] = passage ? std::pair{0, -1} : threshold(key, *ev.a);
-            UnroundedReading reading(net_, key, rows, *unrounded_, p_.viq, passage || given.use == UnroundedState::Crossing ? p_.time_tol : 0.0,
-                                     resolution, behind, passage ? none : *roots_, levels, contact);
+            const double time_tol = passage || given.use == UnroundedState::Crossing ? p_.time_tol : 0.0;
+            UnroundedReading reading(net_, key, rows, *unrounded_, p_.viq, time_tol, resolution, behind, passage ? none : *roots_,
+                                     levels, contact);
             judge(net_, key, p_.viq, unrounded_->hi.data(), reading, std::move(open), ev);
             open = given.banded;
         }
