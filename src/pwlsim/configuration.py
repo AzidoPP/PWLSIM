@@ -18,7 +18,7 @@ class ConfigurationView:
     free_directions: the directions of the network unknowns (node voltages, branch currents, signals) that the equations the
     constraints make redundant leave free, as columns."""
     __slots__ = ('key', 'M', 'A', 'Y', 'Cev', 'ev_id', 'cons_x', 'cons_u', 'cons_P', 'constraint_kinds',
-                 'constraint_states', 'free_directions')
+                 'constraint_states', 'free_directions', '_free_rows')
 
     def __init__(self, net, key, read):
         """read(PwlConfiguration): the call of the core that sets its counts and fills its arrays"""
@@ -42,7 +42,8 @@ class ConfigurationView:
         self.constraint_kinds = tuple(CONSTRAINT_KINDS[k] for k in arrays['cons_kind'].tolist())
         self.constraint_states = tuple(
             tuple(net.x_names[i] for i in np.flatnonzero(np.abs(row) > 1e-9 * np.abs(row).max())) for row in arrays['cons_x'])
-        self.free_directions = arrays['free']
+        self.free_directions = free = arrays['free']
+        self._free_rows = net.carried(self.key, free) if constrained else None
 
     def constraint_residual(self, state, inputs):
         """Energy-normalized constraint residuals for the supplied storage and source vectors."""
@@ -57,3 +58,27 @@ class ConfigurationView:
         if self.cons_x is None:
             return identity, np.zeros((state_count, self.M.shape[1] - state_count))
         return identity - self.cons_P @ self.cons_x, -self.cons_P @ self.cons_u
+
+    def projected(self, rows):
+        """(rows', size): rows over the states read along the motions that keep the constraints, r - (r P) C', and the sums
+        of their absolute terms, the scale of their rounding."""
+        rows = np.asarray(rows, float)
+        if self.cons_x is None:
+            return rows, np.abs(rows)
+        return (rows - (rows @ self.cons_P) @ self.cons_x,
+                np.abs(rows) + (np.abs(rows) @ np.abs(self.cons_P)) @ np.abs(self.cons_x))
+
+    def source_rate_rows(self):
+        """(dx, dy) for inputs that move at the rates u': x' = M z + dx u' and y = Y z + dy u'.  A source in a loop or cut-set
+        drives the current or voltage that its rate asks for; zero without constraints.  ValueError where the constraints do
+        not determine it."""
+        if self.cons_x is None:
+            inputs = self.M.shape[1] - self.A.shape[0]
+            return np.zeros((len(self.A), inputs)), np.zeros((len(self.Y), inputs))
+        rates, outputs = self._free_rows
+        system = self.cons_x @ rates
+        if system.shape[0] != system.shape[1]:
+            raise ValueError("constraint-rate currents or voltages are underdetermined")
+        scale = np.max(np.abs(system), axis=1)[:, None]
+        weights = np.linalg.solve(system / scale, -self.cons_u / scale)
+        return rates @ weights, outputs @ weights

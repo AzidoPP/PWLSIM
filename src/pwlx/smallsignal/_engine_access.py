@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import pwlsim as P
-from pwlsim.mna import configuration_flow
 from scipy.linalg import expm
 
 from . import modes
@@ -22,7 +21,6 @@ def check_orbit(orbit):
     if not isinstance(orbit, P.Result) or orbit.kind not in ("steady_state", "autonomous"):
         raise ValueError("a recorded periodic steady state is required")
     sim = orbit.sim
-    # A public immutable operating-point snapshot would include source values and revision.
     if (sim.ckt.version != orbit.net.version or sim.net is not orbit.net
             or not np.array_equal(sim.source_vector(), orbit.u)):
         raise ValueError("circuit changed since this orbit was recorded")
@@ -45,7 +43,6 @@ def check_orbit(orbit):
 
 def _check_controls(orbit):
     sim = orbit.sim
-    # A public immutable control revision on Result would replace the guard/assignment comparison.
     configs = {p.key: orbit.piece_configuration(p) for p in orbit.pieces}
     expected = {(j, sign) for j, tr in enumerate(sim.triggers) for sign in (1, -1)
                 if tr.direction*sign >= 0}
@@ -77,7 +74,6 @@ def _check_controls(orbit):
     if orbit.kind == "steady_state":
         if not sim.triggers and disc is None and not np.array_equal(sim.g0, start):
             raise ValueError("initial clock gates changed since the orbit was recorded")
-        # A public schedule iterator should return these repeated interior assignments.
         for t, changes in sim.gate_edges(0., orbit.span):
             commands.extend((t, 1, i, value) for i, value in changes)
     for t, g, v in orbit.info["pending"]:
@@ -124,7 +120,6 @@ def initial_vector(orbit):
 
 
 def state_scales(orbit):
-    # A public orbit coordinate scale should include zero-crossing states and timers.
     extent = np.abs(orbit.x0).copy()
     for piece in orbit.pieces:
         extent = np.maximum(extent, np.maximum(abs(piece.za[:len(extent)]), abs(piece.zb[:len(extent)])))
@@ -161,18 +156,15 @@ def trial_map(orbit, sim, vector, section=None):
     start = orbit.start_state
     start = start.replace(x=vector[:len(start.x)], pending=pending)
     end = 1.25 * orbit.span if autonomous else sim.T * orbit.info["nper"]
-    # Public section/period replay (the engine's unrecorded continuation of a run).
     run = sim.replay(t1=end, start=start, jac=True, section=section, nsec=orbit.info["nper"])
     matrix = run["Jz"][:n]
     if autonomous:
         if run["section_hit"] is None:
             raise ValueError("section replay did not reach the named trigger")
-        # A public section map should return its guard normal and projected Jacobian.
         guard = sim.configuration(run["key"]).Cev[run["section_hit"][0], :n]
         normal = np.r_[guard, np.zeros(len(pending))]
         if not np.any(normal):
             raise ValueError("section has no state-space normal")
-    # A public augmented map should expose pending action times and their derivatives.
     labels = [(sim.net.gate_names[g], v) for _, g, v, _ in run["pending"]]
     if labels != [(g, v) for _, g, v in pending]:
         raise ValueError("the pending gate-action sequence changed on replay")
@@ -223,7 +215,6 @@ def independent_guards(orbit):
 
 
 def output_rows(orbit, alg, expressions):
-    # A public configuration.output_row(expr) should return the state/source/constant row.
     rows = []
     for expr in expressions:
         coef, constant = orbit.output_coefficients(expr)
@@ -234,17 +225,13 @@ def output_rows(orbit, alg, expressions):
 
 
 def starting_readout(orbit, expressions, timer_count):
-    # A public right-limit linear readout should include the initial constraint projection.
     alg = orbit.piece_configuration(orbit.pieces[0])
-    rows = output_rows(orbit, alg, expressions)[:, :len(orbit.x0)]
-    if alg.cons_x is not None:
-        rows = rows - (rows @ alg.cons_P) @ alg.cons_x
+    rows, _ = alg.projected(output_rows(orbit, alg, expressions)[:, :len(orbit.x0)])
     return np.pad(rows, ((0, 0), (0, timer_count)))
 
 
 def readout_snapshot(result, expressions):
     """Affine row and coordinates at the initial right limit, with sources in name order."""
-    # A public readout linearization should expose both coefficients and the operating point.
     piece, net = result.pieces[0], result.net
     rows = output_rows(result, result.piece_configuration(piece), expressions)
     n = len(result.x0)
@@ -256,7 +243,6 @@ def readout_snapshot(result, expressions):
 def increment_roundoff_scale(orbit):
     """Absolute motion scale before cancellation in an integrated period increment."""
     scale = np.zeros_like(orbit.x0)
-    # A public map increment with an error scale would avoid inspecting the phase fields.
     for p in orbit.pieces:
         field = orbit.piece_configuration(p).M[:len(scale)]
         scale += (p.tb-p.ta)*(abs(field) @ np.maximum(abs(p.za), abs(p.zb)))
@@ -266,7 +252,6 @@ def increment_roundoff_scale(orbit):
 def _ports(orbit, inputs):
     sim = orbit.sim
     n, m = len(orbit.x0), len(inputs)
-    # A public source-column and gate/trigger inventory would provide these indexes.
     drive = np.zeros((len(orbit.u) + n, m))
     fm = np.zeros(m)
     thresholds = {tr.name: np.zeros(m) for tr in sim.triggers}
@@ -307,29 +292,18 @@ def _ports(orbit, inputs):
     return drive, thresholds, edges, fm, injections
 
 
-def _constraint_drive(sim, alg, source):
-    """Free MNA directions excited by a source rate in an ideal loop or cut-set."""
-    net = sim.net
-    zero_x = np.zeros((len(alg.A), source.shape[1]))
-    zero_y = np.zeros((net.n_out, source.shape[1]))
+def _constraint_drive(alg, source):
+    """What the rates of the inputs `source` (one column each) carry into the states and outputs through the loops and
+    cut-sets of a configuration; zero where they cancel in every constraint."""
+    dx, dy = np.zeros((len(alg.A), source.shape[1])), np.zeros((len(alg.Y), source.shape[1]))
     if alg.cons_x is None:
-        return zero_x, zero_y
-    rhs = -(alg.cons_u @ source)
-    if not np.any(abs(rhs) > 64*np.finfo(float).eps*(abs(alg.cons_u) @ abs(source))):
-        return zero_x, zero_y
-    # A public configuration.source_rate_rows() should expose these two linear maps.
-    free = alg.free_directions
-    velocity = configuration_flow(net, alg.key)[0] @ free
-    system = alg.cons_x @ velocity
-    if system.shape[0] != system.shape[1]:
-        raise ValueError("constraint-rate currents or voltages are underdetermined")
-    row_scale = np.max(abs(system), axis=1)
-    weights = np.linalg.solve(system/row_scale[:, None], rhs/row_scale[:, None])
-    return velocity @ weights, (net.Ysel @ free) @ weights
+        return dx, dy
+    if np.any(abs(alg.cons_u @ source) > 64*np.finfo(float).eps*(abs(alg.cons_u) @ abs(source))):
+        dx, dy = (rows @ source for rows in alg.source_rate_rows())
+    return dx, dy
 
 
 def _guard_rate(sim, alg, i, rates):
-    # A public guard derivative should include algebraic readout dependence on source rates.
     code, element, sign = alg.ev_id[i]
     if code == P.EV_TRIG:
         return sign*(sim.triggers[element].coef @ rates)
@@ -349,7 +323,6 @@ def _guard_time(sim, alg, labels, state, drive, thresholds, rate_rows=None):
         if kind == "diode current zero (recovering)":
             continue
         count = len(gradients)
-        # A public event linearization should return guard derivatives in state and inputs.
         for i, (code, element, sign) in enumerate(alg.ev_id):
             if sim.event_label(code, element) != (kind, name):
                 continue
@@ -397,7 +370,6 @@ def _action_components(orbit, actions):
         gate = e.p["gate"] if e.kind == "SW" else None
         ideal_switch = e.kind == "SW" and min(e.p["ron"], e.p["roff"]) == 0.
         parts.append(Stamp(e.name, terminals, labels, fixed_link, e.kind == "I", gate, ideal_switch))
-    # A public trigger should expose the readout names on which it depends.
     reads = {tr.name: tuple(sim.net.out_names[i] for i in np.flatnonzero(tr.coef)) for tr in sim.triggers}
     return electrical_actions(parts, coupled, reads, actions, len(orbit.x0))
 
@@ -405,7 +377,6 @@ def _action_components(orbit, actions):
 def _intermediate(sim, key, target, action, state):
     """Configuration immediately after one independently displaced event group."""
     key = list(key)
-    # A public one-group transition should return the consistent intermediate configuration.
     net = sim.net
     for gate, value in action.gates:
         for j, switch in enumerate(net.sw_el):
@@ -428,7 +399,7 @@ def _intermediate(sim, key, target, action, state):
         raise ValueError("simultaneous event ordering has a singular intermediate configuration") from error
     if alg.cons_x is not None:
         n = len(alg.A)
-        residual = alg.cons_x @ state[:n] + alg.cons_u @ state[n:]
+        residual = alg.constraint_residual(state[:n], state[n:])
         bound = abs(alg.cons_x) @ abs(state[:n]) + abs(alg.cons_u) @ abs(state[n:])
         if np.any(abs(residual) > 1e-9*bound):
             raise ValueError("simultaneous event ordering violates an intermediate storage constraint")
@@ -446,7 +417,6 @@ def check_unfired_thresholds(orbit, expressions, inputs=None):
             continue
         # A comparator bit of the logic network may drive no switch directly.
         switch = next((i for i, sw in enumerate(sim.net.sw_el) if sw.p["gate"] == tr.gate_name), None)
-        # A public itinerary would expose mode and active gate values on both sides of this test.
         if switch is not None and all(orbit.piece_configuration(p).key[switch] == tr.value for p in orbit.pieces):
             continue
         peak = orbit.peak(tr.expr)
@@ -459,15 +429,11 @@ def check_unfired_thresholds(orbit, expressions, inputs=None):
             alg = orbit.piece_configuration(sensed)
             row = tr.coef @ alg.Y
             n = len(orbit.x0)
-            gradient = row[:n].copy()
-            bound = abs(gradient)
-            if alg.cons_x is not None:
-                gradient -= (row[:n] @ alg.cons_P) @ alg.cons_x
-                bound += (abs(row[:n]) @ abs(alg.cons_P)) @ abs(alg.cons_x)
+            gradient, bound = alg.projected(row[:n])
             possible = np.any(abs(gradient) > 64*np.finfo(float).eps*bound)
             if not possible and inputs:
                 drive, thresholds, _, _, _ = _ports(orbit, inputs)
-                lift, rate = _constraint_drive(sim, alg, drive[n:])
+                lift, rate = _constraint_drive(alg, drive[n:])
                 drive[:n] = lift
                 direct = row @ drive
                 possible = (np.any(thresholds[tr.name]) or np.any(tr.coef @ rate) or
@@ -543,18 +509,14 @@ def check_resting_pairs(orbit, expressions, inputs=None):
             if (not bound or max(abs(v) for v in values[:3]) > RESTING_GUARD_EPS*eps*bound or
                     abs(values[3]) > RESTING_GUARD_EPS*eps*max(slope_bound, 1e-300)):
                 continue
-            gradient = row[:n].copy()
-            scale = abs(gradient)
-            if alg.cons_x is not None:
-                gradient -= (row[:n] @ alg.cons_P) @ alg.cons_x
-                scale += (abs(row[:n]) @ abs(alg.cons_P)) @ abs(alg.cons_x)
+            gradient, scale = alg.projected(row[:n])
             moves_state = np.any(abs(gradient) > 64*eps*scale)
             moves = moves_state
             if not moves and inputs:
                 if drive is None:
                     drive, _, _, _, _ = _ports(orbit, inputs)
                     drive = drive[n:]
-                lift, rate = _constraint_drive(sim, alg, drive)
+                lift, rate = _constraint_drive(alg, drive)
                 full = np.r_[lift, drive]
                 moves = np.any(abs(row @ full) > 64*eps*(abs(row) @ abs(full)))
             if not moves:
@@ -628,7 +590,6 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
             tx = np.zeros(size)
             tx[timer.last] = 1.
             add([], timer.targets, tx, zero_u)
-    # Public schedule events should include their actual target gates at the closing clock.
     scheduled = sim.gate_edges_at(piece.tb) if section is None else []
     if scheduled:
         tu = np.zeros(m)
@@ -679,7 +640,6 @@ def _boundary_jump(orbit, old, new, piece, following, events, edges, captures, t
         raise ValueError("register writes at an instant with several independent event times")
 
     def advance(key, i):
-        # A public event itinerary should provide the intermediate modes of simultaneous actions.
         before = sim.configuration(key)
         after = _intermediate(sim, key, new.key, actions[i], piece.zb)
         if rate_rows is not None:
@@ -725,7 +685,6 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
     for event in orbit.events:
         by_boundary[event["piece"] % count].append(event)
     if section is not None:
-        # A public section itinerary should include its closing guard and next gate action.
         tr = next(t for t in sim.triggers if t.name == section)
         change = [] if tr.delay else [("gate:"+tr.gate_name, 1-tr.value, tr.value)]
         by_boundary[0].append({"kind": "state", "changes": change, "triggered": [("trigger", section)]})
@@ -740,18 +699,17 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
                     firings.append(((i-1) % count, name, tr.delay, tr.gate_name, tr.value, signature))
     size, captures, actions, keep, groups = timer_plan([p.tb for p in pieces], firings, n,
                                                      orbit.info["pending"], max(8*sim.tol_t, 2e-12*orbit.span))
-    # A public variational itinerary should own per-piece dynamics, readouts and projections.
     configs = {p.key: orbit.piece_configuration(p) for p in pieces}
     relations = {alg.key: modes.relation(sim, alg) for alg in configs.values()}
     readouts = {key: output_rows(orbit, alg, outputs.values()) for key, alg in configs.items()}
     m = len(inputs)
     source = drive[n:].copy()
     first = configs[pieces[0].key]
-    lift, first_rates = _constraint_drive(sim, first, source)
+    lift, first_rates = _constraint_drive(first, source)
     rate_cache = {first.key: first_rates}
     def rate_rows(alg):
         if alg.key not in rate_cache:
-            other, rates = _constraint_drive(sim, alg, source)
+            other, rates = _constraint_drive(alg, source)
             if not np.allclose(other, lift, rtol=2e-11, atol=0.):
                 raise ValueError("a changing source-dependent storage constraint needs an impulsive reset map")
             rate_cache[alg.key] = rates
@@ -768,7 +726,6 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
         # by a guard at that instant would be an impulse with no classical crossing.
         for j in range(len(first.ev_id)):
             rate_guard |= _guard_rate(sim, first, j, first_rates) != 0
-    # A public readout-coefficient vector would combine individual algebraic source-rate outputs here.
     observed = {key: np.array([orbit.output_coefficients(expr)[0] @ rates for expr in outputs.values()])
                 for key, rates in rate_cache.items()} if moving else {}
     # Interval coordinates q = dx - (lift + track[key]) u: a tracking rate limiter follows its sources directly.
@@ -837,9 +794,7 @@ def _build_model(orbit, inputs, outputs, section, homogeneous=False):
                                   observed.get(old.key), jump_rate,
                                   variation.area_input[:, m:] if moving else None))
     initial_projection = np.eye(len(keep))
-    if first.cons_x is not None:
-        initial_projection[:n, :n] -= first.cons_P @ first.cons_x
-    initial_projection[:n, :n] = relations[first.key].projection @ initial_projection[:n, :n]
+    initial_projection[:n, :n] = relations[first.key].projection @ first.state_projection()[0]
     if injections and section is not None:
         raise ValueError("a digital injection needs a driven orbit")
     names = sim.net.x_names

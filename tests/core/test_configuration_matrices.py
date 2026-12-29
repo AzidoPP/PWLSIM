@@ -107,6 +107,15 @@ def test_ideal_loop_and_cut():
         want = {'C1.v': 0.0, 'C2.v': ((10.0 - v2) / R1 - i) / C2, 'L1.i': v2 / (L1 + L2), 'L2.i': v2 / (L1 + L2)}
         for name, value in want.items():
             bars.assert_agree(rate[name], value, name, scale=max(abs(value), 1.0))
+    # the source that moves at 1 V/s drives its rate into C1, and the current C1 through itself
+    dx, dy = (rows[:, sim.net.ui['V1']] for rows in view.source_rate_rows())
+    bars.assert_agree(dx, [float(name == 'C1.v') for name in sim.state_names], 'rates of the states', scale=1.0)
+    current = dict(zip(sim.net.out_names, dy))
+    for name, value in (('C1.i', 1e-6), ('V1.i', -1e-6), ('R1.i', 0.0), ('C2.i', 0.0), ('L1.i', 0.0)):
+        bars.assert_agree(current[name], value, name, scale=1e-6)
+    # a row over the states along the constraints: v1 stands, i1 and i2 move as one
+    row, size = view.projected([1.0, 0.0, 1.0, -1.0])
+    assert np.all(np.abs(row) <= 1e-12 * size), (row, size)
     try:
         P.Simulator(ckt, 1e-5, {}, steps=32, reduce=False).configuration(())
     except P.SingularConfigError:

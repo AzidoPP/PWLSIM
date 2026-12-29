@@ -34,7 +34,7 @@ def orbit_map(orbit, section=None):
     increment = None
     if point.coincident_actions or independent or near_one:
         # The engine can apply one combined flow difference for each of two simultaneous
-        # delayed gate actions. A public shared-edge saltation would apply it once.
+        # delayed gate actions.
         model = homogeneous_model(orbit, section)
         sampled = model.sampled()
         if point.coincident_actions or independent:

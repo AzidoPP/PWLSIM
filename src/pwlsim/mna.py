@@ -705,6 +705,10 @@ class CompiledNetwork:
         devices = self.swl, self.d_el, self.el_kind
         return ports, energy, devices
 
+    def carried(self, key, directions):
+        """what directions of the unknowns (columns) carry into the rates of the states and into the outputs in configuration key"""
+        return configuration_flow(self, key)[0] @ directions, self.Ysel @ directions
+
     def phasor_state_inputs(self):
         return self.x0_default, self.x_el, self.x_kind, self.cq_el, self.cq_q_of_v, self.x_names
 

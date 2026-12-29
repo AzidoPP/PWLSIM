@@ -105,7 +105,9 @@ of a segment sliding on `k` surfaces, bit `i` of the position: surface `i` on it
 `ConfigurationView` (read-only): `key`; `M` (dynamics `z' = M z`), `A` (its state block), `Y` (output rows over `z`), `Cev` (guard rows,
 one per entry `(kind, element, sign)` of `ev_id`), `cons_x`, `cons_u`, `cons_P` (constraint rows and the energy-normalized projector;
 `None` without constraints), `constraint_kinds`, `constraint_states`, `free_directions` (columns: directions of the network unknowns that
-the constraints leave free); `constraint_residual(state, inputs)`, `state_projection()`.
+the constraints leave free); `constraint_residual(state, inputs)`, `state_projection()`; `projected(rows)` (rows over the states read
+along the motions that keep the constraints, and the scale of their rounding); `source_rate_rows()` (`dx`, `dy`: with inputs that move,
+`x' = M z + dx u'` and `y = Y z + dy u'`, the current of a source across a capacitor loop or its voltage in an inductor cut-set).
 
 ### ac_analysis and ACResult
 
