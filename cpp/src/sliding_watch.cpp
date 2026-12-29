@@ -575,6 +575,15 @@ void slide_segment(Run& run, SlidingSegment& seg) {
     // the sensitivity from the entry (through the saltation of the first crossing), not the chattering's
     SlidingMode::Segment exit = seg.mode.propagate(seg.z, std::max(t_stop - seg.t, 0.0), E, seg.offsets, seg.arms,
                                                    run.jac ? &seg.Jz : nullptr);
+    if (exit.failed) {
+        size_t far = 0;                     // the state farthest beyond its scale
+        for (size_t q = 1; q < run.context.net.x_names.size(); ++q)
+            if (std::abs(exit.z[q]) / seg.mode.scale[q] > std::abs(exit.z[far]) / seg.mode.scale[far]) far = q;
+        throw PwlException(PWL_ERR_CHATTERING,
+                           "sliding: the numerical integration of the motion fails " + pyfmt::g(exit.tau, 6) + " s after its "
+                           "start at t = " + pyfmt::g(seg.t, 12) + " s: no step gives a finite state within its tolerance (the "
+                           "state " + run.context.net.x_names[far] + " is " + pyfmt::g(exit.z[far], 3) + ")");
+    }
     run.shift(exit.z);
     run.t = seg.t + exit.tau;
     if (run.rec) {

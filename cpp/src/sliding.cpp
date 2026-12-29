@@ -975,12 +975,14 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
         const double sc = i < N ? scale[i] : 1.0;
         return SLIDING_RTOL * (sc + std::max(std::abs(a), std::abs(b)));
     };
-    // a step that is not made whatever its length, or a motion that is not finite, refuses the segment
-    auto fail = [&]() {
-        throw PwlException(PWL_ERR_CHATTERING, "sliding: the numerical integration of the motion fails " + pyfmt::g(t, 6) +
-                                                   " s after its start: no step gives a finite state within its tolerance");
+    // a step that is not made whatever its length, or a motion that is not finite, fails the segment
+    auto failed = [&]() {
+        seg.tau = t;
+        seg.z.assign(y.begin(), y.begin() + N);
+        seg.failed = true;
+        return seg;
     };
-    if (!std::all_of(rate[0].begin(), rate[0].end(), [](double f) { return std::isfinite(f); })) fail();
+    if (!std::all_of(rate[0].begin(), rate[0].end(), [](double f) { return std::isfinite(f); })) return failed();
     std::vector<double> y_before, rate_before;
     while (t < tau_max) {
         h = std::min(h, tau_max - t);
@@ -994,7 +996,7 @@ SlidingMode::Segment SlidingMode::propagate(const std::vector<double>& z0, doubl
         }
         if (err > 1.0) {
             h *= std::max(0.2, 0.9 * std::pow(err, -0.2));
-            if (h < 10.0 * (std::nextafter(t, INF) - t)) fail();
+            if (h < 10.0 * (std::nextafter(t, INF) - t)) return failed();
             continue;
         }
         SlidingFlow::Step& last = steps.emplace_back();

@@ -96,6 +96,7 @@ struct SlidingMode {
         int32_t reason = 0;   // 0 none, 1 lam_i = 0, 2 lam_i = 1, 3 a guard exit function
         int32_t which = -1;   // the surface (reasons 1, 2) or the exit function's index (reason 3)
         std::vector<uint8_t> armed;       // per function: it has armed the one it stands before
+        bool failed = false;  // no step goes on from z, at tau, with a finite state
         SlidingFlow flow;
     };
     Segment propagate(const std::vector<double>& z0, double tau_max, const Matrix& E, const std::vector<double>& off,

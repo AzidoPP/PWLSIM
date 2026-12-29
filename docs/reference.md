@@ -154,7 +154,9 @@ analysis, continuation and sweeps.  Every run needs the core: without the librar
 - Errors: `ConvergenceError`, `ChatteringError` (kind named), `EventDensityError`, `SingularConfigError`,
   `ConsistencyError`, `NonUniqueConfigError`, `QuasiPeriodicError`, `LogicLoopError`, `InputError` (an invalid
   element, card, device parameter or run argument: the rules of `validate.py`, applied where the input enters its
-  layer; a `ValueError` as well).
+  layer; a `ValueError` as well).  A state that outgrows the binary64 numbers, or whose stored energy does (a state of about
+  1e154), is refused by a `PWLError` ("overflow") with its name and the interval of time in which it does; a sensitivity that
+  outgrows them while the state stays at zero is returned as inf.
 - Open engine items: `STATUS.md` at the source tree root.
 
 ## Precision profiles of the output extras

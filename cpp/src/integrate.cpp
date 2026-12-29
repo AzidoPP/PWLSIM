@@ -1564,6 +1564,28 @@ bool located_event(Run& run, const Alg& a, IntervalResult& end) {
     return true;
 }
 
+// refuse a state that has left the numbers since t_a: every scale, and with them the tolerances of the guards, is formed from
+// the stored energy, which is infinite before the state itself is
+void refuse_overflow(const Run& run, double t_a) {
+    StateScales& scales = run.context.scales;
+    const CompiledNet& net = run.context.net;
+    auto finite = [](double v) { return std::isfinite(v); };
+    if (std::isfinite(scales.energy) && std::all_of(run.z.begin(), run.z.end(), finite)) return;
+    std::vector<std::string> names, others;       // those that grew; those that are no number only in their products with them
+    for (size_t q = 0; q < scales.maximum.size(); ++q) {
+        const double size = scales.maximum[q];
+        if (!std::isfinite(size) || !std::isfinite(net.w_diag[q] * size * size)) names.push_back(net.x_names[q]);
+        else if (!std::isfinite(run.z[q])) others.push_back(net.x_names[q]);
+    }
+    if (names.empty()) names = std::move(others);
+    std::fill(scales.maximum.begin(), scales.maximum.end(), 0.0);        // of no use to a run that follows in a solve
+    throw PwlException(PWL_ERR_PWL, "overflow: the state " + pyfmt::str_list(names) + " or its stored energy grows beyond the "
+                                    "largest binary64 number between t = " + pyfmt::g(t_a, 12) + " s and t = " +
+                                    pyfmt::g(run.t, 12) + " s [" + net.describe_key(run.key) + "]: the circuit is unstable "
+                                    "there (a controlled source or a block that drives its own input); correct it, or end the "
+                                    "run before");
+}
+
 bool any_crossed(const EventCrossing& ev) {
     return std::any_of(ev.crossed.begin(), ev.crossed.end(), [](uint8_t c) { return c != 0; });
 }
@@ -1659,6 +1681,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
             t_part = std::min(t_grid, grid_end(run.t, static_cast<double>(context.opts.rec_steps_max) * d->h));
         propagate_interval(run, a, d, d_base, t_part, same_piece, end);
         run.advance(end);
+        refuse_overflow(run, t_in);
         // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
         if (run.t > t_in && (run.pattern.empty() || !(run.pattern.back() == run.key))) run.pattern.push_back(run.key);
         if (!run.suppress.empty() && !end.armed.empty()) {
@@ -1904,7 +1927,10 @@ bool state_event(Run& run, const std::shared_ptr<const Alg>& a, IntervalResult& 
     std::optional<SlidingSegment> seg;
     if (run.sliding.ready()) seg = enter_sliding(run, scale);
     else if (!held.empty()) seg = resume_sliding(run, held);
-    if (seg) slide_segment(run, *seg);
+    if (seg) {
+        slide_segment(run, *seg);
+        refuse_overflow(run, seg->t);
+    }
     return true;
 }
 
