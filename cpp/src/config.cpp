@@ -12,7 +12,9 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <limits>
+#include <optional>
 
 namespace pwlsim {
 
@@ -199,14 +201,6 @@ const BalancedFlow& Alg::get_balanced_flow() const {
 // ============================================================================
 // Dyn Methods
 // ============================================================================
-int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexcept {
-    if (static_cast<int64_t>(n) * N < JET_MIN_NN) return L;
-    int32_t s = (norm1_h <= TAYLOR_NORM_LIMIT)
-                    ? 0
-                    : static_cast<int32_t>(std::ceil(std::log2(norm1_h / TAYLOR_NORM_LIMIT)));
-    return std::min(L, s + 2);
-}
-
 std::vector<double> flow_rate(const Alg& a, const double* z) {
     std::vector<double> f(static_cast<size_t>(a.M_top.cols), 0.0);
     if (a.M_top.rows > 0)
@@ -615,6 +609,7 @@ static void complete(const CompiledNet& net, Alg& a, const std::vector<TriggerDe
         timers::Scoped tm_gr(timers::ALG_GUARD);
         build_guard_rows(net, a, triggers);
     }
+    a.norm = a.M_top.norm1();
     a.nbytes = a.M.nbytes() + a.A.nbytes() + a.Y.nbytes() + a.Ydi.nbytes() + a.Ydv.nbytes() + a.Ydi_abs.nbytes() +
                a.Ydv_abs.nbytes() + a.Cev.nbytes() + a.Cabs.nbytes() + a.CevM.nbytes() + a.cons.nbytes() + a.onto.nbytes() +
                a.d_sens.size() * sizeof(double) + a.d_self.size() * sizeof(double) + a.seg_u.nbytes();
@@ -814,6 +809,31 @@ Matrix ConfigurationCache::free_directions(const Alg& alg) {
     return free;
 }
 
+// whether the rounding of the rates of configuration a over the step h exceeds the event tolerance
+static bool stiff(const Alg& a, double h) { return MACHINE_EPSILON * a.norm * h > EVENT_RELATIVE_TOLERANCE; }
+
+// The arithmetic of steps h of configuration a under a precision setting: binary64 where eps |M|_1 h, or above it the
+// structural error of the binary64 tables (table(): that of h, `doublings` levels above its Taylor series), is within the event
+// tolerance; in a stiff configuration the precise flow where a diode current read from the state (guard_rate) misses the
+// tolerance: there a turn-on or turn-off can fall inside a fast transient that binary64 does not resolve, while without a stiff
+// mode the crossing is located as in any circuit; else tables from the exact stamps.  Settings: fast, binary64 only; full, the
+// precise flow for every stiff configuration and tables from the exact stamps for every other one.  The error of steps on
+// tables from the exact stamps is their pair rounding, that of the precise flow has the one of the stepped state besides
+static StepArithmetic choose_arithmetic(const CompiledNet& net, const Alg& a, double h, int32_t doublings, int32_t precision,
+                                        const std::function<const Matrix&()>& table) {
+    const double rate = a.norm * h;
+    const StepArithmetic exact{StepArithmetic::ExactTables, PAIR_UNIT * rate}, flow{StepArithmetic::PreciseFlow, PAIR_UNIT * (rate + 1.0)};
+    if (precision == PRECISION_FULL) return stiff(a, h) ? flow : exact;
+    if (!stiff(a, h)) return {StepArithmetic::Binary64, MACHINE_EPSILON * rate};
+    const double readout = MACHINE_EPSILON * guard_rate(net, a.Cev, a.ev_kind, a.ev_el) * h;
+    if (precision == PRECISION_FAST) return {StepArithmetic::Binary64, std::max(MACHINE_EPSILON * rate, readout)};
+    if (readout > EVENT_RELATIVE_TOLERANCE) return flow;
+    const Matrix& base = table();
+    timers::Scoped tm(timers::DYN_STRUCTURE);
+    const double structural = structural_error(net, a.M, h, base, doublings, a.slow_bounds);
+    return structural <= EVENT_RELATIVE_TOLERANCE ? StepArithmetic{StepArithmetic::Binary64, structural} : exact;
+}
+
 double ConfigurationCache::base_step(const Alg& alg) const {
     alg.ensure_eigvals();
     double h = opts_.h_base;
@@ -1010,8 +1030,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
     const int32_t n = net_->n;
     const int32_t N = net_->N;
     const int32_t nev = alg.Cev.rows;
-    // binary64 stepping only, and a coarser grid only where the a-priori criterion of the configuration's arithmetic
-    // (ConfigurationCache::dynamics) still gives binary64 tables at its step
+    // binary64 stepping only, and a coarser grid only where choose_arithmetic still gives binary64 tables at its step
     const bool plain = !d0.extended && !d0.precise_M;
     if (plain && n > 0 && nev > 0) {
         std::vector<cd> T0;
@@ -1028,34 +1047,15 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
             if (!(c.sep > 0.0) || !(sigma > 0.0)) break;
             ++K;
         }
-        // the arithmetic of the grid of 2^j base steps (error per step; false: not binary64 there)
-        std::vector<int8_t> tried(64, 0);
-        std::vector<double> errors(64, 0.0);
-        double readout_rate = -1.0;
-        auto binary64_at = [&](int32_t j) -> bool {
-            if (tried[static_cast<size_t>(j)]) return tried[static_cast<size_t>(j)] > 0;
-            const double H = std::ldexp(d0.h, j);
-            const double first = MACHINE_EPSILON * d0.normM * H;
-            const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
-            auto readout = [&]() {
-                if (readout_rate < 0.0) readout_rate = guard_rate(*net_, alg.Cev, alg.ev_kind, alg.ev_el);
-                return MACHINE_EPSILON * readout_rate * H;
-            };
-            bool ok = true;
-            double err = first;
-            if (opts_.precision == PRECISION_FAST) {
-                if (stiff) err = std::max(first, readout());
-            } else if (stiff) {
-                ok = opts_.precision != PRECISION_FULL && readout() <= EVENT_RELATIVE_TOLERANCE;
-                if (ok) {
-                    err = structural_error(*net_, alg.M, H, d0.doubled(j), d0.L + j, &alg.slow_bounds);
-                    ok = err <= EVENT_RELATIVE_TOLERANCE;
-                }
-            }
-            tried[static_cast<size_t>(j)] = ok ? 1 : -1;
-            errors[static_cast<size_t>(j)] = err;
-            return ok;
+        // the arithmetic of the grids of 2^j base steps
+        std::vector<std::optional<StepArithmetic>> grids(64);
+        auto grid = [&](int32_t j) {
+            auto& found = grids[static_cast<size_t>(j)];
+            if (!found) found = choose_arithmetic(*net_, alg, std::ldexp(d0.h, j), d0.L + j, opts_.precision,
+                                                  [&]() -> const Matrix& { return d0.doubled(j); });
+            return *found;
         };
+        auto binary64_at = [&](int32_t j) { return grid(j).kind == StepArithmetic::Binary64; };
         t.K = K;
         t.rate.resize(static_cast<size_t>(K));
         t.size.resize(static_cast<size_t>(K));
@@ -1106,7 +1106,7 @@ const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) c
                 while (j > 0 && !binary64_at(j)) --j;
             }
             t.stride[static_cast<size_t>(k)] = j;
-            t.stride_error[static_cast<size_t>(k)] = errors[static_cast<size_t>(j)];
+            t.stride_error[static_cast<size_t>(k)] = j > 0 ? grid(j).error : 0.0;
             // T = [[T11, T12], [0, T22]] with the cluster leading; R from T11 R - R T22 = T12; Wb = [I R] Q^H
             const int32_t m = static_cast<int32_t>(c.members.size());
             const int32_t r2 = n - m;
@@ -1306,9 +1306,7 @@ std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Al
         if (it != fields_.end()) return it->second;
     }
     std::shared_ptr<const PairOperator> generator;
-    if (opts_.precision != PRECISION_FAST &&
-        MACHINE_EPSILON * alg.M_top.norm1() * base_step(alg) > EVENT_RELATIVE_TOLERANCE)
-        generator = precise_rows(alg).first;
+    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg))) generator = precise_rows(alg).first;
     std::unique_lock<std::shared_mutex> lk(mtx_);
     fields_[alg.id] = generator;
     return generator;
@@ -1322,7 +1320,7 @@ std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, doubl
     }
     std::shared_ptr<const Passage> passage;
     // the norm bounds the rates; their computation is left to the configurations it does not decide
-    if (opts_.precision != PRECISION_FAST && alg.M_top.norm1() * tolerance > 1.0) {
+    if (opts_.precision != PRECISION_FAST && alg.norm * tolerance > 1.0) {
         alg.ensure_eigvals();
         if (alg.eig_rho * tolerance > 1.0) {
             const PreciseRows rows = precise_rows(alg);
@@ -1413,66 +1411,34 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
 
     const int32_t n = net_->n;
     const int32_t N = net_->N;
-    double nrm = alg->M_top.norm1();
-    double nrmh = nrm * h;
-    int32_t s = (nrmh <= TAYLOR_NORM_LIMIT)
-                    ? 0
-                    : static_cast<int32_t>(std::ceil(std::log2(nrmh / TAYLOR_NORM_LIMIT)));
+    const int32_t s = squarings(alg->norm * h);
     int32_t L = std::max(opts_.levels, s + 2);
-    int32_t Lm = dyn_matrix_levels(nrmh, L, n, N);
+    int32_t Lm = static_cast<int64_t>(n) * N < JET_MIN_NN ? L : std::min(L, s + 2);
 
-    // The arithmetic of the configuration and its error per base step:
-    // binary64 tables where eps |M|_1 h, or above it the structural error of the binary64 tables, is within the event
-    // tolerance; tables from the generator of the exact stamps in pair arithmetic otherwise (binary64 stepping); in a
-    // stiff configuration, the precise flow where a diode current read from the state (guard_rate) misses the
-    // tolerance.  Settings: fast (binary64 only), full (the precise flow wherever eps |M|_1 h misses the tolerance,
-    // tables from the exact stamps everywhere else).
     std::vector<Matrix> E_top;
     std::shared_ptr<const PairOperator> precise_M;
     std::shared_ptr<const PairMatrix> precise_Y;
     std::shared_ptr<const PairManifold> precise_proj;
     std::vector<PairMatrix> precise_E;
-    bool extended = false;
     int32_t precise_top = -1;
-    const double first = MACHINE_EPSILON * nrmh;
-    double table_error = first;
     const auto map = std::make_shared<const ManifoldMap>(manifold_map(*net_, *alg, opts_.h_base));
-    // the current criterion within a stiff configuration only: there a turn-on or turn-off can fall inside a fast
-    // transient that binary64 does not resolve; without a stiff mode the crossing is located as in any circuit
-    const bool stiff = first > EVENT_RELATIVE_TOLERANCE;
-    const double readout = stiff ? MACHINE_EPSILON * guard_rate(*net_, alg->Cev, alg->ev_kind, alg->ev_el) * h
-                                 : 0.0;
-    bool physical = false;
-    if (opts_.precision == PRECISION_FAST) {
-        table_error = std::max(first, readout);
-    } else if (opts_.precision == PRECISION_FULL) {
-        extended = stiff;
-        physical = true;
-    } else {
-        extended = readout > EVENT_RELATIVE_TOLERANCE;
-        physical = stiff;
-    }
+    // the levels lowest .. Lm of the minimal coordinates, Pi Phi Pi - I
+    auto levels_of = [&](const Matrix& generator, int32_t lowest) {
+        timers::Scoped tm_l(timers::DYN_LEVELS);
+        return expm_e_top(generator, n, h, Lm, lowest, map.get());
+    };
+    const StepArithmetic arithmetic = choose_arithmetic(*net_, *alg, h, L, opts_.precision, [&]() -> const Matrix& {
+        E_top = levels_of(alg->M, 0);
+        return E_top[0];
+    });
+    const bool extended = arithmetic.kind == StepArithmetic::PreciseFlow;
     if (extended) {
         // the precise flow locates a crossing on the grid of level s + 53: the state at its points is a sum of
         // table steps and one Taylor series below the Taylor level (2^-53 of its tile)
         L = std::max(L, s + std::numeric_limits<double>::digits);
         Lm = std::max(Lm, std::min(L, s + 2));
     }
-    // the levels lowest .. Lm of the minimal coordinates, Pi Phi Pi - I
-    auto levels_of = [&](const Matrix& generator, int32_t lowest) {
-        timers::Scoped tm_l(timers::DYN_LEVELS);
-        return expm_e_top(generator, n, h, Lm, lowest, map.get());
-    };
-    if (physical && !extended && opts_.precision == PRECISION_REQUIRED) {
-        E_top = levels_of(alg->M, 0);
-        timers::Scoped tm_m(timers::DYN_STRUCTURE);
-        const double structural = structural_error(*net_, alg->M, h, E_top[0], L, &alg->slow_bounds);
-        if (structural <= EVENT_RELATIVE_TOLERANCE) {
-            physical = false;
-            table_error = structural;
-        }
-    }
-    if (physical) {
+    if (arithmetic.kind != StepArithmetic::Binary64) {
         timers::Scoped tm_p(timers::DYN_PHYSICAL);
         auto rows = precise_rows_locked(*alg);
         precise_proj = std::make_shared<const PairManifold>(exact_manifold(alg->onto.K, map->P));
@@ -1493,14 +1459,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
             E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
             project_top(E_top[static_cast<size_t>(l)], *map, n);
         }
-        if (extended) {
-            timers::count(timers::DYN_EXTENDED);
-            // the tables' pair rounding as for binary64 stepping on them, and the pair rounding of the stepped state
-            // (relative PAIR_UNIT per step)
-            table_error = PAIR_UNIT * (nrmh + 1.0);
-        } else {
-            table_error = PAIR_UNIT * nrmh;
-        }
+        if (extended) timers::count(timers::DYN_EXTENDED);
     } else if (E_top.empty()) {
         E_top = levels_of(alg->M, 0);
     }
@@ -1522,9 +1481,9 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     d->extended = extended;
     d->precise_top = precise_top;
     if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);
-    d->normM = nrm;
+    d->normM = alg->norm;
     d->rho = alg->eig_rho;
-    d->error = MACHINE_EPSILON + table_error;
+    d->error = MACHINE_EPSILON + arithmetic.error;
     d->E_top = std::move(E_top);
     d->proj = map;
 

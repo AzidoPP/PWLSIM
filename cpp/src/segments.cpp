@@ -67,7 +67,7 @@ void tracking_system(const CompiledNet& net, const ConfigKey& key, const Matrix&
 bool resolved_rise(const Alg& a, const double* row, const double* z) {
     const int32_t N = a.Cev.cols;
     const int32_t n = a.M_top.rows;
-    const double norm = a.M_top.norm1();
+    const double norm = a.norm;
     if (norm == 0.0 || n == 0) return false;
     const double inv_norm = 1.0 / norm;
     std::vector<double> deriv(row, row + N), next(static_cast<size_t>(N));

@@ -103,11 +103,6 @@ Matrix taylor_e_top(const BlasLapack& bl, const Matrix& X_top, int32_t n_top, in
     return E;
 }
 
-// squarings from the Taylor level of a matrix of 1-norm nrm
-int32_t squarings(double nrm) {
-    return nrm <= TAYLOR_NORM_LIMIT ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / TAYLOR_NORM_LIMIT)));
-}
-
 // E_new = 2 * E + E_xx * E_top (compact n_top x N)
 void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& E_in, Matrix& E_out) {
     E_out.resize(n_top, N);
@@ -120,6 +115,10 @@ void double_e_top(const BlasLapack& bl, int32_t n_top, int32_t N, const Matrix& 
 // ============================================================================
 // Exponentials
 // ============================================================================
+int32_t squarings(double nrm) {
+    return nrm <= TAYLOR_NORM_LIMIT ? 0 : static_cast<int32_t>(std::ceil(std::log2(nrm / TAYLOR_NORM_LIMIT)));
+}
+
 std::vector<Matrix> expm_e_top(const Matrix& M, int32_t n_top, double tau, int32_t levels, int32_t lowest,
                                const ManifoldMap* map) {
     const auto& bl = BlasLapack::instance();

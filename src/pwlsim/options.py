@@ -118,7 +118,7 @@ _SEARCH = dict(PWLSIM_EXTRAS=_profile)
 
 OPTIONS = (
     # ---- what the configurations and their propagators depend on, and the budgets of their cache
-    # the arithmetic of the stiff configurations (cpp/src/config.cpp ConfigurationCache::dynamics): no default, 0 is not stated
+    # the arithmetic of the stiff configurations (cpp/src/config.cpp choose_arithmetic): no default, 0 is not stated
     _option('precision', None, _precision, 'cache', 'PWLSIM_PRECISION', True, {'required': 1, 'fast': 2, 'full': 3}),
     _option('reduce', True, _switch, 'cache'),              # constrained configurations in minimal coordinates
     _option('h_base', None, _optional(_POSITIVE), 'cache'),     # standard step [s]; argument h, none given: T / steps

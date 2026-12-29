@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace pwlsim {
 
@@ -99,7 +100,7 @@ std::shared_ptr<const Passage> make_passage(const CompiledNet& net, const Alg& a
 std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, double h, int32_t top);
 // First-order relative error per base step of the binary64 tables (table: the projected base step, n x N) seen by
 // the modes that survive a base step: sqrt(doublings + 2) eps h |P| |M| |P| in the state measure, P the slow spectral
-// projector.
+// projector; infinite where LAPACK gives no estimate (the tables from the exact stamps then).
 // The slow subspaces of one configuration's generator met so far (one ordered real Schur form per selection): the
 // eigenvalue moduli of the first Schur form, and per number k of eigenvalues within the slow limit the bound
 // |P| |M| |P| (state rows) of that selection.  The selections are nested in the step (the limit falls as the step
@@ -107,12 +108,10 @@ std::vector<PairMatrix> physical_levels(const PairMatrix& generator, int32_t n, 
 struct SlowBounds {
     std::mutex mtx;
     std::vector<double> moduli;              // empty until the first Schur form
-    std::map<int32_t, Matrix> bound;         // k -> n x N
-    std::map<int32_t, bool> failed;          // k -> the ordered Schur form or the Sylvester solve failed
-    size_t nbytes() const;
+    std::map<int32_t, std::optional<Matrix>> bound;   // k -> n x N; none: the ordered Schur form or the Sylvester solve failed
 };
 double structural_error(const CompiledNet& net, const Matrix& M, double h, const Matrix& table, int32_t doublings,
-                        SlowBounds* cache = nullptr);
+                        SlowBounds& met);
 // Largest rate (1/s) at which a diode's guard reads the states of the other kind: the current of a conducting diode, and the
 // current an off diode of finite on-resistance carries at its turn-on, capacitive states; the voltage of an off diode
 // inductive states.

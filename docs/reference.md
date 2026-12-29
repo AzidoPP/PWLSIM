@@ -285,7 +285,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   refuses a configuration's propagator while none is stated, its numbers are 1 `'required'`, 2 `'fast'`, 3 `'full'`,
   0 not stated):
   - `'required'`: per configuration, binary64 unless its computed criterion requires the precise arithmetic
-    (`config.cpp`, `ConfigurationCache::dynamics`).  (1) eps |M|_1 h, the first-order effect of the
+    (`config.cpp` `choose_arithmetic`, for the base step and for the coarse grids below).  (1) eps |M|_1 h, the first-order effect of the
     generator's rounding per base step h, within the event tolerance `_RTOL_G`: binary64.  (2) Above it, the structural
     error of the binary64 tables: sqrt(L + 2) eps h |P| |M| |P| in energy coordinates (sqrt of the stored-energy
     weights, per unit of an energy-weighted initial state, per unit of its own effect for the other columns), P the

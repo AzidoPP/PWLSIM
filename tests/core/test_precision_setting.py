@@ -1,4 +1,4 @@
-"""Simulator.precision: the arithmetic of stiff configurations (cpp/src/config.cpp, ConfigurationCache::arithmetic).
+"""Simulator.precision: the arithmetic of stiff configurations (cpp/src/config.cpp choose_arithmetic).
 
 - the setting is a constructor argument (also through the netlist entry point, which passes Simulator options), an
   instance attribute and the environment variable PWLSIM_PRECISION; other values are refused (the statement itself:

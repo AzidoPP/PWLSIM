@@ -979,7 +979,7 @@ void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<in
         if (std::abs(g) <= unc) candidates.push_back(i);
     }
     if (candidates.empty()) return;
-    double norm = alg.M_top.norm1();
+    const double norm = alg.norm;
     if (norm == 0.0) return;
     const double inv_norm = 1.0 / norm;
     std::vector<double> deriv(static_cast<size_t>(N)), next(static_cast<size_t>(N));

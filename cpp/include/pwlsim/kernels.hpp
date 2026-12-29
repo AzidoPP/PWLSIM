@@ -14,6 +14,8 @@ namespace pwlsim {
 // ============================================================================
 
 struct ManifoldMap;
+// squarings of the Taylor series of a matrix of 1-norm nrm: nrm 2^-s <= TAYLOR_NORM_LIMIT
+int32_t squarings(double nrm);
 // The top rows (n_top x N) of E[j] = exp(M tau 2^-j) - I, j = 0 .. max(s, levels), of a matrix whose rows n_top .. N-1
 // are zero (s: the squarings the norm of M tau needs); levels 0: E[0] alone.  With levels > 0 the chain is doubled from
 // its Taylor level down to level `lowest` only; the entries below it are empty (the levels it holds are those of the

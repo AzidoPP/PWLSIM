@@ -24,7 +24,7 @@ class PreciseFlow;
 // the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
 using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
-// Simulator.precision: the arithmetic of stiff configurations (ConfigurationCache::dynamics); 0, not stated, has no cache
+// Simulator.precision: the arithmetic of stiff configurations (StepArithmetic); 0, not stated, has no cache
 constexpr int32_t PRECISION_REQUIRED = 1;   // binary64 unless the configuration's criterion requires the precise arithmetic
 constexpr int32_t PRECISION_FAST = 2;       // binary64 only
 constexpr int32_t PRECISION_FULL = 3;       // the precise arithmetic for every configuration
@@ -44,6 +44,16 @@ struct CacheOptions {
     bool operator==(const CacheOptions&) const = default;
 };
 
+// The arithmetic of the steps of a configuration and the relative error per step of the state on them
+struct StepArithmetic {
+    enum Kind {
+        Binary64,       // tables of the binary64 generator
+        ExactTables,    // tables of the generator from the exact stamps in pair arithmetic, rounded once for binary64 stepping
+        PreciseFlow     // the precise flow: the state carried as a pair on those tables
+    } kind = Binary64;
+    double error = 0.0;
+};
+
 struct PowerBlock {
     int32_t width = 0;
     int32_t used = 0;
@@ -57,15 +67,14 @@ struct PowerBlock {
     }
 };
 
-// Number of dyadic levels 0..Lm whose exponentials are built with a configuration's propagation data.  For state
-// matrices of n x N >= JET_MIN_NN entries: the scaling level of the Taylor series (s + 2, ||M h 2^-s||_1 <=
-// TAYLOR_NORM_LIMIT), or L if that is smaller.  The finer levels Lm+1..L of the dyadic grid (Simulator levels, default
+// The dyadic levels 0..Lm whose exponentials are built with a propagator (Dyn::Lm).  For state matrices of n x N >=
+// JET_MIN_NN entries: the scaling level of the Taylor series (s + 2, ||M h 2^-s||_1 <= TAYLOR_NORM_LIMIT), or L if that
+// is smaller.  The finer levels Lm+1..L of the dyadic grid (Simulator levels, default
 // 50) are near-identity steps; they are evaluated as a Taylor jet of the trajectory (TaylorJet, events.hpp) by the
 // start scan and the bisection, and built as matrices only when a consumer asks for one (Dyn::E, Dyn::ensure_fine:
 // recorder, results, Jacobians, remainders).  Smaller systems keep all levels (Lm = L): for them the jet's scalar
 // work costs about as much as the small products it replaces (measured: flyback / forward / llc 2-8 % slower).
 constexpr int32_t JET_MIN_NN = 128;
-int32_t dyn_matrix_levels(double norm1_h, int32_t L, int32_t n, int32_t N) noexcept;
 
 // the map onto the constraint manifold of configuration a (invalid without constraints) that its propagators take: its
 // corrections in the directions of kernels.hpp quiet_correction with the time h
@@ -214,6 +223,7 @@ struct Alg {
     Matrix M;       // N x N (top n rows non-zero)
     Matrix M_top;   // n x N
     Matrix A;       // n x n
+    double norm = 0.0;   // |M|_1
     Matrix Y;       // n_out x N
     Matrix Ydi;     // nd x N
     Matrix Ydv;     // nd x N
