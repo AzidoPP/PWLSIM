@@ -27,7 +27,8 @@ MACHINE_EPSILON = float(np.finfo(float).eps)
 _NI_KG = 1e2               # event tolerance floor: 1e2 x eps sum |c z|
 _NI_THG = 1e-5             # event tolerance knee: 1e-5 of I_j (an unarmed turn-off fires at 1e-3 I_j)
 _STIFF_WARN = 1e-6         # steady_state / transient warn when the propagation error per base step of the
-                           # arithmetic used (info['stiffness'], cpp/src/propagator.cpp) exceeds this
+                           # arithmetic used (info['stiffness'], cpp/src/propagator.cpp) exceeds this, or the error
+                           # of a state that a late switching holds (info['late_event'], integrate.cpp open_step)
 _FOURIER_RTOL = 1e-10      # Result.fourier: a piece's resolvent harmonic is accepted when its error
                            # bound is <= this fraction of the span's coefficient scale int |r||z| dt
 _SHOOT_FLOOR = 1e-3        # periodic steady state, convergence test: each state's scale is at least this fraction

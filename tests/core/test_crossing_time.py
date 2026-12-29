@@ -10,7 +10,14 @@ A tank voltage A sin(w t + phase) that exceeds a level only for 1/25 of the base
 peak time less acos(level / A) / w, wherever the peak lies: between two points of the start scan, inside the first or a
 later base step, inside a binary sub-step of the remainder.
 
+A switch that a comparator opens at half the voltage of a capacitor charged through r C: the crossing is located to the finest
+step of the event search, T / 200 2^-50 = 4.4e-21 s here, in which a capacitor of r C = 1e-20 s still moves.  The open switch
+holds the error: reported and warned of, with a bound of it, by every kind of run; none in precision='full', and none where the
+capacitor stays connected and settles.
+
     python -B -m tests.core.test_crossing_time"""
+import warnings
+
 import numpy as np
 
 import pwlsim as P
@@ -76,7 +83,63 @@ def test_interior_maximum():
         assert abs(run['pending'][0][0] - 5e-6 - (peak * h - half)) < 1e-6 * h, (peak, run['pending'])
 
 
+def latched_charge(tau, holds=True):
+    c = P.Circuit('latched charge')
+    c.V('V1', 'a', '0', 1.0)
+    c.SW('S', 'a' if holds else 'd', 'b', tau * 1e6, P.INF, 'q')
+    c.C('C1', 'b' if holds else 'e', '0', 1e-6)
+    if not holds:                                                   # the comparator's switch is beside the capacitor
+        c.R('R1', 'a', 'e', tau * 1e6)
+        c.R('Rd', 'd', '0', 1.0)
+        c.R('Rb', 'b', '0', 1.0)
+    c.Clock('ck', 1e-3, duty=0.3)
+    c.Comparator('pk', 'C1.v', 0.5)
+    c.Latch('q', 'ck', 'pk', dominant='reset')
+    return c
+
+
+def test_late_switching():
+    def reported(sim, call):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            out = call(sim)
+        words = [str(w.message) for w in caught]
+        info = out if isinstance(out, dict) else out.info
+        event = info['late_event']
+        assert len(words) == (event is not None) and all(
+            'acts late' in w and "'pk.on'" in w and 'C1.v' in w and "precision='full'" in w for w in words), (event, words)
+        return (out['x'] if isinstance(out, dict) else out.x1)[0], event
+
+    calls = {'transient': lambda s: s.transient(1e-3, nsamp=2), 'not recorded': lambda s: s.transient(1e-3, record=False),
+             'period map': lambda s: s.period_map()[2]}
+    for name, call in calls.items():
+        for tau in (1e-10, 1e-12, 1e-14, 1e-15, 1e-16, 1e-18, 1e-20):
+            v, event = reported(P.Simulator(latched_charge(tau), 1e-3, {}), call)
+            late = abs(v - 0.5)
+            assert late <= (event['size'] if event else 1e-6), (name, tau, late, event)
+            if tau <= 1e-16:
+                assert event['size'] < 1e4 * late and event['state'] == 'C1.v' and event['event'] == ('trigger', 'pk.on'), event
+                assert abs(event['t'] - tau * np.log(2.0)) < 5e-21 + 1e-3 * tau, event
+            if tau >= 1e-14:
+                assert event is None, (tau, event)
+            v, event = reported(P.Simulator(latched_charge(tau), 1e-3, {}, precision='full'), call)
+            assert event is None and abs(v - 0.5) < 1e-9, (name, tau, v, event)
+            v, event = reported(P.Simulator(latched_charge(tau, holds=False), 1e-3, {}), call)
+            assert event is None and abs(v - 1.0) < 1e-9, (name, tau, v, event)
+    # a periodic orbit: the capacitor is discharged in the rest of every period
+    c = latched_charge(1e-19)
+    c.SW('Sd', 'b', '0', 1.0, P.INF, 'gd')
+    for record in (True, False):
+        sim = P.Simulator(c, 1e-3, {'gd': [(0.5e-3, 0.9e-3)]})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            orbit = sim.steady_state(nsamp=2, record=record)
+        event = (orbit.info if record else orbit[2])['late_event']
+        assert event and [w for w in caught if 'steady state' in str(w.message) and 'acts late' in str(w.message)], (record, event)
+
+
 if __name__ == '__main__':
+    test_late_switching()
     test_delayed_action()
     test_last_tile()
     test_interior_maximum()

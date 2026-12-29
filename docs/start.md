@@ -128,6 +128,11 @@ same circuit: an edit of the circuit reaches both, settings and caches are its o
 `res.info['stiffness']` is the relative error per base step (at least machine epsilon); a warning above `1e-6` (`'fast'`: above the event
 tolerance). Criteria: `reference.md`. `'full'` is the second route by which a result of `'required'` is checked.
 
+A crossing in binary64 is located to the finest step of the event search, `h 2^-50`. Where a transient of the circuit still moves a state in that
+step (time constants below about `1e-10` of the standard step) and the switching at the crossing holds the state there, the switching acts late: `res.info['late_event']`
+is `dict(size, t, state, event)`, `size` the bound of the error of the state in its largest value, with a warning above `1e-6` ("the switching at the crossing of
+'pk.on' (trigger) at t = ... acts late"); `None` otherwise. `precision='full'` locates such a crossing.
+
 A rectifier on a floating source or winding needs a ground path of at most about 1e7 Ohm: with a larger one about 1 run in 100 is
 refused with an error (`STATUS.md`).
 

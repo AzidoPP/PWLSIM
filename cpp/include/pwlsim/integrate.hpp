@@ -222,6 +222,14 @@ struct RunState {
     std::vector<double> x_low = {};         // of a run in more than binary64: its state is x + x_low (empty: binary64)
 };
 
+// A switching that acts late.  A crossing is located to the finest step of the event search; where a transient of the
+// configuration moves a state in that step and the configuration after the crossing keeps it there, the state is wrong by up to
+// that move.  size: the largest one of a run, in the largest value of the state (at least SHOOTING_SCALE_FLOOR of its circuit scale)
+struct LateEvent {
+    double size = 0.0, t = 0.0;
+    std::string state, kind, element;
+};
+
 struct RunOutput {
     std::vector<double> z;
     std::vector<double> x;
@@ -252,7 +260,11 @@ struct RunOutput {
     std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
+    std::optional<LateEvent> late;           // above STIFFNESS_WARNING_THRESHOLD
 };
+
+// the warning of a late switching, where the run has one
+void build_late_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
 
 // What is constant during a run, with the operations on configurations that need nothing else.
 // The scales, the counters and the public call are the engine's: they outlive the run.

@@ -128,6 +128,7 @@ struct PeriodicInfo {
     double period = 0.0; // autonomous period Tp
     double period_residual = 0.0;
     double stiffness = 0.0;
+    std::optional<LateEvent> late;
     double cpu_s = 0.0;
     double cpu_transfer_s = 0.0;
     double cpu_record_s = 0.0;

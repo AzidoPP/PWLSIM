@@ -485,6 +485,17 @@ def _warn_start_jump(energies):
             % [(name, float('%.3g' % total)) for name, _, _, total in energies], stacklevel=5)
 
 
+def _warn(items):
+    """the warnings of the core"""
+    for item in items:
+        warnings.warn(item['message'], RuntimeWarning if item['category'] == 'RuntimeWarning' else UserWarning, stacklevel=6)
+
+
+def _late_event(event):
+    """info['late_event'] from the core's text: None, or dict(size, t, state, event=(kind, element))"""
+    return event and dict(event, event=tuple(event['event']))
+
+
 def _no_engine():
     return None
 
@@ -636,6 +647,8 @@ class Engine:
         self.sync_stats(sim)
         self._check(status)
         meta = json.loads(out.meta_json)
+        warn_stiff('run', out.stiffness, sim.precision)
+        _warn(meta['warnings'])
         gv_end, gv_next = gates.astype(np.int8)
         return dict(
             z=np.concatenate([states[0], np.asarray(sim.source_vector(), dtype=np.float64)]),
@@ -662,6 +675,7 @@ class Engine:
             start_jump_energy=[(name, *map(number, energies)) for name, *energies in meta['start_jump_energy']],
             stiffness=float(out.stiffness),
             source_jumps=[tuple(map(number, pair)) for pair in meta['source_jumps']],
+            late_event=_late_event(meta['late_event']),
         )
 
     def run_raw(self, sim, x0, t0, t1, jac=False, section=None, nsec=1, **start):
@@ -683,10 +697,9 @@ class Engine:
         run = self._run(sim, self.lib.pwl_engine_run_recorded, self._pack_start(sim, x0, **start), t0, t_end, pointer(ts),
                         int(ts.size), ctypes.byref(handle))
         _warn_start_jump(run['start_jump_energy'])
-        warn_stiff('transient', run['stiffness'], sim.precision)
         info = dict(cpu_s=time.perf_counter() - started, events=run['n_ev'], start_jumps=run['start_jumps'],
                     start_jump_energy=run['start_jump_energy'], stiffness=run['stiffness'],
-                    source_jumps=run['source_jumps'])
+                    source_jumps=run['source_jumps'], late_event=run['late_event'])
         res = Result(sim, handle.value, 'transient', info)
         res.final_key, res.final_gv = run['key'], run['gv_next']
         res.final_pending = [(t - run['t'], sim.net.gate_names[gate], value) for t, gate, value, _ in run['pending']]
@@ -725,9 +738,7 @@ class Engine:
         self._check(status)
         info = json.loads(text.value.decode('utf-8'))
         states = [self._run_state(sim, info.pop(name)) for name in ('start_state', 'end_state') if name in info]
-        for warning in info.pop('warnings', ()):
-            warnings.warn(warning['message'], RuntimeWarning if warning.get('category') == 'RuntimeWarning' else UserWarning,
-                          stacklevel=5)
+        _warn(info.pop('warnings'))
         _read_info(info, dict(route='evolve' if options.route_evolve else 'newton', orbit='any' if options.orbit_any else 'stable'))
         if options.verbose:
             modes = info.get('modes') or ['newton'] * len(info.get('history', ()))
@@ -755,6 +766,7 @@ def _read_info(info, given):
         info['pending'] = pending(info['pending'])
     if info.get('key') is not None:
         info['key'] = tuple(int(v) for v in info['key'])
+    info['late_event'] = _late_event(info['late_event'])
     if 'conserved' in info:
         info['conserved'] = [(str(name), float(value)) for name, value in info['conserved']]
     origin = info.get('origin_state')

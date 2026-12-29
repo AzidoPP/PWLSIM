@@ -781,6 +781,36 @@ void write_run_state(std::ostringstream& os, const pwlsim::RunState& state) {
     os << "}";
 }
 
+void write_late(std::ostringstream& os, const std::optional<pwlsim::LateEvent>& late) {
+    os << ",\"late_event\":";
+    if (!late) {
+        os << "null";
+        return;
+    }
+    os << "{\"size\":";
+    write_json_num(os, late->size);
+    os << ",\"t\":";
+    write_json_num(os, late->t);
+    os << ",\"state\":";
+    write_json_str(os, late->state);
+    os << ",\"event\":[";
+    write_json_str(os, late->kind);
+    os << ",";
+    write_json_str(os, late->element);
+    os << "]}";
+}
+
+void write_warnings(std::ostringstream& os, const std::vector<pwlsim::WarningItem>& warnings) {
+    os << ",\"warnings\":";
+    write_json_list(os, warnings, [&](const pwlsim::WarningItem& w) {
+        os << "{\"category\":";
+        write_json_str(os, w.category);
+        os << ",\"message\":";
+        write_json_str(os, w.message);
+        os << "}";
+    });
+}
+
 std::string run_meta_json(const pwlsim::RunOutput& run) {
     std::ostringstream os;
     auto pair = [&](const std::pair<double, double>& p) {
@@ -828,6 +858,10 @@ std::string run_meta_json(const pwlsim::RunOutput& run) {
     });
     os << ",\"source_jumps\":";
     write_json_list(os, run.source_jumps, pair);
+    write_late(os, run.late);
+    std::vector<pwlsim::WarningItem> warnings;
+    pwlsim::build_late_warning("run", run, warnings);
+    write_warnings(os, warnings);
     os << "}";
     return os.str();
 }
@@ -2182,6 +2216,7 @@ std::string serialize_periodic_info_json(
     os << ",\"nper\":" << info.nper;
     os << ",\"stiffness\":";
     write_json_num(os, info.stiffness);
+    write_late(os, info.late);
 
     if (info.floquet) {
         const pwlsim::Floquet& f = *info.floquet;
@@ -2329,16 +2364,8 @@ std::string serialize_periodic_info_json(
         os << ",\"end_state\":";
         write_run_state(os, *info.end_state);
     }
-    os << ",\"warnings\":[";
-    for (size_t i = 0; i < info.warnings.size(); ++i) {
-        if (i > 0) os << ",";
-        os << "{\"category\":";
-        write_json_str(os, info.warnings[i].category);
-        os << ",\"message\":";
-        write_json_str(os, info.warnings[i].message);
-        os << "}";
-    }
-    os << "]}";
+    write_warnings(os, info.warnings);
+    os << "}";
     return os.str();
 }
 

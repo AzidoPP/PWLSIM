@@ -1364,6 +1364,7 @@ struct OrbitSolve {
         info.pending = map.actions(o.start, 0.0);
         info.nper = options.nper;
         info.stiffness = o.run.stiffness;
+        info.late = o.run.late;
         if (e > std::max(1e3 * tol, 1e-6))
             info.warnings.push_back({"UserWarning", std::string(what) + ": residual " + pyfmt::e(info.residual, 2) +
                                                         " converged but the Newton error estimate is " + pyfmt::e(e, 2) +
@@ -1376,7 +1377,9 @@ struct OrbitSolve {
         RunOutput oo = map.run_from(begin, 0.0, t_end, more);
         rec.set_audit_info({run.scales.viq.begin(), run.scales.viq.end()}, run.scales.has_viq, run.opts.near_ideal);
         info.stiffness = oo.stiffness;
+        info.late = oo.late;
         build_stiff_warning(what, info.stiffness, run.cache->options().precision, info.warnings);
+        build_late_warning(what, oo, info.warnings);
         info.end_state = oo.end_state;
         info.start_state = {0.0, states(begin), *begin.key, begin.discrete.gates, info.pending, oo.end_state.fired};
         return oo;
@@ -2218,6 +2221,7 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
         PeriodicOutput out{.x0 = states(begin), .key = *begin.key};
         if (!options.record) {
             build_stiff_warning(what, info.stiffness, run.cache->options().precision, info.warnings);
+            build_late_warning(what, o.run, info.warnings);
             out.info = std::move(info);
             return out;
         }

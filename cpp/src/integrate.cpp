@@ -1579,11 +1579,15 @@ void refuse_overflow(const Run& run, double t_a) {
     }
     if (names.empty()) names = std::move(others);
     std::fill(scales.maximum.begin(), scales.maximum.end(), 0.0);        // of no use to a run that follows in a solve
+    const std::string cause =
+        run.stiffness > EVENT_RELATIVE_TOLERANCE
+            ? "the propagation error per base step there is " + pyfmt::e(run.stiffness, 1) + " (info['stiffness']), so that the "
+              "growth can be rounding: a small resistance or capacitance that asks for precision='required', or a larger value"
+            : std::string("the circuit is unstable there (a controlled source or a block that drives its own input); correct it, "
+                          "or end the run before");
     throw PwlException(PWL_ERR_PWL, "overflow: the state " + pyfmt::str_list(names) + " or its stored energy grows beyond the "
                                     "largest binary64 number between t = " + pyfmt::g(t_a, 12) + " s and t = " +
-                                    pyfmt::g(run.t, 12) + " s [" + net.describe_key(run.key) + "]: the circuit is unstable "
-                                    "there (a controlled source or a block that drives its own input); correct it, or end the "
-                                    "run before");
+                                    pyfmt::g(run.t, 12) + " s [" + net.describe_key(run.key) + "]: " + cause);
 }
 
 bool any_crossed(const EventCrossing& ev) {
@@ -1634,6 +1638,47 @@ bool left_to_next(const Run& run) {
            std::any_of(schedule.pending.begin(), schedule.pending.end(),
                        [&](const PendingAction& p) { return p.t >= schedule.own_end && p.t <= last; }) ||
            !run.context.timing.edges_at(run.t1).empty();
+}
+
+// the sizes by which an error of each state is measured (LateEvent)
+std::vector<double> error_scales(const RunContext& context) {
+    std::vector<double> out;
+    context.scales.kind_scale_vector(context.net, out);
+    for (size_t q = 0; q < out.size(); ++q) out[q] = std::max(context.scales.maximum[q], SHOOTING_SCALE_FLOOR * out[q]);
+    return out;
+}
+
+// the crossing ev of configuration a in binary64: whether its finest step leaves a move of a state open (LateEvent)
+void open_step(Run& run, const Alg& a, const EventCrossing& ev) {
+    const CompiledNet& net = run.context.net;
+    const std::vector<double> scale = error_scales(run.context);
+    std::vector<double> moves(scale.size(), 0.0);
+    bool wide = false;
+    for (size_t q = 0; q < scale.size(); ++q) {
+        if (net.x_kind_code[q] == 6) continue;                    // a source, read from its law
+        moves[q] = ev.z[q] - ev.zlo[q];
+        wide = wide || std::abs(moves[q]) > STIFFNESS_WARNING_THRESHOLD * scale[q];
+    }
+    if (!wide) return;
+    run.open_step = std::move(moves);
+    const auto row = std::find_if(ev.crossed.begin(), ev.crossed.end(), [](uint8_t c) { return c != 0; }) - ev.crossed.begin();
+    const int32_t kind = a.ev_kind[static_cast<size_t>(row)];
+    run.open_event = {.size = 0.0, .t = run.t, .state = {}, .kind = event_kind_name(kind),
+                      .element = run.context.event_name(kind, a.ev_el[static_cast<size_t>(row)])};
+}
+
+// what a base step of the configuration after the crossing (d; null: the run ends there) leaves of the moves of open_step
+void close_step(Run& run, const Dyn* d) {
+    const std::vector<double> moves = std::exchange(run.open_step, {});
+    const int32_t n = static_cast<int32_t>(moves.size());
+    if (n > 0) run.late.resize(moves.size());
+    for (int32_t q = 0; q < n; ++q) {
+        const double kept = std::abs(moves[q] + (d ? dot_n(n, d->E(0).row(q), moves.data()) : 0.0));
+        if (!(kept > run.late[q].size)) continue;
+        run.late[q] = run.open_event;
+        run.late[q].size = kept;
+        run.late[q].state = run.context.net.x_names[q];
+    }
 }
 
 // propagate configuration a (base propagator d) to t_stop or the first state event: the parts of the interval on its base and
@@ -1719,7 +1764,10 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
         run.suppress.insert(a->ev_id[contact]);
         run.log_border(BorderEntry::Contact, a, {contact});       // a border of the period map at the orbit
     }
-    if (any_crossed(ev)) return true;
+    if (any_crossed(ev)) {
+        if (ev.precise_z.empty()) open_step(run, *a, ev);
+        return true;
+    }
     if (run.t >= t_stop) {
         end.hit = false;
         return true;
@@ -1743,6 +1791,7 @@ bool run_interval(Run& run, std::shared_ptr<const Alg>& a, IntervalResult& end) 
         a = run.configuration(run.key);
     }
     const std::shared_ptr<const Dyn> d = context.cache->dynamics(a);
+    close_step(run, d.get());
     run.stiffness = std::max(run.stiffness, d->error);
     run.error_rate = std::max(run.error_rate, d->exact.generator ? d->error / d->h : MACHINE_EPSILON * d->rho);
     // the guards along the interval are read with the rows that belong to its tables; the instants compare a with other
@@ -2013,6 +2062,14 @@ RunOutput end_run(Run& run, const RunRequest& request) {
     out.pattern = std::move(run.pattern);
     out.source_jumps = std::move(run.source_jumps);
     out.register_rounding = std::move(run.register_rounding);
+    close_step(run, nullptr);
+    if (!run.late.empty()) {
+        const std::vector<double> scale = error_scales(context);
+        for (size_t q = 0; q < scale.size(); ++q) run.late[q].size /= scale[q] > 0.0 ? scale[q] : INF;
+        const auto& worst = *std::max_element(run.late.begin(), run.late.end(),
+                                              [](const LateEvent& x, const LateEvent& y) { return x.size < y.size; });
+        if (worst.size > STIFFNESS_WARNING_THRESHOLD) out.late = worst;
+    }
     return out;
 }
 
@@ -2047,6 +2104,16 @@ std::vector<int32_t> start_gates(const RunContext& context, const RunRequest& re
     Run run(context, request);
     left_limit_bits(run);
     return run.gv;
+}
+
+void build_late_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out) {
+    if (!run.late) return;
+    const LateEvent& e = *run.late;
+    out.push_back({"UserWarning", std::string(what) + ": the switching at the crossing of '" + e.element + "' (" + e.kind +
+                                      ") at t = " + pyfmt::g(e.t, 12) + " s acts late: in the finest time step of the event search a "
+                                      "transient of the circuit moves the state " + e.state + ", which keeps an error of up to " +
+                                      pyfmt::e(e.size, 1) + " of its largest value (info['late_event']); precision='full' "
+                                      "locates the crossing inside the transient"});
 }
 
 RunOutput run_core(const RunContext& context, const RunRequest& request) {
