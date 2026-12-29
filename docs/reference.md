@@ -283,6 +283,38 @@ Diagnostics: `sim.cache_stats()` (configurations, MB, evictions, rebuilds, trims
 pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the model without stored charge);
 `Circuit.mosfet` coss, body, roff (body gives vf, ron, roff).
 
+## What a run reports, and what it does not
+
+A result that its accuracy statement does not cover is refused or named. Refusals: the exceptions of [start.md](start.md#errors); beside those a state that outgrows the
+binary64 numbers ("overflow"), a start from the state of an orbit at which a source has by its law not begun, and a Poincare section on a comparator that slides.
+Reports, each a warning and an entry of `Result.info` (of the raw run dict without a record):
+
+| entry | warns above | says |
+|---|---|---|
+| `stiffness` | 1e-6 (`'fast'`: 1e-10) | relative error of the state per base step in the arithmetic used |
+| `conserved_rounding` | no warning; tables from the exact stamps whose errors can add up beyond 1e-6 | order of the rounding that adds up over the run on a conserved or slow quantity |
+| `late_event` | 1e-6 of the largest value of the state | error of a state that a switching keeps because its crossing lies in a transient shorter than the finest step of the search |
+| `rounding_event` | any | the first trigger that fired on a function that is zero up to rounding in the whole run |
+| `period_error` (autonomous orbits) | 1e-6 | relative error of the period of an orbit that moves the states by little more than `bisect_rtol` of their scales |
+| `start_jumps`, `source_jumps` | start jumps | impulsive jumps at the start and at source steps |
+| `complementarity` (periodic orbits; `Result.audit()` for a transient) | violation of the diode conditions | a missed diode event |
+
+`period_map` warns where its matrix is not the derivative of the map (`jac_bad`); a mean square, product or energy of what two sliding comparators switch at once warns at the query;
+a deck's `.ac` names the diodes that conduct at the bias of its sources.
+
+Not reported:
+
+- Changes closer together than the event tolerance (`tol_t`) are one instant. A function that starts within 100 x its event tolerance of its threshold
+  (about 1e-8 of its terms) and stays there does not cross; a touch within the rounding of the propagation counts as a crossing or not by that rounding.
+- A run started by numbers from an orbit (`x0=orbit.x0`) with a source that begins after a delay leaves the orbit: the state does not say where it comes from.
+- `info` of a transient does not tell a missed diode event: `Result.audit()` does.
+- Inside a sliding segment that is integrated numerically (`numeric=True`) the exits are read at 8 points per integration step: a guard that crosses and returns between
+  two of them is not seen.
+- A waiting trigger whose function dips below zero, comes back and falls below it again inside one step of the event search does not fire on that excursion; it is armed.
+- `Result.peak` finds the stationary points of a cell of its mesh by the signs of the first and second derivative at its ends: two extrema in a cell where the second
+  derivative changes its sign twice are not seen.
+- Which of several stable orbits a periodic solve returns follows from its start and route (`README.md`); that others exist is not reported.
+
 ## Known limits (engine)
 
 - Arithmetic of stiff configurations, `Simulator.precision` (no default: constructor argument `precision=`, also through
