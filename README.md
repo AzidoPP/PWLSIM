@@ -17,7 +17,7 @@ sweeps, analytic references, tool locations).
 | Path | Content |
 |---|---|
 | `src/pwlsim/` | the engine package: the Python interface of the core; `src/pwlsim/_native/` holds the built core |
-| `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers |
+| `src/pwlx/` | the add-on layers; `pwlx.simplis_bridge` and `pwlx.toolpaths` are the tool layer next to the netlist writers, `pwlx.simplis.cards` the card builder of both SIMPLIS writers, `pwlx.evaluate` exact values of a result at given times |
 | `cpp/` | the C++ core sources (`include/`, `src/`, `build_info.cmake`) |
 | `tests/` | one test tree, run as modules from this folder, `run_all.py` runs the whole gate: `core/` (the engine), `adversarial/` (incl. the soak campaign), `integration/` (suite runner, options, views, examples), `elements/` (element table and the three-way baseline with ngspice / SIMPLIS / PLECS), `xval/` (the three-way cross-validation runner), `regression/` (converter regression scripts and frozen circuits), `witness/`, `repro/` (numerical reproductions with independent references), `analytic/`, `devices/`, `control/`, `netlist/`, `smallsignal/`, `stats/`, `sweep/`, `analysis/`, `tools/`; shared helpers in `tests/support/` |
 | `tools/` | gate tools: benchmark set, golden record of outcomes, paired timing statistics, structure audit, metamorphic checks, differential campaign |
