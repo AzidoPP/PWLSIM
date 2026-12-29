@@ -568,8 +568,11 @@ AuditResult SimResult::audit(double rtol) const {
             for (const auto& r : block.readings)
                 chk_state(*r.alg, block.times[s], block.states + static_cast<size_t>(s) * N, r.values.data() + static_cast<size_t>(s) * nd);
 
+    // the charge of a current within the band in which a guard that is not armed does not fire: a diode at rest
+    const double resting = UNARMED_THRESHOLD_FACTOR * EVENT_RELATIVE_TOLERANCE * Is *
+                           (pieces.empty() ? 0.0 : pieces.back()->tb - pieces.front()->ta);
     for (int32_t j = 0; j < nd; ++j) {
-        if (rev[j] > 0.0) {
+        if (rev[j] > resting) {
             double rr = rev[j] / std::max(fwd[j], 1e-300);
             if (rr > out.reverse_charge) {
                 out.reverse_charge = rr;

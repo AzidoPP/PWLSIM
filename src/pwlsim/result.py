@@ -455,7 +455,8 @@ class Result:
         the reduced event tolerance of the near-ideal knees (docs/reference.md, `_NI_KG`), with the diode's largest on-state current over
         the record as its scale), whichever is larger.  reverse_charge = largest charge conducted in
         the reverse direction by a conducting diode without stored charge (sum of the negative exact
-        integrals of its current over its 'on' pieces), relative to the charge it conducts forward
+        integrals of its current over its 'on' pieces), relative to the charge it conducts forward; none where it is within
+        what 1e-8 of the circuit's current scale carries over the record (a diode at rest)
         (an ideal PWL diode turns off at i = 0; above 1e-6 the audit fails: a turn-off was missed).
         Returns dict(ok, worst (violation / allowed), v_excess, v_diode, v_t, i_negative, i_diode,
         i_t, reverse_charge, reverse_diode)."""

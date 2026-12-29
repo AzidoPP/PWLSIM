@@ -8,11 +8,15 @@ once: 4e-14 C after 0.1 ps) and its q at the piece start is zero up to round-off
 counts q as zero within the floor of the engine's own q = 0 guard (CIRCUIT_SCALE_FLOOR x charge scale), and a
 conducting charge-controlled diode with q in that band is charge-controlled: both states pass.
 
+A limiter whose input never reaches its upper limit has an ideal diode that carries nothing: the rounding of its zero
+current is no reverse conduction, and the solve does not warn of a missed event.
+
 usage: python -B -m tests.core.test_audit_charge_zero"""
 from __future__ import annotations
 
 import os
 import sys
+import warnings
 
 
 import numpy as np  # noqa: E402
@@ -69,9 +73,20 @@ def test_sign_symmetric():
     print('[PASS] audit verdict independent of the sign of round-off charges: %r' % verdicts)
 
 
+def test_diode_at_rest():
+    from tests.core.test_sliding import clamp
+    for vin in (3.0, 5.0):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            r = clamp(vin, lambda c: c.Limiter('lim', 'v(out)', 0, 1)).steady_state(nsamp=8)
+        assert r.audit()['ok'] and r.audit()['reverse_charge'] == 0.0 and not caught, (r.audit(), [str(w.message) for w in caught])
+    print('[PASS] an ideal diode at rest does not conduct in reverse')
+
+
 def main():
     test_recorded_orbit()
     test_sign_symmetric()
+    test_diode_at_rest()
     print('ALL AUDIT CHARGE-ZERO TESTS PASSED.')
 
 
