@@ -43,6 +43,9 @@ import pwlsim.validate as V
 from pwlsim import InputError
 from pwlsim.netlist import Circuit as P_Circuit
 
+from ..netlist.canonical import controlled_tail
+from ..netlist.circuit import controlled, linear_expression
+from ..netlist.deck import Device as Card
 from .assembly import element_batch
 from .controls import Crossing, GateControls
 
@@ -1147,8 +1150,38 @@ def _core_name(name, prim):
     return name if not prim.local else f"{name}.{prim.local}"
 
 
-def _probe(a, b):
-    return [(f"v({n})", s) for n, s in ((a, 1.), (b, -1.)) if n != "0"]
+def _terms(prim, node, element):
+    """([((a, b), gain)], [(element, gain)]) of the control terms of a primitive; node, element: names of its nodes
+    and elements in the circuit or deck"""
+    return ([((node(t[1]), node(t[2])), t[3]) for t in prim.control if t[0] == "v"],
+            [(element[t[1]], t[2]) for t in prim.control if t[0] != "v"])
+
+
+def _controlled_card(prim, name, node, element):
+    """The E / F / G / H card of an e / f / g / h primitive: the plain form of its letter for one term that the letter
+    reads (E / G a voltage, F / H a sensed current), LAPLACE, INTEG or SLEW, else a linear (VALUE) card."""
+    ends = tuple(node(n) for n in prim.nodes)
+    volts, amps = _terms(prim, node, element)
+    kind, params = prim.kind, ()
+    if prim.laplace is None and prim.block is None and not (
+            len(volts) + len(amps) == 1 and not prim.const and bool(volts) == (kind in "eg")):
+        return Card(None, kind, name, ends + tuple(n for pair, _ in volts for n in pair),
+                    (prim.const, *(g for _, g in volts), *(g for _, g in amps)), tuple(r for r, _ in amps), "linear")
+    ((control, gain),) = volts or amps
+    if prim.laplace is not None:
+        num, den = prim.laplace
+        form, values, params = "laplace", (*(gain * a for a in num), *den), (("nnum", float(len(num))),)
+    elif prim.block is not None:
+        form, *values = prim.block
+        params = (("ic", prim.ic),)
+        if form == "integ":
+            params += tuple((k, v) for k, v in zip(("lo", "hi"), values[1:]) if math.isfinite(v))
+            values = values[:1]
+    else:
+        form, values = "", (gain,)
+    if volts:
+        return Card(None, kind, name, ends + control, tuple(values), (), form, params)
+    return Card(None, kind, name, ends, tuple(values), (control,), form, params)
 
 
 def _stamp_prims(ckt, name, prims, node, stamp):
@@ -1194,66 +1227,20 @@ def _stamp_prims(ckt, name, prims, node, stamp):
             else:
                 gate = nm + ".gate"
                 ckt.SW(nm, *nodes, v["ron"], v["roff"], gate=gate)
-                probe = _probe(*(node(n) for n in v["control"]))
+                probe = [(f"v({node(n)})", s) for n, s in zip(v["control"], (1., -1.)) if node(n) != "0"]
                 initial[gate] = int(v["init"])
                 crossings += [Crossing(gate + ":rise", probe, v["vt"] + v["vh"], 1, gate, 1),
                               Crossing(gate + ":fall", probe, v["vt"] - v["vh"], -1, gate, 0)]
         elif k in "efgh":
-            voltage_out = k in "eh"
-            terms = prim.control
-            if prim.laplace is not None:
-                (term,) = terms
-                if term[0] == "v":
-                    inp = {f"v({n})": s for n, s in ((node(term[1]), 1.), (node(term[2]), -1.)) if n != "0"}
-                else:
-                    inp = {sense[term[1]] + ".i": 1.}
-                num, den = prim.laplace
-                ckt.TF(nm + ".tf", inp, [term[-1] * a for a in num], list(den))
-                (ckt.E if voltage_out else ckt.G)(nm, *nodes, {nm + ".tf.y0": 1.})
-            elif prim.block is not None:
-                (_, a, b, _), = terms
-                inp = {f"v({n})": s for n, s in ((node(a), 1.), (node(b), -1.)) if n != "0"}
-                if prim.block[0] == "integ":
-                    _, gain, lo, hi = prim.block
-                    ckt.Integrator(nm + ".blk", inp, gain, x0=prim.ic, lower=lo, upper=hi)
-                else:
-                    _, rise, fall = prim.block
-                    ckt.RateLimiter(nm + ".blk", inp, rise, fall, y0=prim.ic)
-                (ckt.E if voltage_out else ckt.G)(nm, *nodes, {nm + ".blk.y0": 1.})
-            elif len(terms) == 1 and not prim.const and terms[0][0] == "v":
-                _, a, b, g = terms[0]
-                (ckt.E if voltage_out else ckt.G)(nm, *nodes, (node(a), node(b), g))
-            elif len(terms) == 1 and not prim.const:
-                _, s, g = terms[0]
-                (ckt.H if voltage_out else ckt.F)(nm, *nodes, sense[s], g)
-            else:
-                control = {}
-                for t in terms:
-                    if t[0] == "v":
-                        for n, s in ((node(t[1]), t[3]), (node(t[2]), -t[3])):
-                            if n != "0":
-                                control[f"v({n})"] = control.get(f"v({n})", 0.) + s
-                    else:
-                        key = sense[t[1]] + ".i"
-                        control[key] = control.get(key, 0.) + t[2]
-                if prim.const:
-                    control["1"] = prim.const
-                (ckt.E if voltage_out else ckt.G)(nm, *nodes, control or {"1": 0.})
+            controlled(ckt, _controlled_card(prim, nm, node, sense),
+                       lambda element: element + (".blk" if prim.block is not None else ".tf"))
         elif k == "cq":
             ckt.CQ(nm, *nodes, prim.value, v0=prim.ic)
         elif k == "obj":
             prim.value(ckt, nm, nodes)
         elif k == "b":
             v = prim.value
-            expr = {}
-            for t in prim.control:
-                if t[0] == "v":
-                    for n, s in ((node(t[1]), t[3]), (node(t[2]), -t[3])):
-                        if n != "0":
-                            expr[f"v({n})"] = expr.get(f"v({n})", 0.) + s
-                else:
-                    expr[local[t[1]] + ".i"] = expr.get(local[t[1]] + ".i", 0.) + t[2]
-            expr["1"] = prim.const - v["vt"]
+            expr = linear_expression(prim.const - v["vt"], *_terms(prim, node, local))
             ckt.Comparator(nm, expr, hysteresis=2. * v["vh"], init=int(v["init"]), delay=v.get("delay", 0.))
         elif k == "q":
             v = prim.value
@@ -1310,15 +1297,6 @@ def _num(x):
     return repr(x)
 
 
-def _value_text(terms, const, card):
-    parts = []
-    for t in terms:
-        parts.append(f"{_num(t[3])}*V({t[1]},{t[2]})" if t[0] == "v" else f"{_num(t[2])}*I({card[t[1]]})")
-    if const:
-        parts.append(_num(const))
-    return "{" + " + ".join(parts) + "}"
-
-
 def subcircuit_text(kind, params=None):
     """The device as a netlist subcircuit (card form of the canonical network) for these parameter values."""
     dev = device(kind)
@@ -1357,29 +1335,8 @@ def subcircuit_text(kind, params=None):
                              f"vh={_num(v['vh'])} init={int(v['init'])})")
                 lines.append(f"{nm} {nodes} {' '.join(v['control'])} {model}")
         elif k in "efgh":
-            terms = pr.control
-            if pr.laplace is not None:
-                (t,) = terms
-                num = " ".join(_num(t[-1] * a) for a in pr.laplace[0])
-                den = " ".join(_num(a) for a in pr.laplace[1])
-                ctl = f"{t[1]} {t[2]}" if t[0] == "v" else card[t[1]]
-                lines.append(f"{nm} {nodes} LAPLACE {ctl} ({num}) ({den})")
-            elif pr.block is not None:
-                (t,) = terms
-                if pr.block[0] == "integ":
-                    _, gain, lo, hi = pr.block
-                    lim = "".join(f" {k}={_num(v)}" for k, v in (("LO", lo), ("HI", hi)) if math.isfinite(v))
-                    lines.append(f"{nm} {nodes} INTEG {t[1]} {t[2]} {_num(gain)} IC={_num(pr.ic)}{lim}")
-                else:
-                    _, rise, fall = pr.block
-                    lines.append(f"{nm} {nodes} SLEW {t[1]} {t[2]} {_num(rise)} {_num(fall)} IC={_num(pr.ic)}")
-            elif len(terms) == 1 and not pr.const and (terms[0][0] == "v") == (k in "eg"):
-                # the plain card form of the letter: E / G read a voltage, F / H a sensed current (else VALUE)
-                t = terms[0]
-                ctl = f"{t[1]} {t[2]} {_num(t[3])}" if t[0] == "v" else f"{card[t[1]]} {_num(t[2])}"
-                lines.append(f"{nm} {nodes} {ctl}")
-            else:
-                lines.append(f"{nm} {nodes} VALUE={_value_text(terms, pr.const, card)}")
+            fields = controlled_tail(_controlled_card(pr, nm, str, card), quote=str)
+            lines.append(" ".join([nm, nodes, *fields]) + (f" IC={_num(pr.ic)}" if pr.block is not None else ""))
         elif k == "cq":
             pts = " ".join(f"{_num(v)} {_num(q)}" for v, q in pr.value)
             lines.append(f'.element CQ "{nm}" {nodes} ({pts}){ic}')

@@ -23,5 +23,5 @@ def ac(deck):
     states = fixed_states(deck, ElaborationError)
     drive = {d.name: cmath.rect(d.ac[0], math.radians(d.ac[1] if len(d.ac) == 2 else 0.))
              for d in deck.elements if d.ac}
-    ckt = build(deck)[0]
+    ckt = build(deck).circuit
     return P.ac_analysis(ckt, frequencies, drive=drive, states=states)

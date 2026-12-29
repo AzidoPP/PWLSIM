@@ -27,8 +27,9 @@ def _python_route(text, stop):
     doc = N.parse(text + f"\n.tran {stop!r}")
     deck = N.elaborate(doc)
     top = replace(deck, elements=tuple(d for d in deck.elements if ":" not in d.name))
-    ckt, gates, triggers, _ = build(top, False, stop)
-    assert not triggers
+    built = build(top, False, stop)
+    ckt, gates = built.circuit, built.gates
+    assert not built.triggers
     stamps = []
     for c in doc.cards:
         if isinstance(c, Element) and c.kind == "x":

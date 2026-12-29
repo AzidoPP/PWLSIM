@@ -9,7 +9,6 @@ import numpy as np
 import pwlsim as P
 
 from .discrete import add_to, bits_written
-from .initial import start_interval
 from .sources import control_input, laplace_parts, law, linear_terms
 from .syntax import ElaborationError
 
@@ -60,15 +59,22 @@ def passive(ckt, d):
         raise AssertionError(d.kind)
 
 
-def _voltage(a, b, gain, out):
-    for n, s in ((a, gain), (b, -gain)):
-        if n != "0":
-            key = f"v({n})"
-            out[key] = out.get(key, 0.) + s
+def linear_expression(const, vterms, iterms):
+    """{output: coefficient} of constant + sum of g v(a, b) + sum of g i(element)"""
+    out = {}
+    for (a, b), g in vterms:
+        for n, s in ((a, g), (b, -g)):
+            if n != "0":
+                out[f"v({n})"] = out.get(f"v({n})", 0.) + s
+    for ref, g in iterms:
+        out[ref + ".i"] = out.get(ref + ".i", 0.) + g
+    if const:
+        out["1"] = const
+    return out
 
 
-def controlled(ckt, d, names):
-    """One E / F / G / H card on the core API. Returns the block names it created."""
+def controlled(ckt, d, block_name):
+    """One E / F / G / H card on the core API; block_name(card name): the core block of a LAPLACE / INTEG / SLEW card"""
     add = ckt.E if d.kind in ("e", "h") else ckt.G
     nodes = d.nodes[:2]
     if d.form == "":
@@ -76,89 +82,67 @@ def controlled(ckt, d, names):
             add(d.name, *nodes, (d.nodes[2], d.nodes[3], d.values[0]))
         else:
             (ckt.H if d.kind == "h" else ckt.F)(d.name, *nodes, d.refs[0], d.values[0])
-        return ()
+        return
     if d.form == "linear":
-        const, vterms, iterms = linear_terms(d)
-        control = {}
-        for (a, b), g in vterms:
-            _voltage(a, b, g, control)
-        for ref, g in iterms:
-            control[ref + ".i"] = control.get(ref + ".i", 0.) + g
-        if const:
-            control["1"] = const
-        add(d.name, *nodes, control or {"1": 0.})
-        return ()
-    block = names.block(d.name)
+        add(d.name, *nodes, linear_expression(*linear_terms(d)) or {"1": 0.})
+        return
+    block, p = block_name(d.name), dict(d.params)
     if d.form == "laplace":
-        num, den = laplace_parts(d)
-        ckt.TF(block, control_input(d), num, den)
+        ckt.TF(block, control_input(d), *laplace_parts(d))
     elif d.form == "integ":
-        p = dict(d.params)
         ckt.Integrator(block, control_input(d), d.values[0], x0=p.get("ic", 0.), lower=p.get("lo", -np.inf),
                        upper=p.get("hi", np.inf))
     elif d.form == "slew":
-        ckt.RateLimiter(block, control_input(d), d.values[0], d.values[1], y0=dict(d.params).get("ic", 0.))
+        ckt.RateLimiter(block, control_input(d), d.values[0], d.values[1], y0=p.get("ic", 0.))
     else:
         raise AssertionError(d.form)
     add(d.name, *nodes, {block + ".y0": 1.})
-    return (block,)
 
 
-def check_cards(deck):
-    """the cards whose values the core declarations judge (passives, switches, diodes, A cards) through those
-    declarations (pwlsim.validate), each refusal an ElaborationError at the card's position; sources and controlled
-    sources are judged by their laws when the deck is built"""
-    ckt, names = P.Circuit(deck.title), Names(deck)
-    gates, triggers, laws = dict(deck.gates), [], {}
-    gate_names = {d.name: names.new("__gate_" + d.name) for d in deck.elements if d.form in ("voltage", "current")}
-    written = {b for d in deck.elements if d.kind == "a" for b in bits_written(d)}
-    for d in deck.elements:
-        if d.kind in ("v", "i", "e", "f", "g", "h"):
-            continue
-        try:
-            _add_card(ckt, d, names, gates, gate_names, written, triggers, laws, False, None)
-        except P.InputError as err:
-            raise ElaborationError(d.pos, str(err)) from None
-
-
-def build(deck, steady=False, stop=None):
-    """(Circuit, gates, triggers, laws) of a flattened deck; laws: {source name: core law} of the
+class CardStamper:
+    """The core elements of a deck's cards: ``circuit``; ``gates``, the schedule with the start values of the sensed
+    switches; ``triggers`` of the sensed switches (gate, probe, high, low); ``laws``: {source name: core law} of the
     time-varying sources (for the tabulation report)."""
-    ckt = P.Circuit(deck.title)
-    names = Names(deck)
-    gates = dict(deck.gates)
-    triggers, laws = [], {}
-    gate_names = {d.name: names.new("__gate_" + d.name) for d in deck.elements
-                  if d.form in ("voltage", "current")}
-    written = {b for d in deck.elements if d.kind == "a" for b in bits_written(d)}
-    for d in deck.elements:
+
+    def __init__(self, deck, steady, stop):
+        self.circuit = P.Circuit(deck.title)
+        self.gates, self.triggers, self.laws = dict(deck.gates), [], {}
+        self._steady, self._stop, self._names = steady, stop, Names(deck)
+        self._sensed = {d.name: self._names.new("__gate_" + d.name) for d in deck.elements
+                        if d.form in ("voltage", "current")}
+        self._written = {b for d in deck.elements if d.kind == "a" for b in bits_written(d)}
+
+    def add(self, d):
+        """one card; what the core declaration refuses (pwlsim.validate) is an ElaborationError at its position"""
+        ckt = self.circuit
         try:
-            _add_card(ckt, d, names, gates, gate_names, written, triggers, laws, steady, stop)
+            if d.kind in ("v", "i"):
+                self._source(d)
+            elif d.kind in ("e", "f", "g", "h"):
+                controlled(ckt, d, self._names.block)
+            elif d.kind == "a":
+                add_to(ckt, d, self._names.new, self._names.block)
+            elif d.kind in ("s", "w"):
+                self._switch(d)
+            else:
+                passive(ckt, d)
         except P.InputError as err:
-            # the core declaration refuses a value of the card: the refusal carries the card's position
             raise ElaborationError(d.pos, str(err)) from None
-    return ckt, gates, triggers, laws
 
-
-def _add_card(ckt, d, names, gates, gate_names, written, triggers, laws, steady, stop):
-    """the core elements of one flattened card (build)"""
-    if d.kind in ("v", "i"):
-        value = law(d, steady, stop)
+    def _source(self, d):
+        value = law(d, self._steady, self._stop)
         if not isinstance(value, (int, float)):
-            if not steady:
+            if not self._steady:
                 value.source_card = (d.form, d.values, d.params)
-            laws[d.name] = value
-        getattr(ckt, d.kind.upper())(d.name, *d.nodes, value)
-    elif d.kind in ("e", "f", "g", "h"):
-        controlled(ckt, d, names)
-    elif d.kind == "a":
-        add_to(ckt, d, names.new, names.block)
-    elif d.kind in ("s", "w"):
+            self.laws[d.name] = value
+        getattr(self.circuit, d.kind.upper())(d.name, *d.nodes, value)
+
+    def _switch(self, d):
         p = dict(d.params)
-        gate = d.refs[0] if d.form == "gate" else gate_names[d.name]
-        ckt.SW(d.name, *d.nodes[:2], p["ron"], p["roff"], gate=gate)
-        if gate not in written:
-            gates.setdefault(gate, 0 if d.form == "gate" else int(p.get("init", 0)))
+        gate = d.refs[0] if d.form == "gate" else self._sensed[d.name]
+        self.circuit.SW(d.name, *d.nodes[:2], p["ron"], p["roff"], gate=gate)
+        if gate not in self._written:
+            self.gates.setdefault(gate, 0 if d.form == "gate" else int(p.get("init", 0)))
         if d.form != "gate":
             if d.kind == "w":
                 probe = [(d.refs[0] + ".i", 1.)]
@@ -166,9 +150,16 @@ def _add_card(ckt, d, names, gates, gate_names, written, triggers, laws, steady,
             else:
                 probe = [(f"v({d.nodes[2]})", 1.), (f"v({d.nodes[3]})", -1.)]
                 th, half = p.get("vt", 0.), p.get("vh", 0.)
-            triggers.append((gate, probe, th + half, th - half))
-    else:
-        passive(ckt, d)
+            self.triggers.append((gate, probe, th + half, th - half))
+
+
+def build(deck, steady=False, stop=None, skip=()):
+    """CardStamper with the cards of a flattened deck, those of the kinds in ``skip`` left out"""
+    out = CardStamper(deck, steady, stop)
+    for d in deck.elements:
+        if d.kind not in skip:
+            out.add(d)
+    return out
 
 
 def to_circuit(deck):
@@ -178,7 +169,7 @@ def to_circuit(deck):
         if d.form in ("voltage", "current"):
             raise ElaborationError(d.pos, f"{d.name}: the switch control requires simulator(deck)")
     steady = bool(deck.analysis and deck.analysis.kind == "steady")
-    return build(deck, steady, _stop(deck))[0]
+    return build(deck, steady, _stop(deck)).circuit
 
 
 def period_of(deck):
@@ -194,21 +185,43 @@ def _stop(deck):
     return a.values[0] if a and a.kind == "tran" else None
 
 
+def initial_gates(sim, triggers):
+    """{gate: value} of the sensed switches at t = 0 that agree with their hysteresis, read from a short public
+    transient that starts there"""
+    start, seen = {}, set()
+    while True:
+        trial = sim.transient(sim.T * 1e-5, t0=0., nsamp=1, **start)
+        gates = dict(zip(sorted(sim.gates), map(int, trial.gv0)))
+        updated = dict(gates)
+        for gate, probe, high, low in triggers:
+            value = trial.value(probe)
+            if value > high:
+                updated[gate] = 1
+            elif value < low:
+                updated[gate] = 0
+        if updated == gates:
+            return {gate: gates[gate] for gate, *_ in triggers}
+        key = tuple(updated.values())
+        if key in seen:
+            raise P.ConsistencyError("sensed switches have no consistent initial gate state")
+        seen.add(key)
+        start = dict(gv0=updated)
+
+
 def simulator(deck, **options):
     """One core Simulator for the deck (any source law, controlled source, block, scheduled or sensed switch).
     Sensed switches start from the gate state consistent with their hysteresis at t = 0.  ``options`` are the
     Simulator's arguments, ``precision=`` among them (else PWLSIM_PRECISION, else InputError)."""
     steady = bool(deck.analysis and deck.analysis.kind == "steady")
     period = period_of(deck)
-    ckt, gates, triggers, laws = build(deck, steady, _stop(deck))
-    sim = P.Simulator(ckt, period, gates, **options)
-    for gate, probe, high, low in triggers:
+    built = build(deck, steady, _stop(deck))
+    sim = P.Simulator(built.circuit, period, built.gates, **options)
+    for gate, probe, high, low in built.triggers:
         sim.add_trigger(gate + ":rise", probe, gate, 1, direction=1, const=-high)
         sim.add_trigger(gate + ":fall", probe, gate, 0, direction=-1, const=-low)
-    sim.netlist_laws = laws
-    if triggers:
-        _, start, _ = start_interval(sim, None, triggers, 0., period, None, {})
-        if "gv0" in start:
-            sensed = {gate: start["gv0"][gate] for gate, *_ in triggers}
+    sim.netlist_laws = built.laws
+    if built.triggers:
+        sensed = initial_gates(sim, built.triggers)
+        if any(sim.gates[gate] != value for gate, value in sensed.items()):
             sim.set_timing(period, sim.gates | sensed)
     return sim

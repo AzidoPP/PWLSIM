@@ -393,7 +393,8 @@ def elaborate(document, parameters=None):
     deck = Deck(title, elements, period, gates, analysis, tuple(measures), root.all(), pos)
     _check_measures(deck)
     validate_topology(deck)
-    # the cards through the core declarations (pwlsim.validate), refusals at the card's position
-    from .circuit import check_cards
-    check_cards(deck)
+    # the cards whose values the core declarations judge (passives, switches, diodes, A cards) through those
+    # declarations; sources and controlled sources are judged by their laws when the deck is built
+    from .circuit import build
+    build(deck, skip=("v", "i", "e", "f", "g", "h"))
     return deck

@@ -114,24 +114,24 @@ def _values(seq):
     return " ".join(number(v) for v in seq)
 
 
-def _controlled(d):
-    """Card tail of a linear (VALUE), LAPLACE, INTEG or SLEW controlled source."""
+def controlled_tail(d, quote=quoted):
+    """Fields of an E / F / G / H card after its nodes, without the initial value."""
     if d.form == "linear":
         from .sources import linear_terms
         const, vterms, iterms = linear_terms(d)
         terms = [number(const)]
-        terms += [f"({number(g)})*v({quoted(a)},{quoted(b)})" for (a, b), g in vterms]
-        terms += [f"({number(g)})*i({quoted(r)})" for r, g in iterms]
+        terms += [f"({number(g)})*v({quote(a)},{quote(b)})" for (a, b), g in vterms]
+        terms += [f"({number(g)})*i({quote(r)})" for r, g in iterms]
         return ["VALUE={" + " + ".join(terms) + "}"]
-    sense = [quoted(n) for n in d.nodes[2:4]] if d.kind in ("e", "g") else [quoted(d.refs[0])]
+    sense = [quote(n) for n in d.nodes[2:4]] if d.kind in ("e", "g") else [quote(d.refs[0])]
     if d.form == "laplace":
         from .sources import laplace_parts
         num, den = laplace_parts(d)
         return ["LAPLACE", *sense, "(" + _values(num) + ")", "(" + _values(den) + ")"]
-    if d.form == "slew":
-        return ["SLEW", *sense, number(d.values[0]), number(d.values[1])]
-    p = dict(d.params)
-    return ["INTEG", *sense, number(d.values[0]), *(f"{k.upper()}={number(p[k])}" for k in ("lo", "hi") if k in p)]
+    if d.form == "integ":
+        p = dict(d.params)
+        return ["INTEG", *sense, number(d.values[0]), *(f"{k.upper()}={number(p[k])}" for k in ("lo", "hi") if k in p)]
+    return [*(["SLEW"] if d.form == "slew" else []), *sense, _values(d.values)]
 
 
 def probe_text(probe):
@@ -152,11 +152,9 @@ def write(value, *, period=None, gates=None, tran_stop=None):
         fields = [".element", d.kind.upper(), quoted(d.name)]
         if d.kind not in ("k", "xf"):
             fields.extend(quoted(n) for n in d.nodes)
-        if d.kind in ("e", "f", "g", "h") and d.form:
-            fields = fields[:5]
-            fields.extend(_controlled(d))
-        elif d.kind in ("r", "c", "l", "e", "f", "g", "h"):
-            fields.extend(quoted(r) for r in d.refs)
+        if d.kind in ("e", "f", "g", "h"):
+            fields[5:] = controlled_tail(d)
+        elif d.kind in ("r", "c", "l"):
             fields.append(_values(d.values))
         elif d.kind == "cq":
             fields.append("(" + _values(d.values) + ")")
