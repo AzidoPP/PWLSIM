@@ -35,6 +35,14 @@ inline double STIFFNESS_WARNING_THRESHOLD = 1e-6;      // _STIFF_WARN
 inline double FOURIER_RELATIVE_TOLERANCE = 1e-10;      // _FOURIER_RTOL
 inline double SHOOTING_SCALE_FLOOR = 1e-3;             // _SHOOT_FLOOR
 inline constexpr double PIVOT_TIE_TOLERANCE = 1e-9;
+// the solve of a configuration's equations
+inline constexpr double LU_RCOND_MIN = 1e-15;              // binary64 factors with a smaller reciprocal condition are rejected
+inline constexpr double RANK_RTOL = 1e-13;                 // of the largest: a singular value (times the dimension) or a pivot of the
+                                                           // reduction that counts as zero
+inline constexpr double DERIVATIVE_RANK_RTOL = 1e-12;      // of the largest: a singular value of the constraints' rates on the free
+                                                           // directions at which they leave one undetermined
+inline constexpr double CONSTRAINT_MEMBER_RTOL = 1e-9;     // of the largest coefficient: a state takes part in a constraint
+inline constexpr double MESSAGE_SUPPORT_RTOL = 1e-6;       // of the largest entry: a null vector names this row or column (message text)
 inline constexpr int SIMULTANEOUS_STEP_LIMIT = 10;
 inline constexpr double PASSAGE_CONTENT = 1e-9;   // of the amplitude that holds the stored energy: what transients shorter than the
                                                   // time resolution may hold of a state for the instant to stand behind them

@@ -39,7 +39,7 @@ configuration change handles a mode change (cache, event search, saltation of th
         m = 0 tracking:       x = u, x' = u' (the input's derivative, a row of the state derivative over z)
         m = 1 / 2 slewing:    x' = rise / -fall
 
-Rows of a configuration (flow_rows here; mode_flow_rows and tracking_rows of cpp/src/segments.cpp): the free
+Rows of a configuration (flow_rows here; flow_rows and tracking_rows of cpp/src/segments.cpp): the free
 integrator's row is the block row gain B u of the network; a held integrator's row is 0; a slewing rate limiter's row is the constant +-rate; the rows
 x_T' of the tracking set T solve x_T' = R_T (dz/dt) with R the input rows u = R z of the configuration ((I - R_TT) x_T'
 = R_T,other z'_other: chained or fed-back rate limiters; a loop of gain 1 is a SingularConfigError).  A loop or cut-set
@@ -54,7 +54,7 @@ Guards (event rows over z; an event when a row crosses 0 upward; the event id's 
 A crossing sets the mode it names (cpp/src/instant.cpp apply_state_actions); the instantaneous solver then decides the instant.
 
 Instant (cpp/src/lcp.cpp solve_instant).  A clamped integrator's mode starts from its position: at a limit (within
-CLAMP_POSITION_RTOL of it, the CQ segment band) the held mode, else free.  In every configuration the solver visits, a
+SEGMENT_POSITION_RTOL of it, the CQ segment band) the held mode, else free.  In every configuration the solver visits, a
 mode block departs to the mode a guard names when that guard is resolved positive: beyond the arithmetic bound
 4 N eps sum |c||z|, or within it and its first resolved Lie derivative (the CQ segment ladder) positive.  A tracking
 rate limiter first checks its position: x - u beyond the band of the instant RTOL_R (|x| + sum |u||z|) +
@@ -88,7 +88,7 @@ INF = math.inf
 IDEAL = dict(vf=0.0, ron=0.0, roff=INF, tau=None)
 CLAMP, RATE = 0, 1
 MODE_EVENTS = (EV_HOLD, EV_RELEASE, EV_SLEW, EV_TRACK)
-CLAMP_POSITION_RTOL = 1e-12   # (tol) a clamped integrator within this distance of a limit, relative to max(|x|,
+SEGMENT_POSITION_RTOL = 1e-12   # (tol) a clamped integrator within this distance of a limit, relative to max(|x|,
                               # |limit|), is at the limit (the band of the CQ segment choice)
 
 # kind: r c l v i d e g cq; value: number (r c l v i), diode dict (d), [(v, q)] (cq); control: [('v', a, b, k) |
@@ -400,9 +400,9 @@ def mode_names(net, key):
 
 
 def clamp_mode(sb, x):
-    """the mode of a clamped integrator from its state: at a limit (CLAMP_POSITION_RTOL) held, else free"""
+    """the mode of a clamped integrator from its state: at a limit (SEGMENT_POSITION_RTOL) held, else free"""
     gain, lower, upper = sb.p
-    band = CLAMP_POSITION_RTOL * max(abs(x), *(abs(v) for v in (lower, upper) if math.isfinite(v)))
+    band = SEGMENT_POSITION_RTOL * max(abs(x), *(abs(v) for v in (lower, upper) if math.isfinite(v)))
     if math.isfinite(upper) and x >= upper - band:
         return 1
     if math.isfinite(lower) and x <= lower + band:

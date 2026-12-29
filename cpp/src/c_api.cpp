@@ -1274,7 +1274,8 @@ int32_t pwl_test_certified_solve(PwlEngineHandle* eng, const int32_t* key, int32
         const int32_t dim = eng->net->dim;
         pwlsim::Matrix output;
         double rcond = 0.0;
-        const bool ok = pwlsim::certified_solve(*eng->net, ck, mat_from_raw(G, dim, dim), mat_from_raw(rhs, dim, m),
+        const pwlsim::Matrix matrix = mat_from_raw(G, dim, dim);
+        const bool ok = pwlsim::certified_solve(*eng->net, ck, matrix, pwlsim::equilibrate(matrix), mat_from_raw(rhs, dim, m),
                                                 output, rcond);
         *out_ok = ok ? 1 : 0;
         *out_rcond = ok ? rcond : 0.0;

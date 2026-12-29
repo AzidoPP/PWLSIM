@@ -63,12 +63,13 @@ void tracking_system(const CompiledNet& net, const ConfigKey& key, const Matrix&
     }
 }
 
-// the sign of the first resolved Lie derivative of a guard row is positive (arithmetic bound at every order)
-bool resolved_rise(const Alg& a, const double* row, const double* z) {
+} // namespace
+
+int32_t resolved_slope(const Alg& a, const double* row, const double* z) {
     const int32_t N = a.Cev.cols;
     const int32_t n = a.M_top.rows;
     const double norm = a.norm;
-    if (norm == 0.0 || n == 0) return false;
+    if (norm == 0.0 || n == 0) return 0;
     const double inv_norm = 1.0 / norm;
     std::vector<double> deriv(row, row + N), next(static_cast<size_t>(N));
     for (int32_t step = 0; step < N; ++step) {
@@ -76,19 +77,17 @@ bool resolved_rise(const Alg& a, const double* row, const double* z) {
         deriv.swap(next);
         const double slope = dot_n(N, deriv.data(), z);
         const double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_dot_n(N, deriv.data(), z);
-        if (std::abs(slope) > err) return slope > 0.0;
+        if (std::abs(slope) > err) return slope > 0.0 ? 1 : -1;
     }
-    return false;
+    return 0;
 }
-
-} // namespace
 
 int32_t clamp_mode(const ModeBlock& sb, double x) {
     const double lower = sb.p[1], upper = sb.p[2];
     double m = std::abs(x);
     if (std::isfinite(lower)) m = std::max(m, std::abs(lower));
     if (std::isfinite(upper)) m = std::max(m, std::abs(upper));
-    const double band = CLAMP_POSITION_RTOL * m;
+    const double band = SEGMENT_POSITION_RTOL * m;
     if (std::isfinite(upper) && x >= upper - band) return 1;
     if (std::isfinite(lower) && x <= lower + band) return 2;
     return 0;
@@ -239,7 +238,7 @@ void mode_departures(const CompiledNet& net, const Alg& a, const double* z, doub
         const double* row = a.Cev.row(i);
         const double g = dot_n(N, row, z);
         const double unc = arith * abs_dot_n(N, row, z);
-        if (g > unc || (std::abs(g) <= unc && resolved_rise(a, row, z))) {
+        if (g > unc || (std::abs(g) <= unc && resolved_slope(a, row, z) > 0)) {
             out.emplace_back(e.el, mode_target(e));
             done.insert(e.el);
         }

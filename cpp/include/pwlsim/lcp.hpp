@@ -157,8 +157,8 @@ private:
 // the diodes of configuration a violated at z (resolution 'instant')
 std::vector<int32_t> violated_pairs(const CompiledNet& net, const Alg& a, const double* viq, double time_tol, const double* z);
 
-// CQ segment departures at a breakpoint contact (first resolved Lie derivative, arithmetic bound)
-void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out);
+// (element, step) of the CQ segments that configuration a leaves at z: at a breakpoint to rounding, moving on by resolved_slope
+void charge_departures(const Alg& a, const double* z, std::vector<std::pair<int32_t, int32_t>>& out);
 
 // reached: in, the pair state that another solve reached at this instant, from which this one goes on (empty: z stands); out,
 // the one this solve reached

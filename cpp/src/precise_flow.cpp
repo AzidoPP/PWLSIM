@@ -204,11 +204,10 @@ PairMatrix exact_stamps(const CompiledNet& net, const Matrix& G) {
     return g;
 }
 
-void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, PairMatrix& Y, PairMatrix& V, Matrix& X) {
+void null_spaces(const PairMatrix& matrix, const Matrix& uncertainty, const Equilibrated& scaling, PairMatrix& Y, PairMatrix& V,
+                 Matrix& X) {
     const int32_t n = matrix.rows(), width = 2 * n;
-    Matrix scaled;
-    std::vector<double> dr, dc;
-    equilibrate_safe(matrix.hi, scaled, dr, dc);
+    const std::vector<double>&dr = scaling.dr, &dc = scaling.dc;
     Pair a(n, width);                                   // [A | I]
     Matrix error(n, width, 0.0);
     for (int32_t i = 0; i < n; ++i) {
@@ -747,7 +746,7 @@ double structural_error(const CompiledNet& net, const Matrix& M, double h, const
     return std::sqrt(double(doublings + 2)) * state_measure(net, error, table);
 }
 
-bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
+bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Equilibrated& scaling, const Matrix& rhs,
                      Matrix& output, double& rcond) {
     bool finite_resistance = false;
     for (int32_t i = 0; i < net.nn && !finite_resistance; ++i)
@@ -756,10 +755,8 @@ bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix&
         const int32_t r = net.sw_rows[j];
         finite_resistance = net.sw_def[j * 2 + key[j]] != 0 && G(r, r) != 0;
     }
-    if (!finite_resistance || has_voltage_loop(net, G)) return false;
-    Matrix scaled;
-    std::vector<double> dr, dc;
-    if (!equilibrate(G, scaled, dr, dc)) return false;
+    if (!finite_resistance || scaling.empty_line || has_voltage_loop(net, G)) return false;
+    const std::vector<double>&dr = scaling.dr, &dc = scaling.dc;
     // The certificate is a Neumann series: X the pair inverse (pair_solve of the identity), R = I - A X in pair
     // arithmetic; every entry of I - A X is bounded by |R_hi| + |R_lo| + (N + 1)^2 u^2 / (1 - N u)^2 (|A| |X|)_ij (the
     // componentwise bound of the pair product, pair_product_rounding; the accurate sum's 3 u^2 |R| is below the rounding of
@@ -992,7 +989,7 @@ void pair_kernel_test(int32_t op, const int32_t* dims, const double* in, double*
         std::copy_n(in, uncertainty.data.size(), uncertainty.data.begin());
         PairMatrix left, right;
         Matrix inverse;
-        null_spaces(a, uncertainty, left, right, inverse);
+        null_spaces(a, uncertainty, equilibrate(a.hi), left, right, inverse);
         *out++ = left.cols();
         write(left);
         write(right);

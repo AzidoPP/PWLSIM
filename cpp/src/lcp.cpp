@@ -919,41 +919,15 @@ std::vector<int32_t> violated_pairs(const CompiledNet& net, const Alg& a, const 
     return out;
 }
 
-void charge_departures(const Alg& alg, const double* z, std::vector<std::pair<int32_t, int32_t>>& dep_out) {
-    dep_out.clear();
-    const int32_t nev = alg.Cev.rows;
-    const int32_t N = alg.Cev.cols;
-    const int32_t n = alg.A.rows;
-    if (nev == 0 || N == 0 || n == 0) return;
-    std::vector<int32_t> candidates;
-    for (int32_t i = 0; i < nev; ++i) {
-        int32_t k = alg.ev_kind[i];
-        if (k != EV_CQUP && k != EV_CQDN) continue;
-        double g = dot_n(N, alg.Cev.row(i), z);
-        double sc = abs_dot_n(N, alg.Cabs.row(i), z);
-        double unc = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * sc;
-        if (std::abs(g) <= unc) candidates.push_back(i);
-    }
-    if (candidates.empty()) return;
-    const double norm = alg.norm;
-    if (norm == 0.0) return;
-    const double inv_norm = 1.0 / norm;
-    std::vector<double> deriv(static_cast<size_t>(N)), next(static_cast<size_t>(N));
-    for (int32_t row_idx : candidates) {
-        std::memcpy(deriv.data(), alg.Cev.row(row_idx), static_cast<size_t>(N) * sizeof(double));
-        for (int32_t step = 0; step < N; ++step) {
-            BlasLapack::instance().gemv(true, n, N, inv_norm, alg.M_top.ptr(), deriv.data(), 0.0, next.data());
-            deriv.swap(next);
-            double slope = dot_n(N, deriv.data(), z);
-            double err = (4.0 * static_cast<double>(N) * MACHINE_EPSILON) * abs_dot_n(N, deriv.data(), z);
-            if (std::abs(slope) > err) {
-                if (slope > 0.0) {
-                    int32_t dir = (alg.ev_kind[row_idx] == EV_CQUP) ? 1 : -1;
-                    dep_out.emplace_back(alg.ev_el[row_idx], dir);
-                }
-                break;
-            }
-        }
+void charge_departures(const Alg& a, const double* z, std::vector<std::pair<int32_t, int32_t>>& out) {
+    out.clear();
+    const int32_t N = a.Cev.cols;
+    for (int32_t i = 0; i < a.Cev.rows; ++i) {
+        const int32_t kind = a.ev_kind[i];
+        if (kind != EV_CQUP && kind != EV_CQDN) continue;
+        const double* row = a.Cev.row(i);
+        if (std::abs(dot_n(N, row, z)) <= 4.0 * N * MACHINE_EPSILON * abs_dot_n(N, row, z) && resolved_slope(a, row, z) > 0)
+            out.emplace_back(a.ev_el[i], kind == EV_CQUP ? 1 : -1);
     }
 }
 
@@ -967,7 +941,7 @@ ConfigKey solve_instant(const InstantProblem& p, const double* z, const ConfigKe
         double q = z[cq.x_idx];
         double max_q = 0.0;
         for (double qv : cq.q) max_q = std::max(max_q, std::abs(qv));
-        double qs = 1e-12 * std::max(std::abs(q), max_q);
+        double qs = SEGMENT_POSITION_RTOL * std::max(std::abs(q), max_q);
         key.vals[nsw + nd + c] = cq.segment(q, key.vals[nsw + nd + c], qs);
     }
     for (int32_t j = 0; j < net.nmode(); ++j) {

@@ -17,7 +17,8 @@ namespace pwlsim {
 
 constexpr int32_t MODE_CLAMP = 0;
 constexpr int32_t MODE_RATE = 1;
-constexpr double CLAMP_POSITION_RTOL = 1e-12;   // (tol) at a limit within this distance relative to max(|x|, |limit|)
+constexpr double SEGMENT_POSITION_RTOL = 1e-12;   // (tol) at a limit of a clamped integrator or a breakpoint of a CQ within this
+                                                  // distance, relative to the largest of the state and the limits
 constexpr double TRACKING_LOOP_RCOND = 1e-13;   // (tol) the tracking set's input equations are singular below this
 
 // the mode of a clamped integrator from its state (held at a limit, else free)
@@ -54,6 +55,10 @@ void mode_guard_rows(const CompiledNet& net, const ConfigKey& key, const Matrix&
 
 // the mode an event id of a mode guard names
 int32_t mode_target(const EventId& e) noexcept;
+
+// the sign of the first derivative of the guard `row` along the flow of configuration a at z that stands above its rounding
+// (4 N eps sum |c||z|); 0: none does
+int32_t resolved_slope(const Alg& a, const double* row, const double* z);
 
 // (block index, mode) of the mode blocks that leave their mode in configuration a at z
 void mode_departures(const CompiledNet& net, const Alg& a, const double* z, double time_tol,

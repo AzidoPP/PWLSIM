@@ -117,6 +117,7 @@ std::vector<double> flow_rate(const Alg& a, const double* z);
 class FactorStore {
 public:
     const LUFactor& lu(const ConfigKey& states, const Matrix& G);
+    // ... of a matrix G whose factors have been asked for
     const ReduceStruct& structure(const CompiledNet& net, const ConfigKey& states, const Matrix& G);
     struct Usage {
         size_t entries = 0, factors = 0, structures = 0;        // factors: the regular ones

@@ -50,19 +50,25 @@ std::vector<int32_t> dyadic_bits(double frac, int32_t L);
 // ============================================================================
 // Equilibration, Equilibrated LU, Null Spaces & Tie-Safe Pivots
 // ============================================================================
-bool equilibrate(const Matrix& G, Matrix& G_scaled, std::vector<double>& dr, std::vector<double>& dc);
-void equilibrate_safe(const Matrix& G, Matrix& G_scaled, std::vector<double>& dr, std::vector<double>& dc);
+// A matrix scaled = diag(dr) G diag(dc) by powers of two, first its rows, then its columns, to largest entries near 1; an empty
+// line has the factor 1
+struct Equilibrated {
+    Matrix scaled;
+    std::vector<double> dr, dc;
+    bool empty_line = false;           // a row or a column of G is zero
+};
+Equilibrated equilibrate(const Matrix& G);
 
+// An equilibrated matrix with its LU factors; a matrix that the factorization rejects (LU_RCOND_MIN) is held without
 struct LUFactor {
     bool valid = false;
-    int32_t n = 0;
+    Equilibrated matrix;
     std::vector<double> colLU;
     std::vector<int64_t> ipiv;
-    std::vector<double> dr;
-    std::vector<double> dc;
-    Matrix G2; // row-major equilibrated matrix for iterative refinement
     double rcond = 0.0;
-    size_t nbytes() const { return (colLU.size() + ipiv.size() + dr.size() + dc.size()) * sizeof(double) + G2.nbytes(); }
+    size_t nbytes() const {
+        return (colLU.size() + ipiv.size() + matrix.dr.size() + matrix.dc.size()) * sizeof(double) + matrix.scaled.nbytes();
+    }
 };
 
 LUFactor factorize_lu(const Matrix& G);

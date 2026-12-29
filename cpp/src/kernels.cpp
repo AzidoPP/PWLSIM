@@ -295,113 +295,64 @@ std::vector<int32_t> dyadic_bits(double frac, int32_t L) {
 // ============================================================================
 // Equilibration, LU & Null Spaces
 // ============================================================================
-bool equilibrate(const Matrix& G, Matrix& G_scaled, std::vector<double>& dr, std::vector<double>& dc) {
+Equilibrated equilibrate(const Matrix& G) {
     const int32_t m = G.rows, n = G.cols;
-    dr.resize(m);
-    dc.resize(n);
+    Equilibrated out{G, std::vector<double>(m), std::vector<double>(n)};
+    auto factor = [&](double largest) {
+        if (largest == 0.0) out.empty_line = true;
+        return largest == 0.0 ? 1.0 : std::exp2(-std::rint(std::log2(largest)));
+    };
+    std::vector<double> columns(n, 0.0);
     for (int32_t i = 0; i < m; ++i) {
-        const double* rp = G.row(i);
-        double mx = 0.0;
-        for (int32_t j = 0; j < n; ++j) mx = std::max(mx, std::abs(rp[j]));
-        if (mx == 0.0) return false;
-        dr[i] = std::exp2(-std::rint(std::log2(mx)));
-    }
-    Matrix G1(m, n);
-    std::vector<double> cmax(n, 0.0);
-    for (int32_t i = 0; i < m; ++i) {
-        const double* sp = G.row(i);
-        double* dp = G1.row(i);
-        double s = dr[i];
+        double* row = out.scaled.row(i);
+        double largest = 0.0;
+        for (int32_t j = 0; j < n; ++j) largest = std::max(largest, std::abs(row[j]));
+        out.dr[i] = factor(largest);
         for (int32_t j = 0; j < n; ++j) {
-            double v = sp[j] * s;
-            dp[j] = v;
-            cmax[j] = std::max(cmax[j], std::abs(v));
+            row[j] *= out.dr[i];
+            columns[j] = std::max(columns[j], std::abs(row[j]));
         }
     }
-    for (int32_t j = 0; j < n; ++j) {
-        if (cmax[j] == 0.0) return false;
-        dc[j] = std::exp2(-std::rint(std::log2(cmax[j])));
-    }
-    G_scaled.resize(m, n);
-    for (int32_t i = 0; i < m; ++i) {
-        const double* sp = G1.row(i);
-        double* dp = G_scaled.row(i);
-        for (int32_t j = 0; j < n; ++j) dp[j] = sp[j] * dc[j];
-    }
-    return true;
-}
-
-void equilibrate_safe(const Matrix& G, Matrix& G_scaled, std::vector<double>& dr, std::vector<double>& dc) {
-    const int32_t m = G.rows, n = G.cols;
-    dr.resize(m);
-    dc.resize(n);
-    for (int32_t i = 0; i < m; ++i) {
-        const double* rp = G.row(i);
-        double mx = 0.0;
-        for (int32_t j = 0; j < n; ++j) mx = std::max(mx, std::abs(rp[j]));
-        if (mx == 0.0) mx = 1.0;
-        dr[i] = std::exp2(-std::rint(std::log2(mx)));
-    }
-    Matrix G1(m, n);
-    std::vector<double> cmax(n, 0.0);
-    for (int32_t i = 0; i < m; ++i) {
-        const double* sp = G.row(i);
-        double* dp = G1.row(i);
-        double s = dr[i];
-        for (int32_t j = 0; j < n; ++j) {
-            double v = sp[j] * s;
-            dp[j] = v;
-            cmax[j] = std::max(cmax[j], std::abs(v));
-        }
-    }
-    for (int32_t j = 0; j < n; ++j) {
-        if (cmax[j] == 0.0) cmax[j] = 1.0;
-        dc[j] = std::exp2(-std::rint(std::log2(cmax[j])));
-    }
-    G_scaled.resize(m, n);
-    for (int32_t i = 0; i < m; ++i) {
-        const double* sp = G1.row(i);
-        double* dp = G_scaled.row(i);
-        for (int32_t j = 0; j < n; ++j) dp[j] = sp[j] * dc[j];
-    }
+    for (int32_t j = 0; j < n; ++j) out.dc[j] = factor(columns[j]);
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t j = 0; j < n; ++j) out.scaled(i, j) *= out.dc[j];
+    return out;
 }
 
 LUFactor factorize_lu(const Matrix& G) {
     LUFactor fac;
     const int32_t n = G.rows;
-    fac.n = n;
+    fac.matrix = equilibrate(G);
     if (n == 0) {
         fac.valid = true;
         fac.rcond = 1.0;
         return fac;
     }
-    equilibrate_safe(G, fac.G2, fac.dr, fac.dc);
+    const Matrix& A = fac.matrix.scaled;
     fac.colLU.resize(static_cast<size_t>(n) * n);
-    row_to_col_major(n, n, fac.G2.ptr(), fac.colLU.data());
+    row_to_col_major(n, n, A.ptr(), fac.colLU.data());
     const auto& bl = BlasLapack::instance();
-    int32_t info = bl.dgetrf_col(n, n, fac.colLU.data(), n, fac.ipiv);
-    if (info != 0) return fac;
-    double anorm = fac.G2.norm1();
-    double rcond = bl.dgecon_col('1', n, fac.colLU.data(), n, anorm);
-    // capped by the bound of the factors, rcond <= n min|u_ii| / |A|_1: the estimator can miss the direction of a
-    // vanishing pivot
-    double umin = std::numeric_limits<double>::infinity();
-    for (int32_t i = 0; i < n; ++i) umin = std::min(umin, std::abs(fac.colLU[static_cast<size_t>(i) * n + i]));
-    const double bound = anorm > 0.0 ? static_cast<double>(n) * umin / anorm : 0.0;
-    rcond = std::min(rcond, bound);
-    if (!(rcond >= 1e-15)) {
-        fac.rcond = rcond;
-        return fac;
+    if (bl.dgetrf_col(n, n, fac.colLU.data(), n, fac.ipiv) == 0) {
+        const double anorm = A.norm1();
+        // capped by the bound of the factors, rcond <= n min|u_ii| / |A|_1: the estimator can miss the direction of a
+        // vanishing pivot
+        double umin = std::numeric_limits<double>::infinity();
+        for (int32_t i = 0; i < n; ++i) umin = std::min(umin, std::abs(fac.colLU[static_cast<size_t>(i) * n + i]));
+        fac.rcond = std::min(bl.dgecon_col('1', n, fac.colLU.data(), n, anorm), anorm > 0.0 ? n * umin / anorm : 0.0);
     }
-    fac.rcond = rcond;
-    fac.valid = true;
+    fac.valid = fac.rcond >= LU_RCOND_MIN;
+    if (!fac.valid) {
+        fac.colLU = {};
+        fac.ipiv = {};
+    }
     return fac;
 }
 
 bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rcond_out) {
     rcond_out = fac.rcond;
     if (!fac.valid) return false;
-    const int32_t n = fac.n;
+    const Matrix& A = fac.matrix.scaled;
+    const int32_t n = A.rows;
     const int32_t nrhs = rhs.cols;
     if (n == 0 || nrhs == 0) {
         X_out.assign_zeros(n, nrhs);
@@ -411,7 +362,7 @@ bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rco
     std::vector<double> colB(static_cast<size_t>(n) * nrhs);
     for (int32_t j = 0; j < nrhs; ++j) {
         for (int32_t i = 0; i < n; ++i) {
-            colB[static_cast<size_t>(j) * n + i] = rhs(i, j) * fac.dr[i];
+            colB[static_cast<size_t>(j) * n + i] = rhs(i, j) * fac.matrix.dr[i];
         }
     }
     std::vector<double> colX = colB;
@@ -419,17 +370,17 @@ bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rco
     if (bl.dgetrs_col('N', n, nrhs, fac.colLU.data(), n, fac.ipiv, colX.data(), n) != 0) {
         return false;
     }
-    // Iterative refinement: R = b - G2 @ X
+    // Iterative refinement: R = b - A X
     Matrix X_row(n, nrhs);
     col_to_row_major(n, nrhs, colX.data(), X_row.ptr());
     Matrix R(n, nrhs);
     for (int32_t i = 0; i < n; ++i) {
-        const double dr_i = fac.dr[i];
+        const double dr_i = fac.matrix.dr[i];
         const double* rp = rhs.row(i);
         double* Rp = R.row(i);
         for (int32_t j = 0; j < nrhs; ++j) Rp[j] = rp[j] * dr_i;
     }
-    bl.gemm(false, false, n, nrhs, n, -1.0, fac.G2.ptr(), n, X_row.ptr(), nrhs, 1.0, R.ptr(), nrhs);
+    bl.gemm(false, false, n, nrhs, n, -1.0, A.ptr(), n, X_row.ptr(), nrhs, 1.0, R.ptr(), nrhs);
 
     std::vector<double> colR(static_cast<size_t>(n) * nrhs);
     row_to_col_major(n, nrhs, R.ptr(), colR.data());
@@ -438,7 +389,7 @@ bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rco
     }
     X_out.resize(n, nrhs);
     for (int32_t i = 0; i < n; ++i) {
-        const double dc_i = fac.dc[i];
+        const double dc_i = fac.matrix.dc[i];
         const double* xrp = X_row.row(i);
         double* op = X_out.row(i);
         for (int32_t j = 0; j < nrhs; ++j) {
@@ -449,12 +400,7 @@ bool solve_lu(const LUFactor& fac, const Matrix& rhs, Matrix& X_out, double& rco
 }
 
 bool try_solve(const Matrix& G, const Matrix& rhs, Matrix& X_out, double& rcond_out) {
-    LUFactor fac = factorize_lu(G);
-    if (!fac.valid) {
-        rcond_out = fac.rcond;
-        return false;
-    }
-    return solve_lu(fac, rhs, X_out, rcond_out);
+    return solve_lu(factorize_lu(G), rhs, X_out, rcond_out);
 }
 
 std::vector<int32_t> pivots_tiesafe(const Matrix& B, double rtol) {

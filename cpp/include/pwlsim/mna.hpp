@@ -237,10 +237,11 @@ struct NormCons {
     size_t nbytes() const;
 };
 
-[[noreturn]] void diagnose_singular(const CompiledNet& net, const Matrix& G,
-                                    const ConfigKey& key, bool scaled = false);
+// PwlException PWL_ERR_SINGULAR that names the elements of the null vectors of G
+[[noreturn]] void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey& key);
 
-ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key);
+// the structure of the reduction of the equations with the matrix G (scaling: equilibrate(G)) in the switch and diode states of key
+ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const Equilibrated& scaling, const ConfigKey& key);
 
 // K z = 0, the constraints of the redundant equations (one row per null vector y, block after block): y^T [Sx Su] with the null
 // vectors as pairs; rhs: the right sides [Sx Su] in its first net.N columns

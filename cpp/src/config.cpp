@@ -198,9 +198,9 @@ const LUFactor& FactorStore::lu(const ConfigKey& states, const Matrix& G) {
 
 const ReduceStruct& FactorStore::structure(const CompiledNet& net, const ConfigKey& states, const Matrix& G) {
     std::lock_guard<std::mutex> lk(mtx_);
-    Entry& entry = entries_[states];
+    Entry& entry = entries_.at(states);
     if (!entry.structure) {
-        entry.structure = compute_reduce_struct(net, G, states);
+        entry.structure = compute_reduce_struct(net, G, entry.lu->matrix, states);
         usage_.structure_bytes += entry.structure->nbytes();
         ++usage_.structures;
     }
@@ -346,7 +346,7 @@ std::shared_ptr<const Alg> build_configuration(const CompiledNet& net, const Con
         timers::Scoped tm_so(timers::ALG_SOLVE);
         solved = solve_lu(*lu, rhs, W, a->rcond);
     }
-    if (!solved && !certified_solve(net, key, G, rhs, W, a->rcond)) {
+    if (!solved && !certified_solve(net, key, G, lu->matrix, rhs, W, a->rcond)) {
         timers::Scoped tm_rd(timers::ALG_REDUCE);
         if (!reduce) diagnose_singular(net, G, key);
         const ReduceStruct& structure = factors.structure(net, states, G);

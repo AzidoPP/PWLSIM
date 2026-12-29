@@ -32,12 +32,13 @@ inline uint64_t fnv1a_vec(uint64_t h, const std::vector<T>& v) noexcept {
     return h;
 }
 
-Matrix sub_rows(const Matrix& M, const std::vector<int32_t>& rows) {
-    Matrix out(static_cast<int32_t>(rows.size()), M.cols);
-    for (size_t i = 0; i < rows.size(); ++i) {
-        std::memcpy(out.row(static_cast<int32_t>(i)), M.row(rows[i]),
-                    static_cast<size_t>(M.cols) * sizeof(double));
-    }
+// the states that take part in a constraint, a row over the states
+std::vector<int32_t> participants(const double* row, int32_t n) {
+    double largest = 0.0;
+    for (int32_t j = 0; j < n; ++j) largest = std::max(largest, std::abs(row[j]));
+    std::vector<int32_t> out;
+    for (int32_t j = 0; j < n; ++j)
+        if (std::abs(row[j]) > CONSTRAINT_MEMBER_RTOL * largest) out.push_back(j);
     return out;
 }
 
@@ -299,30 +300,21 @@ static bool branch_open_diag(const CompiledNet& net, const DiagElement& e, const
     return !std::isfinite(R);
 }
 
-void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey& key, bool scaled) {
+void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey& key) {
     const int32_t dim = G.rows;
-    std::vector<int32_t> zero_rows, zero_cols;
+    std::vector<int32_t> zero_rows;
     for (int32_t r = 0; r < dim; ++r) {
         double mx = 0.0;
         const double* rp = G.row(r);
         for (int32_t c = 0; c < dim; ++c) mx = std::max(mx, std::abs(rp[c]));
         if (mx == 0.0) zero_rows.push_back(r);
     }
-    for (int32_t c = 0; c < dim; ++c) {
-        double mx = 0.0;
-        for (int32_t r = 0; r < dim; ++r) mx = std::max(mx, std::abs(G(r, c)));
-        if (mx == 0.0) zero_cols.push_back(c);
-    }
-    Matrix Gs = G;
-    if (zero_rows.empty() && zero_cols.empty() && !scaled) {
-        std::vector<double> dr, dc;
-        equilibrate(G, Gs, dr, dc);
-    }
+    const Equilibrated scaling = equilibrate(G);
     Matrix U, Vt;
     std::vector<double> s;
-    BlasLapack::instance().svd(Gs, true, true, &U, &s, &Vt);
+    BlasLapack::instance().svd(scaling.empty_line ? G : scaling.scaled, true, true, &U, &s, &Vt);
     double smax = (!s.empty() && s[0] > 0.0) ? s[0] : 1.0;
-    double thresh = smax * 1e-13 * static_cast<double>(dim);
+    double thresh = smax * RANK_RTOL * static_cast<double>(dim);
     std::vector<int32_t> nul;
     for (int32_t i = 0; i < static_cast<int32_t>(s.size()); ++i) {
         if (s[i] <= thresh) nul.push_back(i);
@@ -350,7 +342,7 @@ void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey&
         for (int32_t i = 0; i < dim; ++i) vmax = std::max(vmax, std::abs(Vt(k, i)));
         std::vector<std::string> nodes, brs, sigs;
         for (int32_t i = 0; i < dim; ++i) {
-            if (std::abs(Vt(k, i)) > 1e-6 * vmax) {
+            if (std::abs(Vt(k, i)) > MESSAGE_SUPPORT_RTOL * vmax) {
                 if (i < net.nn) nodes.push_back(net.col_owner_name[i]);
                 else if (i < static_cast<int32_t>(net.col_owner_name.size()) && !net.col_owner_name[i].empty()) {
                     brs.push_back(net.col_owner_name[i]);
@@ -376,7 +368,7 @@ void diagnose_singular(const CompiledNet& net, const Matrix& G, const ConfigKey&
         std::set<std::string> kcl_set;
         std::vector<std::string> bre;
         for (int32_t i = 0; i < dim; ++i) {
-            if (std::abs(U(i, k)) > 1e-6 * umax) {
+            if (std::abs(U(i, k)) > MESSAGE_SUPPORT_RTOL * umax) {
                 if (i < net.nn) kcl_set.insert(net.row_owner_name[i]);
                 else if (i < static_cast<int32_t>(net.row_owner_name.size()) && !net.row_owner_name[i].empty())
                     bre.push_back(net.row_owner_name[i]);
@@ -526,12 +518,12 @@ static PairMatrix least_cancelling(const PairMatrix& basis, const Matrix& states
 // stamps; one mixed block holds all where a null vector mixes both row types.  The rows to drop are those with the
 // largest shares in the constraints, then exchanged for others with which less cancels in the solution
 // (least_cancelling; mixed rows have no common unit).
-ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const ConfigKey& key) {
+ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, const Equilibrated& scaling, const ConfigKey& key) {
     const int32_t dim = G.rows;
     const auto rowV = net.row_types(key);
     PairMatrix Y, V;
     Matrix inverse;
-    null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G), Y, V, inverse);
+    null_spaces(exact_stamps(net, G), stamp_uncertainty(net, G), scaling, Y, V, inverse);
     const int32_t k = Y.cols();
 
     // the type of every vector of a basis by its support: 1 the marked rows only, 0 the others only, -1 both
@@ -567,17 +559,15 @@ ReduceStruct compute_reduce_struct(const CompiledNet& net, const Matrix& G, cons
                 basis.hi(i, j) = Y.hi(blk.rows[i], vectors[j]);
                 basis.lo(i, j) = Y.lo(blk.rows[i], vectors[j]);
             }
-        Matrix scaled, Q, R;
-        std::vector<double> dr, dc;
+        Matrix Q, R;
         std::vector<int32_t> order;
-        equilibrate_safe(sub_rows(G, blk.rows), scaled, dr, dc);
         Matrix weighted = basis.hi;
         for (int32_t i = 0; i < rows; ++i)
-            for (int32_t j = 0; j < count; ++j) weighted(i, j) /= dr[i];
+            for (int32_t j = 0; j < count; ++j) weighted(i, j) /= scaling.dr[blk.rows[i]];
         BlasLapack::instance().qr_pivoted_econ(weighted, Q, R, order);
         Matrix orthonormal(count, rows);
         for (int32_t i = 0; i < rows; ++i)
-            for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * dr[i];
+            for (int32_t j = 0; j < count; ++j) orthonormal(j, i) = Q(i, j) * scaling.dr[blk.rows[i]];
         std::vector<int32_t> dropped = pivots_tiesafe(orthonormal);               // ties by row index, not by round-off
         dropped.resize(count);
         if (kind == 2) {
@@ -667,9 +657,8 @@ void reduce_configuration(const CompiledNet& net, const ConfigKey& key, const Re
         for (int32_t x : tracking) {
             bool in = false;
             for (int32_t j = 0; j < k && !in; ++j) {
-                double big = 0.0;
-                for (int32_t c = 0; c < n; ++c) big = std::max(big, std::abs(C(j, c)));
-                in = std::abs(C(j, x)) > 1e-9 * big;
+                const auto states = participants(C.row(j), n);
+                in = std::binary_search(states.begin(), states.end(), x);
             }
             if (in) hit.push_back(net.x_names[x]);
         }
@@ -703,7 +692,7 @@ void reduce_configuration(const CompiledNet& net, const ConfigKey& key, const Re
         }
         std::vector<double> sv;
         bl.svd(bl.matmul(rate, blk.free), false, false, nullptr, &sv, nullptr);
-        if (sv.empty() || sv.back() <= 1e-12 * std::max(sv.front(), 1e-300)) diagnose_singular(net, G, key);
+        if (sv.empty() || sv.back() <= DERIVATIVE_RANK_RTOL * std::max(sv.front(), 1e-300)) diagnose_singular(net, G, key);
     }
 }
 
@@ -724,11 +713,9 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
                 mx = std::max(mx, std::abs(rp[j]));
                 if (j < net.n_phys) mp = std::max(mp, std::abs(rp[j]));
             }
-            if (mp <= 1e-13 * mx) {
+            if (mp <= RANK_RTOL * mx) {
                 std::vector<std::string> names;
-                for (int32_t j = 0; j < n; ++j) {
-                    if (std::abs(rp[j]) > 1e-9 * mx) names.push_back(net.x_names[j]);
-                }
+                for (int32_t j : participants(rp, n)) names.push_back(net.x_names[j]);
                 throw PwlException(PWL_ERR_SINGULAR, "singular configuration [" + net.describe_key(key) +
                                    "]: an algebraic constraint between block states " + pyfmt::str_list(names) +
                                    " and sources only (no capacitor voltage / inductor current in it): a "
@@ -754,7 +741,7 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
     int32_t diag_n = std::min(R.rows, R.cols);
     double dmax = 0.0;
     for (int32_t i = 0; i < diag_n; ++i) dmax = std::max(dmax, std::abs(R(i, i)));
-    double thresh = 1e-13 * std::max(dmax, 1e-300);
+    double thresh = RANK_RTOL * std::max(dmax, 1e-300);
     int32_t r = 0;
     for (int32_t i = 0; i < diag_n; ++i) {
         if (std::abs(R(i, i)) > thresh) ++r;
@@ -789,14 +776,8 @@ NormCons normalize_constraints(const CompiledNet& net, const ConfigKey& key, con
     nc.P = bl.matmul(Wih, Qr); // n x r
 
     nc.names.resize(r);
-    for (int32_t i = 0; i < r; ++i) {
-        double rmax = 0.0;
-        const double* rp = nc.x.row(i);
-        for (int32_t j = 0; j < n; ++j) rmax = std::max(rmax, std::abs(rp[j]));
-        for (int32_t j = 0; j < n; ++j) {
-            if (std::abs(rp[j]) > 1e-9 * rmax) nc.names[i].push_back(net.x_names[j]);
-        }
-    }
+    for (int32_t i = 0; i < r; ++i)
+        for (int32_t j : participants(nc.x.row(i), n)) nc.names[i].push_back(net.x_names[j]);
     return nc;
 }
 

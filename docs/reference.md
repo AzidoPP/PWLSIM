@@ -202,8 +202,8 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 | `LCP_CONSTRAINT_RTOL` | lcp.cpp `constraints_violated` | 1e-10 relative | a configuration's constraints hold at z without a projection | admissible configurations; intermediate steps of simultaneous transitions | tol |
 | `LCP_SEARCH_PAIRS` | lcp.hpp, lcp.cpp | 12 pairs (2^12 keys) | last-stage search of the cycling pairs | ConsistencyError beyond it | budget |
 | `lcp_pivot_budget` | lcp.hpp | 8 m + 64 pivots per criss-cross pass | diagnostic limit of one pass (the method is finite) | only whether an instant errors | diag |
-| `cq.segment` band | lcp.cpp `solve_instant`, start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
-| charge-departure bound | lcp.cpp `charge_departures` | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
+| `SEGMENT_POSITION_RTOL` (`cq.segment` band) | segments.hpp, lcp.cpp `solve_instant`, start key | 1e-12 x max(abs q, max abs q_bp) | a CQ keeps its segment within this charge band of its boundaries | segment at an instant within the band | tol |
+| charge-departure bound | lcp.cpp `charge_departures`, segments.cpp `resolved_slope` | 4 N eps sum abs(c z) (value and each Lie derivative) | a CQ at a breakpoint leaves by the first resolved derivative | segment choice at a breakpoint | arith |
 | jump allowance | integrate.cpp `jump_allowance` | 1e-8 relative + floor + bracket change | a transition without an impulsive jump | SingularConfigError vs projection | tol |
 | `loop_jump_rtol` | options.py | 1e-6 | capacitor-loop violations projected instead of raised | error vs jump | tol |
 | `SIMULTANEOUS_STEP_LIMIT` | types.hpp, instant.cpp | 10 | orders composed at a simultaneous transition | Jacobian marked undefined beyond it | budget |
@@ -212,13 +212,13 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 | field continuity | instant.cpp `field_continuous` | abs(f_new - f_old) <= 4 N eps (sum abs(M_old z) + sum abs(M_new z)) per state | a transition without gate writes where the vector field does not jump: saltation = identity, no tangent test (a diode turning off at rounding-level current) | Jacobian validity | arith |
 | `TAYLOR_NORM_LIMIT` | types.hpp | 0.25 | Taylor base of the propagator tables | round-off level only | arith |
 | `PIVOT_TIE_TOLERANCE` | types.hpp, mna.cpp | 1e-9 | tie in the MNA row choice | state matrices off the constraint set | tol |
-| rank decision of the reduction | mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
+| `RANK_RTOL` (rank decision of the reduction) | types.hpp, mna.cpp | 1e-13 dim x s_max | null space of the reduced system | constraint set | tol |
 | line-search gates | periodic.cpp | 1 and 10 state scales | large-step acceptance | Newton path | tol |
 | `n_settle` | options.py | 25 | periods of a settling phase | Newton start (option 'settled') | param |
 | near-ideal knees `_NI_KG`, `_NI_THG` | constants.py, types.hpp | 1e2 eps, 1e-5 I_j | event tolerance of near-ideal diode currents | turn-off timing of near-ideal diodes | tol (tunable) |
 | `HELD_DIRECTION_FLOOR` | conserved.cpp `held_projection` | 1e-6 (of a unit held row) | a held row whose remainder after the constraint normals / earlier rows is below it removes no direction from r | which part of F counts in r (only for (near-)dependent held rows) | arith |
 | `HELD_ROUNDING_FACTOR` | conserved.cpp `check_conserved_residual` | 30 x eps \|lambda\|max T of the map | conserved_residual above max(tol, 30 x conserved_rounding) is a ConvergenceError | only whether a solve with held quantities errors (measured ratio <= 5.2) | diag |
-| block-only constraint bound | mna.cpp `normalize_constraints` | max\|Cx[r, physical]\| <= 1e-13 max\|Cx[r]\| | a loop / cut-set constraint without a physical state is a SingularConfigError | only whether such a configuration errors | arith |
+| block-only constraint bound | mna.cpp `normalize_constraints` | max\|Cx[r, physical]\| <= `RANK_RTOL` max\|Cx[r]\| | a loop / cut-set constraint without a physical state is a SingularConfigError | only whether such a configuration errors | arith |
 | shooting floor | periodic.cpp `shooting_scales` | 1e-3 x the circuit scale of the state's class (V for capacitor voltages and generator states, A for inductor currents, C for charges, the signal scale for block states and registers); inductors also 1e-6 V T / L | Newton / convergence scale of a state whose own running maximum is below it | convergence measure only | tol |
 | TF frequency scaling w_ref | netlist.py `tf_realisation` | largest \|root\| of den (else of num, else 1) | the realisation of Circuit.TF (states xi_k = w_ref^(n-k) x_k of the canonical form) | rounding only | param (fixed choice) |
 | `JUMP_RTOL` (knot is a jump) | waveforms.py `GenSpec._flags` (the flag goes to the core) | 1e-13 x largest knot / before value of the generator | a knot equal to the left limit of the previous piece to this size is a pure re-anchor | only whether the event path of a knot runs | tol |
