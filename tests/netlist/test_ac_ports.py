@@ -48,7 +48,23 @@ def controlled_filters():
     return max(close(r.v("o"), sk), close(g.v("p"), (s*100e-9 + 1/50e3)/4e-6))
 
 
-TESTS = [phasor_port_impedances, conjugate_ports, constant_ac_schedule, controlled_filters]
+def blocked_diodes():
+    """A deck's .ac has every diode blocked: 1 k and 1 k halve the drive.  A diode that 5 V bias to conduct, 10 mohm beside the lower
+    1 k, is named by a warning; with the bias reversed, or without one, the analysis is quiet."""
+    import warnings
+    worst = 0.
+    for bias, conducts in ((5., True), (-5., False), (0., False)):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = simulate(elaborate(parse(f"V1 a 0 DC {bias} AC 1\nR1 a b 1k\nD1 b 0 dd\nR2 b 0 1k\n"
+                                         ".model dd D(vf=0.7 ron=10m roff=inf)\n.ac LIST 10")))
+        words = [str(w.message) for w in caught]
+        assert len(words) == conducts and all("d1 conducts" in w and "operating_point" in w for w in words), (bias, words)
+        worst = max(worst, close(r.v("b")[0], .5))
+    return worst
+
+
+TESTS = [phasor_port_impedances, conjugate_ports, constant_ac_schedule, controlled_filters, blocked_diodes]
 
 if __name__ == "__main__":
     raise SystemExit(run(TESTS))

@@ -44,7 +44,7 @@ how queried outputs are computed, never the trajectory. Environment `PWLSIM_EXTR
   their initial state, rate limiters tracking.
 - `states`: `{switch or diode: 0/1 or 'off'/'on'}`; `replace`: `{two-terminal: R, ('R', R), ('C', C), ('L', L), 'open', 'short'}`; `bias`:
   `{CQ name: voltage}` picks the small-signal capacitance of its `q(v)` table.
-- A deck's `.ac` runs in the deck's fixed switch states with diodes off (`STATUS.md`: "AC of a netlist deck at an operating point").
+- A deck's `.ac` runs in the deck's fixed switch states with diodes off, and warns naming a diode that conducts at the bias of the sources (`STATUS.md`: "AC of a netlist deck at an operating point").
 
 `pwlsim.fha_initial_state(sim, freq, drive, ...)` returns `{state name: value}` for `steady_state(x0=...)` from a first-harmonic solution;
 `dc` adds dc components a phasor solution cannot give. The drive phase refers to the schedule's `t = 0`: a bridge voltage `+V` on `(0, T/2)`
