@@ -2,7 +2,7 @@
 
 #include "pwlsim/pair.hpp"
 
-#include "pwlsim/config.hpp"
+#include "pwlsim/cache.hpp"
 #include "pwlsim/events.hpp"
 #include "pwlsim/generators.hpp"
 #include "pwlsim/instant.hpp"

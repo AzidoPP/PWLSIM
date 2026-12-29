@@ -17,6 +17,7 @@ add_library(pwlsim_core SHARED
     cpp/src/config.cpp
     cpp/src/propagator.cpp
     cpp/src/tiers.cpp
+    cpp/src/cache.cpp
     cpp/src/precise_flow.cpp
     cpp/src/precise_events.cpp
     cpp/src/events.cpp

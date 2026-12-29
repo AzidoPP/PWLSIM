@@ -181,8 +181,8 @@ of `constants.py` are the defaults of `types.hpp` and go to the core before ever
 
 | Name | Where | Value | Decides | Result depends? | Class |
 |---|---|---|---|---|---|
-| `alg_mb` / `PWLSIM_ALG_MB` | options.py, config.cpp `trim` | 256 MB | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
-| `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | options.py, config.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
+| `alg_mb` / `PWLSIM_ALG_MB` | options.py, cache.cpp `trim` | 256 MB | when the configuration cache is cleared at a public call | time / memory only (configuration numbers stay unique across clears) | budget |
+| `cache_mb` / `PWLSIM_CACHE_MB`, `cpp_cache_mb` / `PWLSIM_CPP_CACHE_MB` | options.py, cache.cpp `evict_dyn_locked` | 384 / 192 MB | propagator (Dyn) eviction | no (a Dyn is rebuilt identically) | budget |
 | `max_same` | options.py, integrate.cpp `state_event` | 60 | re-entries of a configuration within one event cluster before ChatteringError (the message says whether the cluster is one instant or advancing times) | only whether a run errors | diag |
 | cluster width | run.hpp `EventCluster` | 4 x timing tolerance | which consecutive events form one "instant" for max_same / max_cascade | only whether a run errors | tol |
 | `max_cascade` | options.py | 20000 | events per cluster | only whether a run errors | diag |
@@ -303,7 +303,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     and the output rows of that generator where the output does not cancel (|terms| <= 32 |value|), on the pair
     trajectory from the piece's start where it does.  At a state event of such a configuration the instantaneous
     solver reads the Lie derivatives of a stiff candidate (eps |M|_1 h above `_RTOL_G` with its own base step, decided
-    from the candidate alone, also for a configuration that is only evaluated: `config.cpp` `field_generator`) with that
+    from the candidate alone, also for a configuration that is only evaluated: `cache.cpp` `field_generator`) with that
     candidate's generator from the exact stamps on the pair
     state of the crossing (the interval replayed in pair arithmetic from its binary64 start): read from a binary64
     state, the rounding eps |z| along the fast modes, carried through the stiff generator, exceeds the field of the

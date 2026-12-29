@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pwlsim/config.hpp"
+#include "pwlsim/cache.hpp"
 #include "pwlsim/integrate.hpp"
 #include "pwlsim/kernels.hpp"
 #include "pwlsim/mna.hpp"

@@ -62,6 +62,7 @@ struct LUFactor {
     std::vector<double> dc;
     Matrix G2; // row-major equilibrated matrix for iterative refinement
     double rcond = 0.0;
+    size_t nbytes() const { return (colLU.size() + ipiv.size() + dr.size() + dc.size()) * sizeof(double) + G2.nbytes(); }
 };
 
 LUFactor factorize_lu(const Matrix& G);

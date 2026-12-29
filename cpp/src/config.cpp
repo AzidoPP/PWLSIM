@@ -6,10 +6,8 @@
 #include "pwlsim/blas_lapack.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 namespace pwlsim {
 
@@ -185,186 +183,35 @@ std::vector<double> flow_rate(const Alg& a, const double* z) {
 }
 
 // ============================================================================
-// ConfigurationCache
+// Building a configuration
 // ============================================================================
-ConfigurationCache::ConfigurationCache(std::shared_ptr<const CompiledNet> net,
-                                       std::vector<TriggerDef> triggers,
-                                       const CacheOptions& opts)
-    : net_(std::move(net)), triggers_(std::move(triggers)), opts_(opts) {
-    if (opts.precision < PRECISION_REQUIRED || opts.precision > PRECISION_FULL)
-        throw PwlException(PWL_ERR_INPUT,
-                           "Simulator.precision is not stated: the arithmetic of the stiff configurations is "
-                           "'required', 'fast' or 'full'");
-}
-
-std::shared_ptr<ConfigurationCache> ConfigurationCache::new_generation(
-    std::shared_ptr<const CompiledNet> new_net,
-    std::vector<TriggerDef> triggers,
-    const CacheOptions& opts) const {
-    auto next = std::make_shared<ConfigurationCache>(std::move(new_net), std::move(triggers), opts);
-    next->counters_.continue_from(counters_);
-    if (net_ && next->net_ && net_->g_fingerprint == next->net_->g_fingerprint && net_->dim == next->net_->dim) {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        next->factors_ = factors_;
-        next->lu_bytes_ = lu_bytes_;
-        next->structure_bytes_ = structure_bytes_;
+const LUFactor& FactorStore::lu(const ConfigKey& states, const Matrix& G) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    Entry& entry = entries_[states];
+    if (!entry.lu) {
+        entry.lu = factorize_lu(G);
+        usage_.lu_bytes += entry.lu->nbytes();
+        usage_.factors += entry.lu->valid;
     }
-    return next;
+    return *entry.lu;
 }
 
-
-void ConfigurationCache::clear_locked() {
-    factors_.clear();
-    lu_bytes_ = 0;
-    structure_bytes_ = 0;
-    by_key_.clear();
-    sing_lru_.clear();
-    sing_map_.clear();
-    singular_bytes_ = 0;
-    configurations_.clear();
-    alg_bytes_ = 0;
-    detach_dyns_locked();
-    dyn_lru_.clear();
-    dyn_map_.clear();
-    active_bytes_ = 0;
-    alg_dyn_builds_.clear();
-    fields_.clear();
-    passages_.clear();
-    rows_.clear();
-}
-
-void ConfigurationCache::clear() {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    clear_locked();
-    counters_.clears.fetch_add(1, std::memory_order_relaxed);           // cache_stats()['clears']
-}
-
-void ConfigurationCache::trim() {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
-    limit_algebraic_locked(budget);
-    if (alg_bytes_ > budget) {
-        clear_locked();
-        counters_.trims.fetch_add(1, std::memory_order_relaxed);
+const ReduceStruct& FactorStore::structure(const CompiledNet& net, const ConfigKey& states, const Matrix& G) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    Entry& entry = entries_[states];
+    if (!entry.structure) {
+        entry.structure = compute_reduce_struct(net, G, states);
+        usage_.structure_bytes += entry.structure->nbytes();
+        ++usage_.structures;
     }
+    return *entry.structure;
 }
 
-ConfigurationCache::StatsSnapshot ConfigurationCache::stats_snapshot() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    StatsSnapshot s;
-    s.configs = configurations_.size();
-    s.dyn_count = dyn_map_.size();
-    s.factor_count = factors_.size();
-    for (const auto& [fk, ent] : factors_) {
-        (void)fk;
-        if (ent.has_lu && ent.lu.valid) ++s.lu_count;
-        if (ent.has_red) ++s.struct_count;
-    }
-    s.alg_bytes = alg_bytes_;
-    s.active_bytes = active_bytes_;
-    s.lu_bytes = lu_bytes_;
-    s.structure_bytes = structure_bytes_;
-    return s;
-}
-
-void ConfigurationCache::clear_dyns() {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    detach_dyns_locked();
-    dyn_lru_.clear();
-    dyn_map_.clear();
-    active_bytes_ = 0;
-}
-
-size_t ConfigurationCache::config_count() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    return configurations_.size();
-}
-
-size_t ConfigurationCache::dyn_count() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    return dyn_map_.size();
-}
-
-size_t ConfigurationCache::factor_count() const {
-    std::shared_lock<std::shared_mutex> lk(mtx_);
-    return factors_.size();
-}
-
-FactorEntry& ConfigurationCache::get_or_build_lu_locked(const ConfigKey& fkey, const Matrix& G) {
-    auto& ent = factors_[fkey];
-    if (!ent.has_lu) {
-        ent.lu = factorize_lu(G);
-        ent.has_lu = true;
-        if (ent.lu.valid) {
-            ent.lu_bytes = ent.lu.colLU.size() * sizeof(double) +
-                           ent.lu.ipiv.size() * sizeof(int64_t) +
-                           (ent.lu.dr.size() + ent.lu.dc.size()) * sizeof(double) +
-                           ent.lu.G2.nbytes();
-            lu_bytes_ += ent.lu_bytes;
-        }
-    }
-    return ent;
-}
-
-const ReduceStruct& ConfigurationCache::get_or_build_struct_locked(
-    const ConfigKey& fkey, const Matrix& G, const ConfigKey& key) {
-    auto& ent = factors_[fkey];
-    if (!ent.has_red) {
-        ent.red = compute_reduce_struct(*net_, G, key);
-        ent.has_red = true;
-        ent.struct_bytes = ent.red.nbytes();
-        structure_bytes_ += ent.struct_bytes;
-    }
-    return ent.red;
-}
-
-void ConfigurationCache::limit_algebraic_locked(size_t budget) {
-    size_t used_meta = lu_bytes_ + structure_bytes_;
-    size_t allowance = (budget > used_meta) ? (budget - used_meta) : 0;
-    while (!sing_lru_.empty() && alg_bytes_ + singular_bytes_ > allowance) {
-        auto it = sing_lru_.begin();
-        size_t sz = it->second.second;
-        sing_map_.erase(it->first);
-        sing_lru_.erase(it);
-        singular_bytes_ -= sz;
-    }
-}
-
-void ConfigurationCache::evict_dyn_locked(int32_t keep) {
-    size_t budget = static_cast<size_t>(std::max(0.0, opts_.cache_mb * 1048576.0));
-    // resident accounting: bytes charged at insertion plus the tables the cached Dyns built since
-    auto collect = [&]() {
-        const int64_t g = dyn_grown_->exchange(0, std::memory_order_relaxed);
-        const int64_t a = static_cast<int64_t>(active_bytes_) + g;
-        active_bytes_ = static_cast<size_t>(std::max<int64_t>(a, 0));
-    };
-    collect();
-    while (active_bytes_ > budget && dyn_lru_.size() > 1) {
-        auto it = dyn_lru_.begin();
-        if (it->first == keep) {
-            dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it);
-            continue;
-        }
-        const std::shared_ptr<Dyn>& dv = it->second;
-        {
-            std::lock_guard<std::mutex> lk(dv->sink_mtx);
-            dv->sink.reset();
-        }
-        const size_t nb = dv->resident_bytes();
-        dyn_map_.erase(it->first);
-        dyn_lru_.erase(it);
-        active_bytes_ = (active_bytes_ > nb) ? (active_bytes_ - nb) : 0;
-        collect();
-        counters_.dyn_evicted.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
-void ConfigurationCache::detach_dyns_locked() {
-    for (auto& ent : dyn_lru_) {
-        std::lock_guard<std::mutex> lk(ent.second->sink_mtx);
-        ent.second->sink.reset();
-    }
-    dyn_grown_->store(0, std::memory_order_relaxed);
+FactorStore::Usage FactorStore::usage() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    Usage out = usage_;
+    out.entries = entries_.size();
+    return out;
 }
 
 // The equations G w = rhs [z; e] of configuration key: the network's with the branch rows of the switches and diodes in their states
@@ -478,9 +325,9 @@ std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shar
     return a;
 }
 
-std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey& key, int32_t uid) {
+std::shared_ptr<const Alg> build_configuration(const CompiledNet& net, const ConfigKey& key, int32_t id, bool reduce,
+                                               const std::vector<TriggerDef>& triggers, FactorStore& factors) {
     timers::Scoped tm_(timers::ALG_BUILD);
-    const CompiledNet& net = *net_;
     Matrix G, rhs, W;
     assemble(net, key, G, rhs);
     ConfigKey states;
@@ -488,11 +335,11 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
 
     auto a = std::make_shared<Alg>();
     a->key = key;
-    a->id = uid;
+    a->id = id;
     const LUFactor* lu = nullptr;
     {
         timers::Scoped tm_lu(timers::ALG_LU);
-        lu = &get_or_build_lu_locked(states, G).lu;
+        lu = &factors.lu(states, G);
     }
     bool solved = false;
     if (lu->valid) {
@@ -501,8 +348,8 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
     }
     if (!solved && !certified_solve(net, key, G, rhs, W, a->rcond)) {
         timers::Scoped tm_rd(timers::ALG_REDUCE);
-        if (!opts_.reduce) diagnose_singular(net, G, key);
-        const ReduceStruct& structure = get_or_build_struct_locked(states, G, key);
+        if (!reduce) diagnose_singular(net, G, key);
+        const ReduceStruct& structure = factors.structure(net, states, G);
         const PairMatrix K = constraint_rows(net, structure, rhs);
         Matrix reduced = G;
         reduce_configuration(net, key, structure, K.hi, G, reduced, rhs);
@@ -518,169 +365,14 @@ std::shared_ptr<const Alg> ConfigurationCache::build_alg_locked(const ConfigKey&
     }
     timers::Scoped tm_ss(timers::ALG_SSR);
     state_space_rows(net, W, *a);
-    complete(net, *a, triggers_);
+    complete(net, *a, triggers);
     return a;
 }
 
-std::shared_ptr<const Alg> ConfigurationCache::lookup(const ConfigKey& key) {
-    return lookup_impl(key, SingularPolicy::Raise);
-}
-
-std::shared_ptr<const Alg> ConfigurationCache::lookup_candidate(const ConfigKey& key) {
-    return lookup_impl(key, SingularPolicy::ReturnNull);
-}
-
-std::shared_ptr<const Alg> ConfigurationCache::lookup_impl(const ConfigKey& key, SingularPolicy policy) {
-    {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        auto it = by_key_.find(key);
-        if (it != by_key_.end()) return it->second;
-    }
-
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    auto it = by_key_.find(key);
-    if (it != by_key_.end()) return it->second;
-
-    size_t budget = static_cast<size_t>(std::max(0.0, opts_.alg_mb * 1048576.0));
-    auto sit = sing_map_.find(key);
-    if (sit != sing_map_.end()) {
-        sing_lru_.splice(sing_lru_.end(), sing_lru_, sit->second);
-        if (policy == SingularPolicy::ReturnNull) return nullptr;
-        throw PwlException(PWL_ERR_SINGULAR, sit->second->second.first);
-    }
-
-    auto t0 = std::chrono::steady_clock::now();
-    std::shared_ptr<const Alg> alg;
-    if (next_uid_ == std::numeric_limits<int32_t>::max()) {
-        throw PwlException(PWL_ERR_INTERNAL, "configuration numbers exhausted (2^31 configurations built)");
-    }
-    try {
-        alg = build_alg_locked(key, next_uid_++);
-    } catch (const PwlException& e) {
-        if (e.info.status == PWL_ERR_SINGULAR) {
-            size_t sz = 256 + 8 * key.size() + e.info.message.size();
-            sing_lru_.push_back({key, {e.info.message, sz}});
-            auto lrit = std::prev(sing_lru_.end());
-            sing_map_[lrit->first] = lrit;
-            singular_bytes_ += sz;
-            limit_algebraic_locked(budget);
-            if (policy == SingularPolicy::ReturnNull) return nullptr;
-        } else {
-            limit_algebraic_locked(budget);
-        }
-        throw;
-    } catch (...) {
-        limit_algebraic_locked(budget);
-        throw;
-    }
-    auto t1 = std::chrono::steady_clock::now();
-
-    by_key_[key] = alg;
-    configurations_.push_back(alg);
-    alg_bytes_ += alg->nbytes;
-    limit_algebraic_locked(budget);
-    counters_.n_alg.fetch_add(1, std::memory_order_relaxed);
-    counters_.t_alg_ns.fetch_add(
-        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
-        std::memory_order_relaxed);
-    return alg;
-}
-
-PreciseRows ConfigurationCache::precise_rows(const Alg& alg) {
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    return precise_rows_locked(alg);
-}
-
-const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
-    std::lock_guard<std::mutex> lk(alg.tier_mtx);
-    if (!alg.tiers) alg.tiers = build_step_tiers(*net_, alg, d0, opts_);
-    return *alg.tiers;
-}
-
-std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {
-    {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        const auto it = fields_.find(alg.id);
-        if (it != fields_.end()) return it->second;
-    }
-    std::shared_ptr<const PairOperator> generator;
-    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg, opts_))) generator = precise_rows(alg).generator;
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    fields_[alg.id] = generator;
-    return generator;
-}
-
-std::shared_ptr<const Passage> ConfigurationCache::passage(const Alg& alg, double tolerance) {
-    {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        const auto it = passages_.find(alg.id);
-        if (it != passages_.end() && it->second.tolerance == tolerance) return it->second.passage;
-    }
-    std::shared_ptr<const Passage> passage;
-    // the norm bounds the rates; their computation is left to the configurations it does not decide
-    if (opts_.precision != PRECISION_FAST && alg.norm * tolerance > 1.0) {
-        alg.ensure_eigvals();
-        if (alg.eig_rho * tolerance > 1.0) passage = make_passage(*net_, alg, precise_rows(alg), tolerance);
-    }
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    if (passage) alg_bytes_ += passage->nbytes();
-    passages_[alg.id] = PassageDecision{tolerance, passage};
-    return passage;
-}
-
-PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
-    // computed once per configuration (a function of the configuration and the stamps only), charged to the
-    // algebraic budget like the configuration
-    const auto it = rows_.find(alg.id);
-    if (it != rows_.end()) return it->second;
+PreciseRows exact_rows(const CompiledNet& net, const Alg& a) {
     Matrix G, rhs;
-    assemble(*net_, alg.key, G, rhs);
-    const PreciseRows rows = physical_rows(*net_, alg, G, rhs);
-    alg_bytes_ += rows.nbytes();
-    rows_.emplace(alg.id, rows);
-    return rows;
-}
-
-std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
-    if (alg->solved) return dynamics(alg->solved);
-    timers::Scoped tm_(timers::DYN_LOOKUP);
-
-    {
-        std::shared_lock<std::shared_mutex> lk(mtx_);
-        auto it = dyn_map_.find(alg->id);
-        if (it != dyn_map_.end()) {
-            // Note: we avoid mutating list under shared_lock; fast read path without contention
-            return it->second->second;
-        }
-    }
-
-    std::unique_lock<std::shared_mutex> lk(mtx_);
-    auto it = dyn_map_.find(alg->id);
-    if (it != dyn_map_.end()) {
-        dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it->second);
-        return it->second->second;
-    }
-
-    auto t0 = std::chrono::steady_clock::now();
-    timers::Scoped tm_b(timers::DYN_BUILD);
-    auto d = build_propagator(*net_, alg, opts_, triggers_, [&] { return precise_rows_locked(*alg); });
-
-    int32_t& bcnt = alg_dyn_builds_[alg->id];
-    if (bcnt > 0) counters_.dyn_rebuilt.fetch_add(1, std::memory_order_relaxed);
-    ++bcnt;
-
-    d->sink = dyn_grown_;
-    dyn_lru_.push_back({alg->id, d});
-    dyn_map_[alg->id] = std::prev(dyn_lru_.end());
-    active_bytes_ += d->resident_bytes();
-    evict_dyn_locked(alg->id);
-
-    auto t1 = std::chrono::steady_clock::now();
-    counters_.n_dyn.fetch_add(1, std::memory_order_relaxed);
-    counters_.t_dyn_ns.fetch_add(
-        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
-        std::memory_order_relaxed);
-    return d;
+    assemble(net, a.key, G, rhs);
+    return physical_rows(net, a, G, rhs);
 }
 
 } // namespace pwlsim

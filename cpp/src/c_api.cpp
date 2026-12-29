@@ -1,6 +1,6 @@
 #include "pwlsim/c_api.h"
 #include "pwlsim/blas_lapack.hpp"
-#include "pwlsim/config.hpp"
+#include "pwlsim/cache.hpp"
 #include "pwlsim/dd.hpp"
 #include "pwlsim/discrete.hpp"
 #include "pwlsim/events.hpp"
@@ -1145,7 +1145,7 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
     write_json_num(os, megabytes(s.alg_bytes));
     os << ",\"dyn\":" << s.dyn_count << ",\"dyn_mb\":";
     write_json_num(os, megabytes(s.active_bytes));
-    os << ",\"lu\":" << s.factor_count << ",\"cache_mb\":";
+    os << ",\"lu\":" << s.factors.entries << ",\"cache_mb\":";
     write_json_num(os, options.cache_mb);
     os << ",\"alg_budget_mb\":";
     write_json_num(os, options.alg_mb);
@@ -1155,12 +1155,12 @@ int32_t pwl_engine_cache_stats_json(PwlEngineHandle* eng, const char** out_json)
        << ",\"clears\":" << counters.clears
        << ",\"configs_built\":" << counters.n_alg
        << ",\"payload_bytes\":{\"algebraic\":" << s.alg_bytes
-       << ",\"lu\":" << s.lu_bytes
-       << ",\"reduction\":" << s.structure_bytes
+       << ",\"lu\":" << s.factors.lu_bytes
+       << ",\"reduction\":" << s.factors.structure_bytes
        << ",\"active\":" << s.active_bytes << "}"
        << ",\"payload_entries\":{\"algebraic\":" << s.configs
-       << ",\"lu\":" << s.lu_count
-       << ",\"reduction\":" << s.struct_count << "}"
+       << ",\"lu\":" << s.factors.factors
+       << ",\"reduction\":" << s.factors.structures << "}"
        << "}";
     eng->cache_json = os.str();
     if (out_json) *out_json = eng->cache_json.c_str();

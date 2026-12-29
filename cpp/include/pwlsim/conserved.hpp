@@ -1,7 +1,7 @@
 #pragma once
 // The quantities that a periodic orbit conserves (charges of isolated node groups, fluxes of loops of inductors, circulating
 // registers), what the Newton steps of a solve hold of them, and the residual that is left beside them
-#include "pwlsim/config.hpp"
+#include "pwlsim/cache.hpp"
 
 #include <map>
 #include <string>

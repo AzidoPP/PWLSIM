@@ -38,7 +38,7 @@
 // active elements, a pair whose port resistance is negative or undetermined, or that rests on its threshold, is checked
 // for the other mode: a second consistent configuration with another trajectory is a NonUniqueConfigError.
 
-#include "pwlsim/config.hpp"
+#include "pwlsim/cache.hpp"
 #include "pwlsim/mna.hpp"
 #include "pwlsim/precise_flow.hpp"
 #include "pwlsim/types.hpp"

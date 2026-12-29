@@ -225,15 +225,6 @@ struct ReduceStruct {
     size_t nbytes() const;
 };
 
-struct FactorEntry {
-    LUFactor lu;
-    ReduceStruct red;
-    bool has_lu = false;
-    bool has_red = false;
-    size_t lu_bytes = 0;
-    size_t struct_bytes = 0;
-};
-
 // The constraints C' x + c' u = 0 of a configuration, normalized in the energy metric (empty: none)
 struct NormCons {
     Matrix x; // r x n
