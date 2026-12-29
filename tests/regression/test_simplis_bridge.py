@@ -76,13 +76,12 @@ def part_a():
         if "e" in s:
             assert len(s.split("e")[1].lstrip("+-")) <= 2, s
         check("fnum(%r) round trip" % x, float(s), x, atol=0.0)
-    for bad in (math.inf, math.nan, 1e100):
+    for bad in (math.inf, math.nan, 1e100, 1e-120):
         try:
             SB.fnum(bad)
             raise AssertionError("fnum(%r) accepted" % bad)
         except SB.ExportError:
             pass
-    check("fnum(1e-120) -> 0", float(SB.fnum(1e-120)), 0.0, atol=0.0)
 
     print("A2 VPWLR diode model reproduces both pwlsim branches")
     for vf, ron, roff in ((12.49, 11.29, 6e8), (0.85, 0.0, 1e9), (0.0, 1e-3, 1e9), (0.7, 0.05, 1e8)):

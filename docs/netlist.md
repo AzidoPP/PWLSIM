@@ -151,14 +151,14 @@ Deck(b, **kw)
   .write(path)  .node_column(node)  .column_aliases(node)  .summary()
 diode_vpwlr(vf, ron, roff, r_min=1e-06, r_max=1000000000000.0);  consistent_start(ckt, T, gates=None, x0=None, sim=None, want_result=False, precision=None);  schedule_intervals(gates, T, gate_names)
 Modulator()
-  .gates()
+  .gates()  .ctrl  .gain
 PWM(T, duty, hi='g1', lo='g2', dead=0.0, phase=0.0, ctrl='duty', hyst=1e-09, hyst_comp=True)
-  .gates()  .emit(b, ac=False, step=None)
+  .gates()  .emit(b, ac=False, step=None, sine=None)
 PhaseShift(T, phi, names=('g1', 'g2', 'g3', 'g4'), dead=0.0, ctrl='phi', hyst=1e-09, hyst_comp=True)
-  .gates()  .emit(b, ac=False, step=None)
+  .gates()  .emit(b, ac=False, step=None, sine=None)
 VCO(f, names=('g1', 'g2', 'g3', 'g4'), dead=0.0, f_scale=None, bridge='full', ctrl='f', v_pp=1.0, c_osc=1e-09)
-  .gates()  .emit(b, ac=False, step=None)
-export(ckt, T=None, gates=None, analysis='pop', *, sim=None, modulator=None, x0=None, title=None, pop=None, tran=None, ac=None, ac_input=None, step=None, npt=None, options=None, r_min=1e-06, r_max=1000000000000.0, tau_model='charge', xf_sense=True, t_trig=0.0, hyst_v=None, line=None, probes=None, probe_ic=None, prints='all', cap_networks=None, project=True, precision=None);
+  .gates()  .emit(b, ac=False, step=None, sine=None)
+export(ckt, T=None, gates=None, analysis='pop', *, sim=None, modulator=None, x0=None, title=None, pop=None, tran=None, ac=None, ac_input=None, step=None, sine=None, npt=None, options=None, r_min=1e-06, r_max=1000000000000.0, tau_model='charge', xf_sense=True, t_trig=0.0, hyst_v=None, line=None, probes=None, probe_ic=None, prints='all', cap_networks=None, project=True, precision=None);
 read_table(path);  read_init(path);  read_err(path);  read_dbg(path);  read_log(path)
 Waves(deck, tab, t_offset=0.0)
   .window(t0=None, t1=None)  .avg(expr, t0=None, t1=None)  .rms(expr, t0=None, t1=None)  .power(element, t0=None, t1=None)  .peak(expr, t0=None, t1=None)  .at(expr, times)  .probe(name)  .probe_avg(name, t0=None, t1=None, snap=1e-12)
@@ -183,8 +183,9 @@ simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None, t_s
 - `diode_vpwlr`: VPWLR two-segment model of pwlsim's diode: off `i = v / r_off`, on `i = (v - v_F) / r_on`.
 - `consistent_start`: pwlsim's projected start state (`Result.x0` of a 1e-9 T transient) of `x0`; `export`, `cross_check`, `step_compare` and `consistent_start` build their `Simulator` with `precision` (else that of the `sim` given, else `PWLSIM_PRECISION`, else `InputError`).
 - `schedule_intervals`: `{gate: 'const0' | 'const1' | [(t_on, width), ...]}` with pwlsim's own reading of the schedule (intervals modulo T, edges within 1e-12 T snapped together).
-- `Modulator`: base class: `emit(b, ac, step)` -> `dict(gates={gate: node}, trigger, t_trig, ctrl, period=T, notes)`; the deck's one POP trigger is `trigger` (a comparator of the modulator) or a comparator on the 0/5 V node `trigger_node`, and a clock of its own when fixed-time gates run beside the modulator (not beside a `VCO`).
-- `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`; `V` / `I` sources are written as DC values: a time-varying source, a block, a carrier or a discrete element of the circuit raises `ExportError` naming it.
+- `Modulator`: base class: `emit(b, ac, step, sine)` writes its cards into the `DeckBuilder` `b` and returns `dict(gates={gate: node}, trigger, t_trig, ctrl, notes)`; `ctrl` names its control input, `gain` is its variable per volt; the deck's one POP trigger is `trigger` (a comparator of the modulator) or a comparator on the 0/5 V node `trigger_node`, and a clock of its own when fixed-time gates run beside the modulator (not beside a `VCO`).
+- `export`: pwlsim circuit + gate schedule (or modulator) -> `Deck`; `V` / `I` sources are written as DC values: a time-varying source, a block, a carrier or a discrete element of the circuit raises `ExportError` naming it. An input (the control of the modulator or a `V` source) takes an AC source (`ac_input`), a step (`step`) or a sine (`sine=dict(input=, amplitude=, frequency=)`) in series; an unknown input is refused. A nonzero value below `1e-99` is refused, a computed start state below it is 0.
+- `Deck`: `cards` is the `pwlx.simplis.cards.DeckBuilder` that holds the cards; `text` and `sha256` are made from it when first read.
 - `read_table`: SIMPLIS text table (.t2 transient / POP, .f2 AC) -> `dict(kind, names, data (npts x nvars+1), header)`.
 - `read_init`: 'State of Exit' file (.init) -> `{'V(C1)': float, 'I(L1)': float, 'S1': 'OPEN', '!RD1': 1, ...}` (17 digits).
 - `Waves`: time-domain table (.t2 of TRAN or POP) with pwlsim-name access; `power(element)`: passive convention, `XF` sums over windings; `at(expr, times)`: linear interpolation.

@@ -328,13 +328,12 @@ def part_a():
     for what, ckt_, gates_ in (("the modulator alone", psfb(), {}), ("a scheduled gate", extra, {"gx": [(0.0, 0.5 * TB)]}),
                                ("a constant gate", extra, {"gx": 1}), ("an unscheduled gate", extra, {})):
         d = SB.export(ckt_, TB, gates_, "pop", modulator=ps)
-        first = [q.split()[0] for q in d.text.splitlines() if q.split()]
-        refs = [n for n in first if n.startswith("VPOPREF")]
+        first = [card[0] for card in d.cards.cards]
         trigs = [n for n in first if n.startswith("!DPOPTRIG")]
-        check_true("%s: one POPREF source and one trigger, the .POP gate" % what,
-                   len(refs) == 1 and trigs == [d.trigger], "%s %s %s" % (refs, trigs, d.trigger))
+        check_true("%s: one trigger, the .POP gate" % what, trigs == [d.trigger], "%s %s" % (trigs, d.trigger))
+        check_true("%s: every device name once" % what, len(first) == len({n.lower() for n in first}))
     d = SB.export(extra, TB, {"gx": 1}, "tran", modulator=ps, tran=dict(t_stop=2 * TB))
-    check_true("a transient deck has no POP trigger", "POPTRIG" not in d.text and "POPREF" not in d.text)
+    check_true("a transient deck has no POP trigger", "POPTRIG" not in d.text)
 
     print("A13 the pwlsim studies of a line source give a driven source its law back")
     law = P.Sine(1.0, 1.0 / TB, offset=24.0)

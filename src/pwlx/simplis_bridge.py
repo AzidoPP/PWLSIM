@@ -40,6 +40,8 @@ import subprocess
 import tempfile
 import time
 import warnings
+from functools import cached_property
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -47,29 +49,20 @@ from pwlsim.constants import PACKAGE_VERSION as __version__  # noqa: E402  (the 
 from pwlsim.netlist import _compile_gates, parse_linear_terms
 from pwlx.analysis._common import restored
 from pwlx.netlist.export_common import unwritable
+from pwlx.simplis.cards import (R_MAX_DEFAULT, R_MIN_DEFAULT, SMALLEST, DeckBuilder, ExportError, SimplisError, fnum,
+                                sanitize, table)
 
 # run() defaults that a sweep can change for all runs it makes (e.g. RUN_DEFAULTS['keep_tables'] = False)
 RUN_DEFAULTS = dict(keep_tables=True)
 POP_CONVERGENCE_RANGE = (1e-14, 1e-6)   # '.POP ... CONVERGENCE=c' accepted by 8.40 (outside: error 1050; 0: 1049)
 CLAIM_FILE = "simplis_bridge.claim"     # marker that claims a run directory for one run() call (O_EXCL)
 LOGIC_V = 5.0                 # logic high level of every generated gate / control signal
-R_MIN_DEFAULT = 1e-6          # floor for r_on = 0 (SIMPLIS needs RON / slopes > 0)
-R_MAX_DEFAULT = 1e12          # ceiling for r_off = inf
 R_OPEN = 1e15                 # open state of the switch of an emulated tau diode (R_off is a separate resistor)
-_LINE_MAX = 150               # SIMPLIS: lines <= 160 characters, fields <= 80
 
 
 # =============================================================================================================
 # errors
 # =============================================================================================================
-class SimplisError(Exception):
-    """base class of the bridge's errors"""
-
-
-class ExportError(SimplisError):
-    """a circuit / schedule that cannot be translated"""
-
-
 class SolverError(SimplisError):
     """the solver failed (syntax error, POP failure, timeout ...); .run holds the SimplisRun with the messages"""
 
@@ -105,191 +98,32 @@ def available(exe=None):
 
 
 # =============================================================================================================
-# formatting
-# =============================================================================================================
-def fnum(x):
-    """SIMPLIS floating-point entry: shortest round-trip repr, exponent of at most two digits, no leading '+'."""
-    x = float(x)
-    if not math.isfinite(x):
-        raise ExportError("non-finite number %r cannot be written to a SIMPLIS deck" % x)
-    if x == 0.0 or abs(x) < 1e-99:
-        return "0"
-    if abs(x) >= 1e100:
-        raise ExportError("number %r too large for a SIMPLIS deck (exponent > 2 digits)" % x)
-    s = repr(x)
-    if "e" in s:
-        m, e = s.split("e")
-        if m.endswith(".0"):
-            m = m[:-2]
-        s = "%se%s%02d" % (m, "-" if int(e) < 0 else "+", abs(int(e)))
-    elif s.endswith(".0"):
-        s = s[:-2]
-    return s
-
-
-def _wrap(fields):
-    """join fields into lines <= _LINE_MAX characters with '+' continuation lines"""
-    lines, cur = [], ""
-    for f in fields:
-        f = str(f)
-        if len(f) > 80:
-            raise ExportError("SIMPLIS field longer than 80 characters: %r" % f)
-        if not cur:
-            cur = f
-        elif len(cur) + 1 + len(f) <= _LINE_MAX:
-            cur += " " + f
-        else:
-            lines.append(cur)
-            cur = "+ " + f
-    if cur:
-        lines.append(cur)
-    return "\n".join(lines)
-
-
-def _sanitize(name):
-    s = re.sub(r"[^A-Za-z0-9_]", "_", str(name))
-    return s or "x"
-
-
-# =============================================================================================================
-# deck builder: names, nodes, lines
-# =============================================================================================================
-class _Builder(object):
-    """collects device / model / control lines and keeps the name maps unique"""
-
-    def __init__(self, title):
-        self.title = title.replace("\n", " ")[:150]
-        self.lines = []           # device lines (and comments)
-        self.models = []          # .MODEL statements
-        self.models_key = {}      # parameter tuple -> model name (dedupe)
-        self.controls = []        # .OPTIONS / .PRINT / analyses (written first)
-        self.used_dev = set()     # lower-case full device names
-        self.used_mod = set()
-        self.node_num = {"0": 0}  # node key -> integer
-        self.physical_nodes = set()
-        self.aux_keys = {}
-        self.num_node = {0: "0"}
-        self.alias = {}           # node key -> NODE_MAP alias
-        self.used_alias = set()
-        self.next_node = 1
-        self.src_nodes = {}       # control / line input source device -> (n+, n-) integers
-
-    # ---- nodes
-    def node(self, key, alias=None):
-        """integer of node `key` (pwlsim node name or internal key); creates it with an optional alias"""
-        key = str(key)
-        if key.lower() in ("0", "gnd"):
-            return 0
-        if key not in self.node_num:
-            n = self.next_node
-            self.next_node += 1
-            self.node_num[key] = n
-            self.num_node[n] = key
-            if alias is not None:
-                a = _sanitize(alias)
-                if not re.search(r"[A-Za-z]", a):
-                    a = "N" + a
-                base, k = a, 2
-                while a.lower() in self.used_alias:
-                    a = "%s_%d" % (base, k)
-                    k += 1
-                self.used_alias.add(a.lower())
-                self.alias[key] = a
-        return self.node_num[key]
-
-    def auxiliary(self, name, alias=None):
-        """Allocate a control-network node in a namespace disjoint from circuit terminals."""
-        if name not in self.aux_keys:
-            key = name
-            while key in self.physical_nodes or key in self.node_num:
-                key = "~" + key
-            self.aux_keys[name] = key
-        return self.node(self.aux_keys[name], alias)
-
-    def internal(self, hint):
-        """a new internal node (no alias)"""
-        key = "~%s~%d" % (hint, self.next_node)
-        return self.auxiliary(key)
-
-    # ---- devices / models
-    def dev(self, kw, name):
-        """unique SIMPLIS device name for keyword kw ('R', 'L', 'C', 'V', 'I', 'E', 'G', 'H', 'F', 'S', 'Q', '!R',
-        '!C', '!T', '!D') and pwlsim name `name`: names that already start with a one-letter keyword keep it, with
-        the keyword letter upper-cased -- SIMPLIS prints every device name with its keyword part upper-cased and
-        the rest as written ('vin' -> I(Vin), '!rd1' -> I(!Rd1)), so the
-        deck names then equal the names in the .t2 / .init files"""
-        base = _sanitize(name)
-        if len(kw) == 1 and base[:1].upper() == kw.upper() and len(base) > 1:
-            full = kw.upper() + base[1:]
-        else:
-            full = kw + base
-        if len(full) > 60:
-            full = full[:48] + "_" + hashlib.md5(full.encode()).hexdigest()[:8]
-        cand, k = full, 2
-        while cand.lower() in self.used_dev:
-            cand = "%s_%d" % (full, k)
-            k += 1
-        self.used_dev.add(cand.lower())
-        return cand
-
-    def model(self, mtype, params, hint="M"):
-        """.MODEL line (deduplicated by type + parameters); returns the model name"""
-        items = tuple((k, params[k]) for k in params)
-        key = (mtype, tuple((k, fnum(v) if isinstance(v, (int, float, np.floating)) and not isinstance(v, bool)
-                             else str(v)) for k, v in items))
-        if key in self.models_key:
-            return self.models_key[key]
-        base = "M" + _sanitize(hint)
-        name, k = base, 2
-        while name.lower() in self.used_mod:
-            name = "%s_%d" % (base, k)
-            k += 1
-        self.used_mod.add(name.lower())
-        fields = [".MODEL", name, mtype]
-        for kk, vv in key[1]:
-            fields.append("%s=%s" % (kk, vv))
-        self.models.append(_wrap(fields))
-        self.models_key[key] = name
-        return name
-
-    def add(self, *fields):
-        self.lines.append(_wrap([str(f) for f in fields]))
-
-    def comment(self, text):
-        for ln in str(text).splitlines():
-            self.lines.append("* " + ln)
-
-    def text(self):
-        out = [self.title if self.title.startswith("*") else "* " + self.title]
-        out += self.controls
-        for k in sorted(self.alias, key=lambda q: self.node_num[q]):
-            out.append(".NODE_MAP %s %d" % (self.alias[k], self.node_num[k]))
-        out += self.lines
-        out += self.models
-        out.append(".END")
-        return "\n".join(out) + "\n"
-
-
-# =============================================================================================================
 # Deck
 # =============================================================================================================
 class Deck(object):
     """an exported SIMPLIS deck plus everything needed to read its results under the pwlsim names.
 
-    Attributes: text, sha256, T (nominal period), t_trig (pwlsim time of the POP trigger, the time origin of the POP
-    waveforms), analyses, node_num / num_node / alias (pwlsim node <-> integer <-> .NODE_MAP alias), dev (pwlsim
-    element -> SIMPLIS device), el (pwlsim element -> dict(kind, n1, n2, ...)), xf_sense (winding output -> sense
-    source), ctrl (control inputs: name -> dict(node, dc, source, gain, unit)), ac_input, trigger (gate name),
-    notes (model differences of this deck), params (export arguments)."""
+    Attributes: cards (the DeckBuilder), text and sha256 (made from the cards when first read), T (nominal period),
+    t_trig (pwlsim time of the POP trigger, the time origin of the POP waveforms), analyses, node_num / num_node /
+    alias (pwlsim node <-> integer <-> .NODE_MAP alias), dev (pwlsim element -> SIMPLIS device), el (pwlsim element ->
+    dict(kind, n1, n2, ...)), xf_sense (winding output -> sense source), ctrl (inputs: name -> dict(node, nodes = the
+    terminals of the driving source, dc, source, gain, unit)), ac_input, trigger (gate name), notes (model differences
+    of this deck), params (export arguments)."""
 
     def __init__(self, b, **kw):
-        self.text = b.text()
-        self.sha256 = hashlib.sha256(self.text.encode("ascii", "replace")).hexdigest()
-        self.node_num = dict(b.node_num)
-        self.num_node = dict(b.num_node)
-        self.alias = dict(b.alias)
+        self.cards = b
+        self.node_num, self.alias = b.node_num, b.alias
+        self.num_node = {n: key for key, n in b.node_num.items()}
         for k, v in kw.items():
             setattr(self, k, v)
+
+    @cached_property
+    def text(self):
+        return self.cards.text()
+
+    @cached_property
+    def sha256(self):
+        return hashlib.sha256(self.text.encode("ascii", "replace")).hexdigest()
 
     def write(self, path):
         with open(path, "w", encoding="ascii", errors="replace", newline="\n") as fh:
@@ -320,25 +154,25 @@ class Deck(object):
     def summary(self):
         return dict(sha256=self.sha256, T=self.T, t_trig=self.t_trig, analyses=self.analyses,
                     n_nodes=len(self.node_num) - 1, n_devices=len(self.dev), notes=list(self.notes),
-                    trigger=self.trigger, ctrl={k: {kk: vv for kk, vv in v.items() if kk != "lines"}
-                                                for k, v in self.ctrl.items()})
+                    trigger=self.trigger, ctrl={k: dict(v) for k, v in self.ctrl.items()})
 
 
 # =============================================================================================================
 # element translation
 # =============================================================================================================
-def _state_value(x0, names, key, default):
-    """value of state `key` in x0 (vector over names, or dict), else default"""
-    if x0 is None:
-        return default
+def _computed(x):
+    """a computed number (a start state, an average) below the smallest magnitude of the tool is its 0"""
+    return 0.0 if abs(x) < SMALLEST else float(x)
+
+
+def _start_value(x0, names, key, default):
+    """start value of the state `key` from x0 (vector over names, or dict), else default"""
     if isinstance(x0, dict):
-        v = x0.get(key, default)
-        return None if v is None else float(v)
-    try:
-        i = names.index(key)
-    except ValueError:
-        return default
-    return float(x0[i])
+        value = x0.get(key)
+    else:
+        value = x0[names.index(key)] if x0 is not None and key in names else None
+    value = default if value is None else value
+    return None if value is None else _computed(value)
 
 
 def _cq_v_of_q(qv, q):
@@ -373,224 +207,211 @@ def diode_vpwlr(vf, ron, roff, r_min=R_MIN_DEFAULT, r_max=R_MAX_DEFAULT):
     return dict(params=p, v_break=vb, ron=ron, roff=roff)
 
 
-def _emit_circuit(b, ckt, x0, x_names, r_min, r_max, tau_model, xf_sense, hyst_v, notes, gate_node, skip=()):
-    """translate every element of ckt; returns (dev map, element info, xf sense map, tau-diode aux info)"""
-    import pwlsim as P  # noqa: F401  (only for the error classes / naming conventions)
+def _driven_source(b, source, label, node, back, value, ac=False, step=None, sine=None):
+    """an input of a study: the source `source` of `value` volts (with step = (t, delta) a PWL that adds delta at t)
+    from an internal node to `back`, and in series, + at `node`, the source 'AC_<label>' that drives the input: AC of
+    1 V, sine = (amplitude, frequency), else 0 V DC.  Returns its Deck.ctrl entries."""
+    value, mid = float(value), b.internal(label)
+    if step is None:
+        b.add(source, mid, back, "DC", value)
+    else:
+        t, after = float(step[0]), value + float(step[1])
+        b.add(source, mid, back, "PWL", **table([(0.0, value), (t, value), (t, after), (max(10 * t, 1.0), after)]))
+    series = b.dev("V", "AC_" + label)
+    if ac:
+        b.add(series, node, mid, "AC", 1, 0)
+    elif sine is not None:
+        b.add(series, node, mid, "SIN", VOFFSET=0, APEAK=float(sine[0]), FREQ=float(sine[1]), TDELAY=0,
+              OFF_UNTIL_DELAY="NO", DAMP_COEF=0)
+    else:
+        b.add(series, node, mid, "DC", 0)
+    return dict(node=node, nodes=(node, mid), dc=value, source=series)
+
+
+def emit_circuit(b, ckt, gate_node, x0=None, x_names=None, tau_model="charge", xf_sense=True, hyst_v=None, skip=(),
+                 inputs=None):
+    """the cards of every element of ckt but those named in skip.  gate_node: {gate: node}; x0, x_names: start state;
+    inputs: {V source: how _driven_source drives it}.  Returns the maps of a Deck: dev, el, xf_sense, tau_aux, ctrl
+    (of the inputs) and notes."""
+    out = SimpleNamespace(dev={}, el={}, xf_sense={}, tau_aux={}, ctrl={}, notes=[])
+    dev, info, inputs = out.dev, out.el, inputs or {}
     els = [e for e in ckt.elements if e.name not in skip]
-    kmat = {}
-    for e in els:
-        if e.kind == "K":
-            for j, ln in enumerate(e.p["lnames"]):
-                kmat[ln] = float(np.asarray(e.val, float)[j, j])
-    dev, info, sense, aux = {}, {}, {}, {}
-    # nodes first in element order (stable numbering), every pwlsim node gets a .NODE_MAP alias
+    kmat = {ln: float(np.asarray(e.val, float)[j, j]) for e in els if e.kind == "K"
+            for j, ln in enumerate(e.p["lnames"])}
+    # nodes first in element order (stable numbering)
     for e in els:
         if e.kind == "XF":
             for (a, c, _) in e.val:
-                b.node(a, alias=a)
-                b.node(c, alias=c)
+                b.node(a), b.node(c)
         elif e.kind != "K":
-            b.node(e.n1, alias=e.n1)
-            b.node(e.n2, alias=e.n2)
-    nfloor = dict(ron=0, roff=0)
+            b.node(e.n1), b.node(e.n2)
+    raised = lowered = 0
     for e in els:
         k = e.kind
+        if k == "K":
+            info[e.name] = dict(kind="K", lnames=list(e.p["lnames"]))
+            continue
+        if k == "XF":
+            nm = dev[e.name] = b.dev("!T", e.name)
+            fields, turns = [], {}
+            for j, (a, c, N) in enumerate(e.val):
+                na, nc = b.node(a), b.node(c)
+                if xf_sense:
+                    label = "%s_w%d" % (e.name, j)
+                    nx = b.internal(label)
+                    out.xf_sense["%s.w%d" % (e.name, j)] = b.add(b.dev("V", label), na, nx, "DC", 0)
+                    na = nx
+                fields += [na, nc] if N > 0 else [nc, na]
+                fields.append("N%d=%s" % (j + 1, fnum(abs(N))))
+            b.add(nm, "N_WIND=%d" % len(e.val), *fields)
+            info[e.name] = dict(kind="XF", windings=[(a, c, float(N)) for a, c, N in e.val])
+            continue
+        ends = b.node(e.n1), b.node(e.n2)
+        el = info[e.name] = dict(kind=k, n1=e.n1, n2=e.n2)
         if k == "R":
             if e.val == math.inf:
-                info[e.name] = dict(kind="R", n1=e.n1, n2=e.n2, open=True)
-                notes.append("%s: R = inf omitted (open), its current is 0" % e.name)
+                el["open"] = True
+                out.notes.append("%s: R = inf omitted (open), its current is 0" % e.name)
                 continue
-            nm = b.dev("R", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), fnum(e.val))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="R", n1=e.n1, n2=e.n2, R=float(e.val))
+            el["R"] = float(e.val)
+            dev[e.name] = b.add(b.dev("R", e.name), *ends, el["R"])
         elif k == "C":
-            v0 = _state_value(x0, x_names, e.name + ".v", e.p.get("v0", 0.0))
-            nm = b.dev("C", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), fnum(e.val), "IC=" + fnum(v0))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="C", n1=e.n1, n2=e.n2, C=float(e.val))
+            el["C"] = float(e.val)
+            dev[e.name] = b.add(b.dev("C", e.name), *ends, el["C"],
+                                IC=_start_value(x0, x_names, e.name + ".v", e.p.get("v0", 0.0)))
         elif k == "CQ":
             qv = np.asarray(e.val, float)
             if len(qv) == 2:
                 qv = np.array([qv[0], 0.5 * (qv[0] + qv[1]), qv[1]])
             if len(qv) - 1 > 255:
                 raise ExportError("%s: %d PWL segments, SIMPLIS PWLC allows 2..255" % (e.name, len(qv) - 1))
-            q0 = _state_value(x0, x_names, e.name + ".q", None)
-            v0 = e.p.get("v0", 0.0) if q0 is None else _cq_v_of_q(qv, q0)
-            par = {"NSEG": len(qv) - 1}
-            for j, (vk, qk) in enumerate(qv):
-                par["X%d" % j] = vk
-                par["Y%d" % j] = qk
-            mn = b.model("PWLC", par, hint=e.name)
-            nm = b.dev("!C", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), mn, "IC=" + fnum(v0))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="CQ", n1=e.n1, n2=e.n2, qv=qv)
+            q0 = _start_value(x0, x_names, e.name + ".q", None)
+            el["qv"] = qv
+            dev[e.name] = b.add(b.dev("!C", e.name), *ends, b.model("PWLC", e.name, **table(qv)),
+                                IC=_computed(e.p.get("v0", 0.0) if q0 is None else _cq_v_of_q(qv, q0)))
         elif k == "L":
-            Lv = kmat.get(e.name, float(e.val))
-            i0 = _state_value(x0, x_names, e.name + ".i", e.p.get("i0", 0.0))
-            nm = b.dev("L", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), fnum(Lv), "IC=" + fnum(i0))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="L", n1=e.n1, n2=e.n2, L=Lv)
-        elif k == "K":
-            info[e.name] = dict(kind="K", lnames=list(e.p["lnames"]))
-        elif k == "XF":
-            nm = b.dev("!T", e.name)
-            fields = [nm, "N_WIND=%d" % len(e.val)]
-            ws = []
-            for j, (a, c, N) in enumerate(e.val):
-                na = b.node(a)
-                if xf_sense:
-                    sn = b.dev("V", "%s_w%d" % (e.name, j))
-                    nx = b.internal("%s_w%d" % (e.name, j))
-                    b.add(sn, na, nx, "DC", "0")
-                    sense["%s.w%d" % (e.name, j)] = sn
-                    na = nx
-                nc = b.node(c)
-                if N > 0:
-                    fields += [na, nc, "N%d=%s" % (j + 1, fnum(N))]
-                else:
-                    fields += [nc, na, "N%d=%s" % (j + 1, fnum(-N))]
-                ws.append((a, c, float(N)))
-            b.add(*fields)
-            dev[e.name] = nm
-            info[e.name] = dict(kind="XF", windings=ws)
-        elif k == "V":
-            nm = b.dev("V", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), "DC", fnum(e.val))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="V", n1=e.n1, n2=e.n2, value=float(e.val))
-        elif k == "I":
-            nm = b.dev("I", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), "DC", fnum(e.val))
-            dev[e.name] = nm
-            info[e.name] = dict(kind="I", n1=e.n1, n2=e.n2, value=float(e.val))
-        elif k == "SW":
+            el["L"] = kmat.get(e.name, float(e.val))
+            dev[e.name] = b.add(b.dev("L", e.name), *ends, el["L"],
+                                IC=_start_value(x0, x_names, e.name + ".i", e.p.get("i0", 0.0)))
+        elif k in ("V", "I"):
+            el["value"] = float(e.val)
+            nm = dev[e.name] = b.dev(k, e.name)
+            if e.name in inputs:
+                out.ctrl[e.name] = dict(_driven_source(b, nm, e.name, *ends, e.val, **inputs[e.name]), gain=1.0,
+                                        unit="V", variable="line voltage %s" % e.name, line=True)
+            else:
+                b.add(nm, *ends, "DC", el["value"])
+        elif k in ("SW", "D"):
             ron, roff = float(e.p["ron"]), float(e.p["roff"])
-            if ron < r_min:
-                nfloor["ron"] += 1
-            if roff > r_max:
-                nfloor["roff"] += 1
-            mn = b.model("VCSW", dict(RON=max(ron, r_min), ROFF=min(roff, r_max), TH=0.5 * LOGIC_V,
-                                      HYSTWD=0.2 * LOGIC_V, LOGIC="POS"), hint="SW_" + e.name)
-            nm = b.dev("S", e.name)
-            g = gate_node(e.p["gate"])
-            b.add(nm, b.node(e.n1), b.node(e.n2), g, 0, mn, "IC=OPEN")
-            dev[e.name] = nm
-            info[e.name] = dict(kind="SW", n1=e.n1, n2=e.n2, ron=max(ron, r_min), roff=min(roff, r_max),
-                                gate=e.p["gate"])
-        elif k == "D":
-            ron, roff, vf, tau = float(e.p["ron"]), float(e.p["roff"]), float(e.p["vf"]), e.p.get("tau")
-            if ron < r_min:
-                nfloor["ron"] += 1
-            if roff > r_max:
-                nfloor["roff"] += 1
-            if tau is not None and tau_model == "charge":
-                dd = _emit_tau_diode(b, e, x0, x_names, r_min, r_max, hyst_v)
-                dev[e.name] = dd["sense"]
-                aux[e.name] = dd
-                info[e.name] = dict(kind="D", n1=e.n1, n2=e.n2, vf=vf, ron=max(ron, r_min),
-                                    roff=min(roff, r_max), tau=float(tau), model="charge")
+            raised, lowered = raised + (ron < b.r_min), lowered + (roff > b.r_max)
+            el["ron"], el["roff"] = max(ron, b.r_min), min(roff, b.r_max)
+            if k == "SW":
+                el["gate"] = e.p["gate"]
+                model = b.model("VCSW", "SW_" + e.name, RON=el["ron"], ROFF=el["roff"], TH=0.5 * LOGIC_V,
+                                HYSTWD=0.2 * LOGIC_V, LOGIC="POS")
+                dev[e.name] = b.add(b.dev("S", e.name), *ends, gate_node[e.p["gate"]], 0, model, IC="OPEN")
                 continue
-            m = diode_vpwlr(vf, ron, roff, r_min, r_max)
-            mn = b.model("VPWLR", m["params"], hint="D_" + e.name)
-            nm = b.dev("!R", e.name)
-            b.add(nm, b.node(e.n1), b.node(e.n2), mn, "IC=1")
-            dev[e.name] = nm
-            info[e.name] = dict(kind="D", n1=e.n1, n2=e.n2, vf=vf, ron=m["ron"], roff=m["roff"],
-                                tau=(None if tau is None else float(tau)),
-                                model="vpwlr" if tau is None else "vpwlr_no_recovery")
+            tau = e.p.get("tau")
+            el.update(vf=float(e.p["vf"]), tau=None if tau is None else float(tau),
+                      model="vpwlr" if tau is None else "charge" if tau_model == "charge" else "vpwlr_no_recovery")
+            if el["model"] == "charge":
+                q0 = _start_value(x0, x_names, e.name + ".q", e.p.get("q0", 0.0))
+                aux = out.tau_aux[e.name] = _emit_tau_diode(b, e.name, ends, el, q0, hyst_v)
+                dev[e.name] = aux["sense"]
+                out.notes.append("%s: charge-control recovery emulated (tau %.4g s): turn-on at v_ak = V_F + %.3g V, "
+                                 "turn-off at q = -%.3g x tau; R_off switched in the off state only"
+                                 % (e.name, tau, 0.5 * aux["h_v"], 0.5 * aux["h_q"]))
+                continue
+            model = b.model("VPWLR", "D_" + e.name, **diode_vpwlr(el["vf"], ron, roff, b.r_min, b.r_max)["params"])
+            dev[e.name] = b.add(b.dev("!R", e.name), *ends, model, IC=1)
             if tau is not None:
-                notes.append("%s: tau = %.4g s not represented (tau_model='none'): no reverse recovery" % (e.name, tau))
+                out.notes.append("%s: tau = %.4g s not represented (tau_model='none'): no reverse recovery"
+                                 % (e.name, tau))
         else:
             raise ExportError("element %s of kind %s not translated" % (e.name, k))
     # mutual inductances after all inductors exist
     for e in els:
-        if e.kind != "K":
-            continue
-        Lm = np.asarray(e.val, float)
-        ln = e.p["lnames"]
-        for a in range(len(ln)):
-            for c in range(a + 1, len(ln)):
-                if Lm[a, c] != 0.0:
-                    b.lines.append("M-%s-%s %s" % (dev[ln[a]], dev[ln[c]], fnum(Lm[a, c])))
-    if nfloor["ron"]:
-        notes.append("%d switch / diode on-resistances below r_min = %g ohm raised to r_min" % (nfloor["ron"], r_min))
-    if nfloor["roff"]:
-        notes.append("%d off-resistances above r_max = %g ohm lowered to r_max" % (nfloor["roff"], r_max))
-    return dev, info, sense, aux
-
-
-def _print_vars(prints, b, info, dev, sense, aux, probe_info):
-    """SIMPLIS .PRINT variables for a list of pwlsim expressions (node voltages V(n) by number, device currents)"""
-    out = []
-
-    def add(v):
-        if v not in out:
-            out.append(v)
-
-    def node(n):
-        if str(n).lower() not in ("0", "gnd"):
-            add("V(%d)" % b.node(n))
-    for ex in prints:
-        if isinstance(ex, str) and ex.startswith("probe:"):
-            add("V(%d)" % probe_info[ex[6:]]["node"])
-            continue
-        if isinstance(ex, str) and (ex.startswith("V(") or ex.startswith("I(")) and ex not in ("V(", "I("):
-            add(ex)
-            continue
-        for name, _ in _parse_expr(ex):
-            if name == "1":
-                continue
-            m = re.match(r"^v\((.+)\)$", name, re.I)
-            if m:
-                node(m.group(1).strip())
-                continue
-            m = re.match(r"^(.+)\.w(\d+)\.([vi])$", name)
-            if m and m.group(1) in info and info[m.group(1)]["kind"] == "XF":
-                a_, c_, _ = info[m.group(1)]["windings"][int(m.group(2))]
-                if m.group(3) == "v":
-                    node(a_)
-                    node(c_)
-                else:
-                    add("I(%s)" % sense["%s.w%s" % (m.group(1), m.group(2))])
-                continue
-            m = re.match(r"^(.+)\.([viq])$", name)
-            if not m or m.group(1) not in info:
-                raise ExportError("print: unknown output %r" % name)
-            el, what = m.group(1), m.group(2)
-            e = info[el]
-            if what in ("v", "q"):
-                node(e["n1"])
-                node(e["n2"])
-                if what == "q" and e["kind"] == "D" and e.get("model") == "charge":
-                    add("V(%d)" % aux[el]["nq"])
-            elif e["kind"] == "D" and e.get("model") == "charge":
-                add("I(%s)" % aux[el]["sense"])
-                add("I(%s)" % aux[el]["off_switch"])
-            elif not (e["kind"] == "R" and e.get("open")):
-                add("I(%s)" % dev[el])
+        if e.kind == "K":
+            Lm, ln = np.asarray(e.val, float), e.p["lnames"]
+            for a in range(len(ln)):
+                for c in range(a + 1, len(ln)):
+                    if Lm[a, c] != 0.0:
+                        b.add("M-%s-%s" % (dev[ln[a]], dev[ln[c]]), float(Lm[a, c]))
+    if raised:
+        out.notes.append("%d switch / diode on-resistances below r_min = %g ohm raised to r_min" % (raised, b.r_min))
+    if lowered:
+        out.notes.append("%d off-resistances above r_max = %g ohm lowered to r_max" % (lowered, b.r_max))
     return out
 
 
-def _logic_models(b, hyst_logic=None, delay=0.0, hint=""):
-    """the classic SIMPLIS logic models used by the generated control networks (0 / LOGIC_V levels)"""
-    h = 0.2 * LOGIC_V if hyst_logic is None else hyst_logic
-    common = dict(VOL=0.0, VOH=LOGIC_V, RIN=1e12, ROUT=1.0)
-    return dict(
-        INV=b.model("INV", dict(TH=0.5 * LOGIC_V, HYSTWD=h, DELAY=0.0, **common), hint="INV"),
-        AND2=b.model("AND2", dict(TH=0.5 * LOGIC_V, HYSTWD=h, LOGIC="POS", DELAY=0.0, **common), hint="AND2"),
-        OR2=b.model("OR2", dict(TH=0.5 * LOGIC_V, HYSTWD=h, LOGIC="POS", DELAY=0.0, **common), hint="OR2"),
-    )
+def _signal(d, name, where=""):
+    """what a pwlsim output name 'v(node)', 'X.v', 'X.i', 'X.wK.v', 'X.wK.i' or 'X.q' is in the maps d of a deck (a
+    Deck or what emit_circuit returns): ('v', n1, n2), ('i', devices whose currents add up to it) or ('q', X)"""
+    m = re.match(r"^v\((.+)\)$", name, re.I)
+    if m:
+        return "v", m.group(1).strip(), "0"
+    m = re.match(r"^((.+)\.w(\d+))\.([vi])$", name)
+    if m and d.el.get(m.group(2), {}).get("kind") == "XF":
+        if m.group(4) == "v":
+            return ("v", *d.el[m.group(2)]["windings"][int(m.group(3))][:2])
+        if m.group(1) not in d.xf_sense:
+            raise ExportError("winding current %s needs export(xf_sense=True)" % name)
+        return "i", [d.xf_sense[m.group(1)]]
+    m = re.match(r"^(.+)\.([viq])$", name)
+    el, what = m.groups() if m else (None, None)
+    e = d.el.get(el, {})
+    if "n1" not in e:
+        raise ExportError("%sunknown pwlsim output %r" % (where, name))
+    if what == "v":
+        return "v", e["n1"], e["n2"]
+    if what == "q":
+        return "q", el
+    if e.get("model") == "charge":
+        return "i", [d.tau_aux[el]["sense"], d.tau_aux[el]["off_switch"]]
+    return "i", [] if e.get("open") else [d.dev[el]]
+
+
+def _print_vars(prints, b, parts, probe_info):
+    """SIMPLIS .PRINT variables for a list of pwlsim expressions (node voltages V(n) by number, device currents)"""
+    out = {}
+
+    def nodes(*names):
+        out.update({"V(%d)" % b.node(n): None for n in names if b.node(n)})
+    for ex in prints:
+        if isinstance(ex, str) and ex.startswith("probe:"):
+            out["V(%d)" % probe_info[ex[6:]]["node"]] = None
+        elif isinstance(ex, str) and ex.startswith(("V(", "I(")) and ex not in ("V(", "I("):
+            out[ex] = None
+        else:
+            for name, _ in _parse_expr(ex):
+                if name == "1":
+                    continue
+                kind, *what = _signal(parts, name, "print: ")
+                if kind == "v":
+                    nodes(*what)
+                elif kind == "i":
+                    out.update({"I(%s)" % dv: None for dv in what[0]})
+                else:
+                    nodes(parts.el[what[0]]["n1"], parts.el[what[0]]["n2"])
+                    if what[0] in parts.tau_aux:
+                        out["V(%d)" % parts.tau_aux[what[0]]["nq"]] = None
+    return list(out)
+
+
+_BIT = dict(VOL=0.0, VOH=LOGIC_V, RIN=1e12, ROUT=1.0)       # output and input of a generated logic device
+
+
+def _logic_model(b, kind):
+    """a classic SIMPLIS logic model ('INV', 'AND2', 'OR2') of the generated control networks (0 / LOGIC_V levels)"""
+    sense = {} if kind == "INV" else dict(LOGIC="POS")
+    return b.model(kind, kind, TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V, **sense, DELAY=0.0, **_BIT)
 
 
 def _comp_model(b, hyst, delay=0.0, hint="CMP"):
-    return b.model("COMP", dict(HYSTWD=hyst, DELAY=delay, VOL=0.0, VOH=LOGIC_V, RIN=1e12, ROUT=1.0), hint=hint)
+    return b.model("COMP", hint, HYSTWD=hyst, DELAY=delay, **_BIT)
 
 
-def _emit_tau_diode(b, e, x0, x_names, r_min, r_max, hyst_v):
+def _emit_tau_diode(b, name, ends, el, q0, hyst_v):
     """charge-control diode of pwlsim (on: v = v_F + r_on i, dq/dt = i - q/tau; off: i = v / r_off; turn-on at
     v_ak = v_F, turn-off when q reaches 0) from SIMPLIS primitives:
       on branch:  a -- V_s (0 V sense) -- x -- switch (closed: V_F + r_on, Q LEVEL=1 VSAT=V_F; S VCSW if V_F = 0;
@@ -601,59 +422,36 @@ def _emit_tau_diode(b, e, x0, x_names, r_min, r_max, hyst_v):
       on = OR( v_ak - V_F >= +h_v/2 ,  v_q >= +h_q/2 )  (comparators, hysteresis h, no delay)
     The switch therefore closes at v_ak = V_F + h_v/2 and opens at q = -h_q tau/2 (pwlsim: V_F and 0); the on state
     has no R_off in parallel (residual leaks v / 1e15 ohm).  D.i = I(V_s) + I(S_off)."""
-    tau = float(e.p["tau"])
-    vf, ron, roff = float(e.p["vf"]), max(float(e.p["ron"]), r_min), min(float(e.p["roff"]), r_max)
-    na, nk = b.node(e.n1), b.node(e.n2)
-    vs = b.dev("V", e.name + "_s")
-    nx = b.internal(e.name + "_x")
-    b.add(vs, na, nx, "DC", "0")
-    nctl = b.internal(e.name + "_on")
+    tau, vf, ron, roff = el["tau"], el["vf"], el["ron"], el["roff"]
+    na, nk = ends
+    nx, nctl = b.internal(name + "_x"), b.internal(name + "_on")
+    vs = b.add(b.dev("V", name + "_s"), na, nx, "DC", 0)
+    logic = dict(TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V)
     if vf > 0:
-        mq = b.model("VCQPOS", dict(VSAT=vf, RSAT=ron, ROFF=R_OPEN, GAIN=1.0, TH=0.5 * LOGIC_V,
-                                    HYSTWD=0.2 * LOGIC_V, LOGIC="POS", LEVEL=1), hint="QD_" + e.name)
-        qs = b.dev("Q", e.name + "_sw")
+        model = b.model("VCQPOS", "QD_" + name, VSAT=vf, RSAT=ron, ROFF=R_OPEN, GAIN=1.0, **logic, LOGIC="POS", LEVEL=1)
     else:
-        mq = b.model("VCSW", dict(RON=ron, ROFF=R_OPEN, TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V, LOGIC="POS"),
-                     hint="SD_" + e.name)
-        qs = b.dev("S", e.name + "_sw")
-    b.add(qs, nx, nk, nctl, 0, mq, "IC=OPEN")
-    ro = b.dev("R", e.name + "_off")
-    ny = b.internal(e.name + "_y")
-    b.add(ro, na, ny, fnum(roff))
-    so = b.dev("S", e.name + "_off")
-    mso = b.model("VCSW", dict(RON=max(1e-9 * roff, 1e-6), ROFF=R_OPEN, TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V,
-                               LOGIC="NEG"), hint="SOFF")
-    b.add(so, ny, nk, nctl, 0, mso, "IC=CLOSE")
+        model = b.model("VCSW", "SD_" + name, RON=ron, ROFF=R_OPEN, **logic, LOGIC="POS")
+    switch = b.add(b.dev("Q" if vf > 0 else "S", name + "_sw"), nx, nk, nctl, 0, model, IC="OPEN")
+    ny = b.internal(name + "_y")
+    ro = b.add(b.dev("R", name + "_off"), na, ny, roff)
+    so = b.add(b.dev("S", name + "_off"), ny, nk, nctl, 0,
+               b.model("VCSW", "SOFF", RON=max(1e-9 * roff, 1e-6), ROFF=R_OPEN, **logic, LOGIC="NEG"), IC="CLOSE")
     # charge integrator
-    nq = b.internal(e.name + "_q")
-    q0 = _state_value(x0, x_names, e.name + ".q", e.p.get("q0", 0.0))
-    fq = b.dev("F", e.name + "_q")
-    b.add(fq, 0, nq, vs, "1")
-    cq = b.dev("C", e.name + "_q")
-    b.add(cq, nq, 0, fnum(tau), "IC=" + fnum(q0 / tau))
-    rq = b.dev("R", e.name + "_q")
-    b.add(rq, nq, 0, "1")
+    nq = b.internal(name + "_q")
+    b.add(b.dev("F", name + "_q"), 0, nq, vs, 1)
+    cq = b.add(b.dev("C", name + "_q"), nq, 0, tau, IC=_computed(q0 / tau))
+    b.add(b.dev("R", name + "_q"), nq, 0, 1)
     # v_ak - V_F comparator (buffered by a VCVS: no load on the power circuit)
-    nak = b.internal(e.name + "_ak")
-    ea = b.dev("E", e.name + "_ak")
-    b.add(ea, nak, 0, na, nk, "1")
-    nvf = b.internal(e.name + "_vf")
-    vv = b.dev("V", e.name + "_vf")
-    b.add(vv, nvf, 0, "DC", fnum(vf))
-    h_v = hyst_v if hyst_v else max(1e-9 * max(abs(vf), 1.0), 1e-12)
+    nak, nvf = b.internal(name + "_ak"), b.internal(name + "_vf")
+    b.add(b.dev("E", name + "_ak"), nak, 0, na, nk, 1)
+    b.add(b.dev("V", name + "_vf"), nvf, 0, "DC", vf)
+    h_v = hyst_v if hyst_v else 1e-9 * max(abs(vf), 1.0)
     h_q = 1e-12
-    mcv = _comp_model(b, h_v, hint="CMPV")
-    mcq = _comp_model(b, h_q, hint="CMPQ")
-    lm = _logic_models(b)
-    s1 = b.internal(e.name + "_s1")
-    s2 = b.internal(e.name + "_s2")
-    d1 = b.dev("!D", e.name + "_von")
-    b.add(d1, s1, 0, nak, nvf, mcv, "IC=0")
-    d2 = b.dev("!D", e.name + "_qon")
-    b.add(d2, s2, 0, nq, 0, mcq, "IC=0")
-    d3 = b.dev("!D", e.name + "_or")
-    b.add(d3, nctl, 0, s1, s2, lm["OR2"], "IC=0")
-    return dict(sense=vs, switch=qs, roff_dev=ro, off_switch=so, cq=cq, nq=nq, tau=tau, h_v=h_v, h_q=h_q,
+    s1, s2 = b.internal(name + "_s1"), b.internal(name + "_s2")
+    b.add(b.dev("!D", name + "_von"), s1, 0, nak, nvf, _comp_model(b, h_v, hint="CMPV"), IC=0)
+    b.add(b.dev("!D", name + "_qon"), s2, 0, nq, 0, _comp_model(b, h_q, hint="CMPQ"), IC=0)
+    b.add(b.dev("!D", name + "_or"), nctl, 0, s1, s2, _logic_model(b, "OR2"), IC=0)
+    return dict(sense=vs, switch=switch, roff_dev=ro, off_switch=so, cq=cq, nq=nq, tau=tau, h_v=h_v, h_q=h_q,
                 roff=roff)
 
 
@@ -692,7 +490,6 @@ def _gate_names(ckt):
 def schedule_intervals(gates, T, gate_names):
     """{gate: 'const0' | 'const1' | [(t_on, width), ...]} with pwlsim's own reading of the schedule
     (pwlsim.netlist._compile_gates: intervals modulo T, edges within 1e-12 T snapped together)"""
-    import pwlsim as P
     g0, edges = _compile_gates(gates or {}, T, gate_names)
     out = {}
     for gi, g in enumerate(gate_names):
@@ -726,138 +523,79 @@ def schedule_intervals(gates, T, gate_names):
     return out
 
 
-def _emit_fixed_gates(b, T, ivals, names_needed):
-    """PUL sources for the gate nodes (identical schedules share one node); returns {gate: node int}"""
-    nodes, shared = {}, {}
-    complements = {}
-    logic_high = None
-    f = 1.0 / T
-    for g in names_needed:
-        iv = ivals.get(g, "const0")
+def emit_gates(b, T, ivals):
+    """PUL sources for the gate nodes (identical schedules share one node); returns {gate: node}"""
+    nodes, shared, complements = {}, {}, {}
+    for g, iv in ivals.items():
         key = iv if isinstance(iv, str) else tuple((round(a / T, 15), round(w / T, 15)) for a, w in iv)
         if key in shared:
             nodes[g] = shared[key]
             continue
-        n = b.auxiliary("~gate_" + g, alias="g_" + g)
+        n = nodes[g] = shared[key] = b.auxiliary("gate_" + g, alias="g_" + g)
         if isinstance(iv, str):
-            b.add(b.dev("V", "G_" + g), n, 0, "DC", fnum(LOGIC_V if iv == "const1" else 0.0))
-        else:
-            # Evaluate both complementary commands from one physical clock.
-            # Independent PUL delay/duty rounding can produce a shoot-through topology.
-            ticks = 10**14
-            edges = []
-            for a, w in iv:
-                edges.extend(((round(a/T*ticks)%ticks,1),(round((a+w)/T*ticks)%ticks,0)))
-            signature = tuple(sorted(edges))
-            if signature in complements:
-                if logic_high is None:
-                    logic_high = b.internal("complement_high")
-                    b.add(b.dev("V", "Ghigh"), logic_high, 0, "DC", fnum(LOGIC_V))
-                b.add(b.dev("E", "G_" + g), n, logic_high, complements[signature], 0, "-1")
-                shared[key] = nodes[g] = n
-                continue
-            complements[tuple(sorted((a,1-v) for a,v in edges))] = n
-            lo = n
-            for j, (a, w) in enumerate(iv):
-                hi_n = lo
-                lo = 0 if j == len(iv) - 1 else b.internal("gate_%s_%d" % (g, j))
-                dr = w / T
-                if not 0.0 < dr < 1.0:
-                    raise ExportError("gate %s: interval width %g of T outside (0, 1)" % (g, dr))
-                b.add(b.dev("V", "G_%s_%d" % (g, j) if len(iv) > 1 else "G_" + g), hi_n, lo, "PUL",
-                      "V1=0", "V2=" + fnum(LOGIC_V), "FREQ=" + fnum(f), "DRATIO=" + fnum(dr),
-                      "DELAY=" + fnum(a % T), "OFF_UNTIL_DELAY=NO")
-        shared[key] = n
-        nodes[g] = n
+            b.add(b.dev("V", "G_" + g), n, 0, "DC", LOGIC_V if iv == "const1" else 0.0)
+            continue
+        # Evaluate both complementary commands from one physical clock.
+        # Independent PUL delay/duty rounding can produce a shoot-through topology.
+        ticks = 10**14
+        edges = sorted(edge for a, w in iv for edge in ((round(a/T*ticks) % ticks, 1), (round((a+w)/T*ticks) % ticks, 0)))
+        if tuple(edges) in complements:
+            b.add(b.dev("E", "G_" + g), n, b.reference(LOGIC_V), complements[tuple(edges)], 0, -1)
+            continue
+        complements[tuple(sorted((a, 1-v) for a, v in edges))] = n
+        for _, w in iv:
+            if not 0.0 < w / T < 1.0:
+                raise ExportError("gate %s: interval width %g of T outside (0, 1)" % (g, w / T))
+        b.windows("G_" + g, n, iv, T, LOGIC_V)
     return nodes
-
-
-def _emit_clock_trigger(b, T, t_trig, edges=()):
-    """dedicated POP trigger: clock PUL (rising at t_trig) -> comparator !DPOPTRIG (0_TO_1).  The clock's falling
-    edge is put in the middle of the largest gap between the schedule's edges, so that it creates no switching
-    instant next to a gate edge."""
-    t_trig = t_trig % T
-    ts = sorted(set([t_trig] + [float(e) % T for e in edges]))
-    best, mid = -1.0, t_trig + 0.5 * T
-    for j, a in enumerate(ts):
-        nxt = ts[j + 1] if j + 1 < len(ts) else ts[0] + T
-        if nxt - a > best:
-            best, mid = nxt - a, 0.5 * (a + nxt)
-    dr = ((mid - t_trig) % T) / T
-    dr = min(max(dr, 0.02), 0.98)
-    nclk = b.auxiliary("~popclk", alias="pop_clk")
-    b.add(b.dev("V", "POPCLK"), nclk, 0, "PUL", "V1=0", "V2=" + fnum(LOGIC_V), "FREQ=" + fnum(1.0 / T),
-          "DRATIO=" + fnum(dr), "DELAY=" + fnum(t_trig), "OFF_UNTIL_DELAY=NO")
-    return _emit_trigger_on(b, nclk)
 
 
 # =============================================================================================================
 # modulators (analog control inputs for small-signal analysis)
 # =============================================================================================================
-class _Ctrl(object):
-    """control input: DC source (or PWL step) + optional AC source in series; node = the control voltage"""
-
-    @staticmethod
-    def emit(b, name, dc, ac=False, step=None):
-        n0 = b.internal("ctrl_%s_dc" % name)
-        if step is not None:
-            t_s, dv = float(step[0]), float(step[1])
-            b.add(b.dev("V", "CTRL_%s" % name), n0, 0, "PWL", "NSEG=3", "X0=0", "Y0=" + fnum(dc),
-                  "X1=" + fnum(t_s), "Y1=" + fnum(dc), "X2=" + fnum(t_s), "Y2=" + fnum(dc + dv),
-                  "X3=" + fnum(max(10 * t_s, 1.0)), "Y3=" + fnum(dc + dv))
-        else:
-            b.add(b.dev("V", "CTRL_%s" % name), n0, 0, "DC", fnum(dc))
-        node = b.auxiliary("~ctrl_" + name, alias="ctrl_" + name)
-        if ac:
-            src = b.dev("V", "AC_%s" % name)
-            b.add(src, node, n0, "AC", "1", "0")
-        else:
-            src = b.dev("V", "ACOFF_%s" % name)
-            b.add(src, node, n0, "DC", "0")
-        b.src_nodes[src] = (node, n0)
-        return node, src
-
-
-def _dead_time(b, q, dead, name, lm):
+def _dead_time(b, q, dead, name):
     """(hi, lo) gate nodes from a 0/5 V command q: hi = q AND delay(q), lo = NOT q AND delay(NOT q) -- the dead time
     at the start of each on-interval (pwlsim convention)"""
     qn = b.internal(name + "_qn")
-    b.add(b.dev("!D", name + "_inv"), qn, 0, q, lm["INV"], "IC=0")
+    b.add(b.dev("!D", name + "_inv"), qn, 0, q, _logic_model(b, "INV"), IC=0)
     if dead <= 0:
         return q, qn
-    nref = b.auxiliary("~logic_ref")
-    if not getattr(b, "_logic_ref_done", False):
-        b.add(b.dev("V", "LOGICREF"), nref, 0, "DC", fnum(0.5 * LOGIC_V))
-        b._logic_ref_done = True
-    mdl = b.model("COMP", dict(HYSTWD=0.2 * LOGIC_V, DELAY=dead, VOL=0.0, VOH=LOGIC_V, RIN=1e12, ROUT=1.0),
-                  hint="DEAD")
-    qd = b.internal(name + "_qd")
-    b.add(b.dev("!D", name + "_dly"), qd, 0, q, nref, mdl, "IC=0")
-    qnd = b.internal(name + "_qnd")
-    b.add(b.dev("!D", name + "_dlyn"), qnd, 0, qn, nref, mdl, "IC=0")
-    hi = b.internal(name + "_hi")
-    b.add(b.dev("!D", name + "_andh"), hi, 0, q, qd, lm["AND2"], "IC=0")
-    lo = b.internal(name + "_lo")
-    b.add(b.dev("!D", name + "_andl"), lo, 0, qn, qnd, lm["AND2"], "IC=0")
-    return hi, lo
+    delay = _comp_model(b, 0.2 * LOGIC_V, dead, hint="DEAD")
+    out = []
+    for command, tail, gate in ((q, "", "h"), (qn, "n", "l")):
+        delayed, on = b.internal(name + "_qd" + tail), b.internal(name + "_on" + gate)
+        b.add(b.dev("!D", name + "_dly" + tail), delayed, 0, command, b.reference(0.5 * LOGIC_V), delay, IC=0)
+        b.add(b.dev("!D", name + "_and" + gate), on, 0, command, delayed, _logic_model(b, "AND2"), IC=0)
+        out.append(on)
+    return tuple(out)
 
 
 class Modulator(object):
-    """base class: emit(b, ac, step) -> dict(gates={gate: node}, trigger=(device or None), t_trig, ctrl={...},
-    period=T, notes=[...]).  The POP trigger comes from at most one of trigger, a comparator of the modulator, and
-    trigger_node, a 0/5 V node that rises at t_trig"""
+    """base class: emit(b, ac, step, sine) -> dict(gates={gate: node}, trigger=(device or None), t_trig, ctrl={...},
+    notes=[...]) writes its cards into the DeckBuilder b, its control source driven as _driven_source says.  The POP
+    trigger comes from at most one of trigger, a comparator of the modulator, and trigger_node, a 0/5 V node that rises
+    at t_trig.  ctrl: name of the control input; gain: its variable per volt of the control source"""
     T = None
+    ctrl = None
+    gain = 1.0
 
     def gates(self):
         return set()
 
+    def _control(self, b, value, variable, unit, **drive):
+        """(node, Deck.ctrl entry) of the control input, `value` volts at the operating point"""
+        node = b.auxiliary("ctrl_" + self.ctrl, alias="ctrl_" + self.ctrl)
+        entry = _driven_source(b, b.dev("V", "CTRL_" + self.ctrl), self.ctrl, node, 0, value, **drive)
+        return node, {self.ctrl: dict(entry, gain=self.gain, unit=unit, variable=variable)}
 
-def _ramp_levels(hyst, comp):
-    """SAW levels (V1, V2) of a modulator ramp: 0 .. 1 V, or with hysteresis compensation h/2 .. 1 + h/2.  A SIMPLIS
-    COMP switches when V+ - V- passes +-HYSTWD/2 (Reference Manual ch. 10, 'Definition of the Start of A Switching
-    Cycle for a Driven System'), so a ramp edge against a level L would sit at L + h/2; the ramp offset h/2 puts it
-    at L exactly (the opposite transitions happen at the ramp reset, a jump)."""
-    off = 0.5 * float(hyst) if comp else 0.0
+
+def _ramp(b, name, node, T, delay, hyst, comp):
+    """the SAW ramp of a modulator, 0 .. 1 V, or with hysteresis compensation h/2 .. 1 + h/2; returns its levels.  A
+    SIMPLIS COMP switches when V+ - V- passes +-HYSTWD/2 (Reference Manual ch. 10, 'Definition of the Start of A
+    Switching Cycle for a Driven System'), so a ramp edge against a level L would sit at L + h/2; the ramp offset h/2
+    puts it at L exactly (the opposite transitions happen at the ramp reset, a jump)."""
+    off = 0.5 * hyst if comp else 0.0
+    b.add(b.dev("V", name), node, 0, "SAW", V1=off, V2=1.0 + off, FREQ=1.0 / T, DELAY=delay % T, OFF_UNTIL_DELAY="NO")
     return off, 1.0 + off
 
 
@@ -879,32 +617,21 @@ class PWM(Modulator):
     def gates(self):
         return {g for g in (self.hi, self.lo) if g is not None}
 
-    def emit(self, b, ac=False, step=None):
-        lm = _logic_models(b)
-        nc, src = _Ctrl.emit(b, self.ctrl, self.duty, ac, step)
-        nr = b.auxiliary("~ramp_" + self.ctrl, alias="ramp_" + self.ctrl)
-        v1, v2 = _ramp_levels(self.hyst, self.hyst_comp)
-        b.add(b.dev("V", "RAMP_" + self.ctrl), nr, 0, "SAW", "V1=" + fnum(v1), "V2=" + fnum(v2),
-              "FREQ=" + fnum(1.0 / self.T), "DELAY=" + fnum(self.phase % self.T), "OFF_UNTIL_DELAY=NO")
-        q = b.auxiliary("~pwm_" + self.ctrl, alias="pwm_" + self.ctrl)
-        cmp_name = b.dev("!D", "PWM_" + self.ctrl)
-        b.add(cmp_name, q, 0, nc, nr, _comp_model(b, self.hyst, hint="PWM"), "IC=0")
-        hi, lo = _dead_time(b, q, self.dead, "pwm_" + self.ctrl, lm)
-        g = {}
-        if self.hi is not None:
-            g[self.hi] = hi
-        if self.lo is not None:
-            g[self.lo] = lo
+    def emit(self, b, ac=False, step=None, sine=None):
+        nc, ctrl = self._control(b, self.duty, "duty", "1", ac=ac, step=step, sine=sine)
+        nr = b.auxiliary("ramp_" + self.ctrl, alias="ramp_" + self.ctrl)
+        v1, v2 = _ramp(b, "RAMP_" + self.ctrl, nr, self.T, self.phase, self.hyst, self.hyst_comp)
+        q = b.auxiliary("pwm_" + self.ctrl, alias="pwm_" + self.ctrl)
+        cmp_name = b.add(b.dev("!D", "PWM_" + self.ctrl), q, 0, nc, nr, _comp_model(b, self.hyst, hint="PWM"), IC=0)
+        hi, lo = _dead_time(b, q, self.dead, "pwm_" + self.ctrl)
         if self.hyst_comp:
             note = ("PWM %s: comparator hysteresis %g V compensated by the ramp offset %g V (ramp %s .. %s V): "
                     "trailing edge at duty T" % (self.ctrl, self.hyst, v1, fnum(v1), fnum(v2)))
         else:
             note = ("PWM %s: comparator hysteresis %g V -> trailing edge at duty + %g (fraction of T)"
                     % (self.ctrl, self.hyst, 0.5 * self.hyst))
-        return dict(gates=g, trigger=cmp_name, t_trig=self.phase % self.T,
-                    ctrl={self.ctrl: dict(node=nc, dc=self.duty, source=src, gain=1.0, unit="1",
-                                          variable="duty")},
-                    notes=[note])
+        return dict(gates={g: n for g, n in ((self.hi, hi), (self.lo, lo)) if g is not None}, trigger=cmp_name,
+                    t_trig=self.phase % self.T, ctrl=ctrl, notes=[note])
 
 
 class PhaseShift(Modulator):
@@ -926,61 +653,38 @@ class PhaseShift(Modulator):
     def gates(self):
         return set(self.names)
 
-    def emit(self, b, ac=False, step=None):
-        T = self.T
-        lm = _logic_models(b)
-        nc, src = _Ctrl.emit(b, self.ctrl, self.phi, ac, step)
+    def _ramp_delay(self):
+        """d_r = T/2 - s0 - T/4: with the ramp r(t) = ((t - d_r) mod T)/T the edges of leg B are at
+        r = 1/4 - (phi - phi0)/2 and 3/4 - (phi - phi0)/2"""
+        return (self.T / 2.0 - self.phi * self.T / 2.0 - self.T / 4.0) % self.T
+
+    def emit(self, b, ac=False, step=None, sine=None):
+        nc, ctrl = self._control(b, self.phi, "phi (fraction of T/2)", "1", ac=ac, step=step, sine=sine)
         # leg A command: high on [0, T/2)
-        qa = b.auxiliary("~psA", alias="ps_qa")
-        b.add(b.dev("V", "PSA"), qa, 0, "PUL", "V1=0", "V2=" + fnum(LOGIC_V), "FREQ=" + fnum(1.0 / T),
-              "DRATIO=0.5", "DELAY=0", "OFF_UNTIL_DELAY=NO")
-        # ramp r(t) = ((t - d_r) mod T)/T with d_r = T/2 - s0 - T/4: edges of leg B at r = 1/4 - (phi - phi0)/2 and
-        # 3/4 - (phi - phi0)/2
-        s0 = self.phi * T / 2.0
-        d_r = (T / 2.0 - s0 - T / 4.0) % T
-        nr = b.auxiliary("~psramp", alias="ps_ramp")
-        v1, v2 = _ramp_levels(self.hyst, self.hyst_comp)
-        b.add(b.dev("V", "PSRAMP"), nr, 0, "SAW", "V1=" + fnum(v1), "V2=" + fnum(v2), "FREQ=" + fnum(1.0 / T),
-              "DELAY=" + fnum(d_r), "OFF_UNTIL_DELAY=NO")
+        qa = b.auxiliary("psA", alias="ps_qa")
+        b.windows("PSA", qa, [(0.0, 0.5 * self.T)], self.T, LOGIC_V)
+        nr = b.auxiliary("psramp", alias="ps_ramp")
+        v1, _ = _ramp(b, "PSRAMP", nr, self.T, self._ramp_delay(), self.hyst, self.hyst_comp)
         # levels L1 = 1/4 - (phi - phi0)/2, L2 = L1 + 1/2 (VCVS from the control node + DC offsets)
-        l1 = b.internal("ps_l1")
-        e1 = b.internal("ps_e1")
-        b.add(b.dev("E", "PS_L1"), e1, 0, nc, 0, fnum(-0.5))
-        b.add(b.dev("V", "PS_L1"), l1, e1, "DC", fnum(0.25 + 0.5 * self.phi))
-        l2 = b.internal("ps_l2")
-        b.add(b.dev("V", "PS_L2"), l2, l1, "DC", "0.5")
+        l1, e1, l2 = b.internal("ps_l1"), b.internal("ps_e1"), b.internal("ps_l2")
+        b.add(b.dev("E", "PS_L1"), e1, 0, nc, 0, -0.5)
+        b.add(b.dev("V", "PS_L1"), l1, e1, "DC", 0.25 + 0.5 * self.phi)
+        b.add(b.dev("V", "PS_L2"), l2, l1, "DC", 0.5)
         mc = _comp_model(b, self.hyst, hint="PS")
-        c1 = b.internal("ps_c1")
-        c2 = b.internal("ps_c2")
-        b.add(b.dev("!D", "PS_C1"), c1, 0, nr, l1, mc, "IC=0")
-        b.add(b.dev("!D", "PS_C2"), c2, 0, nr, l2, mc, "IC=0")
-        c2n = b.internal("ps_c2n")
-        b.add(b.dev("!D", "PS_C2N"), c2n, 0, c2, lm["INV"], "IC=1")
-        qb = b.auxiliary("~psB", alias="ps_qb")
-        b.add(b.dev("!D", "PS_QB"), qb, 0, c1, c2n, lm["AND2"], "IC=0")
-        a_hi, a_lo = _dead_time(b, qa, self.dead, "psA", lm)
-        b_hi, b_lo = _dead_time(b, qb, self.dead, "psB", lm)
-        g = dict(zip(self.names, (a_hi, a_lo, b_hi, b_lo)))
+        c1, c2, c2n = b.internal("ps_c1"), b.internal("ps_c2"), b.internal("ps_c2n")
+        b.add(b.dev("!D", "PS_C1"), c1, 0, nr, l1, mc, IC=0)
+        b.add(b.dev("!D", "PS_C2"), c2, 0, nr, l2, mc, IC=0)
+        b.add(b.dev("!D", "PS_C2N"), c2n, 0, c2, _logic_model(b, "INV"), IC=1)
+        qb = b.auxiliary("psB", alias="ps_qb")
+        b.add(b.dev("!D", "PS_QB"), qb, 0, c1, c2n, _logic_model(b, "AND2"), IC=0)
+        g = dict(zip(self.names, (*_dead_time(b, qa, self.dead, "psA"), *_dead_time(b, qb, self.dead, "psB"))))
         if self.hyst_comp:
             note = ("PhaseShift: leg-B edges by ramp comparators, hysteresis %g V compensated by the ramp offset %g V "
                     "(edges at their nominal levels)" % (self.hyst, v1))
         else:
             note = ("PhaseShift: leg-B edges by ramp comparators, hysteresis %g V -> edge offset %g T"
                     % (self.hyst, 0.5 * self.hyst))
-        return dict(gates=g, trigger=None, trigger_node=qa, t_trig=0.0,
-                    ctrl={self.ctrl: dict(node=nc, dc=self.phi, source=src, gain=1.0, unit="1",
-                                          variable="phi (fraction of T/2)")},
-                    notes=[note])
-
-
-def _emit_trigger_on(b, node):
-    """the deck's POP trigger: a comparator on the 0/5 V node (rising edge); returns its device name"""
-    nref = b.auxiliary("~popref")
-    b.add(b.dev("V", "POPREF"), nref, 0, "DC", fnum(0.5 * LOGIC_V))
-    ntr = b.auxiliary("~poptrig", alias="pop_trig")
-    name = b.dev("!D", "POPTRIG")
-    b.add(name, ntr, 0, node, nref, _comp_model(b, 0.2 * LOGIC_V, hint="POPTRIG"), "IC=0")
-    return name
+        return dict(gates=g, trigger=None, trigger_node=qa, t_trig=0.0, ctrl=ctrl, notes=[note])
 
 
 class VCO(Modulator):
@@ -1006,51 +710,42 @@ class VCO(Modulator):
         if bridge not in ("full", "half"):
             raise ExportError("VCO bridge must be 'full' or 'half'")
 
+    @property
+    def gain(self):
+        return self.f_scale
+
     def gates(self):
         return set(self.names if self.bridge == "full" else self.names[:2])
 
-    def emit(self, b, ac=False, step=None):
-        lm = _logic_models(b)
-        v0 = self.f / self.f_scale
-        nc, src = _Ctrl.emit(b, self.ctrl, v0, ac, step)
+    def emit(self, b, ac=False, step=None, sine=None):
+        nc, ctrl = self._control(b, self.f / self.f_scale, "switching frequency", "Hz", ac=ac, step=step, sine=sine)
         G = 2.0 * self.c_osc * self.v_pp * self.f_scale
         vbot, vtop = 1.0, 1.0 + self.v_pp
-        vmid = 0.5 * (vbot + vtop)
-        nosc = b.auxiliary("~vco_osc", alias="vco_osc")
+        nosc = b.auxiliary("vco_osc", alias="vco_osc")
         # charge current G V_ctrl into the capacitor (G n+ = 0, n- = osc: the current flows from 0 through the
         # source into osc)
-        b.add(b.dev("G", "VCO_CH"), 0, nosc, nc, 0, fnum(G))
+        b.add(b.dev("G", "VCO_CH"), 0, nosc, nc, 0, float(G))
         # start just below V_top while rising (q low): the first trigger (q 0 -> 1) follows after ~1e-6 T / 2
-        b.add(b.dev("C", "VCO_OSC"), nosc, 0, fnum(self.c_osc), "IC=" + fnum(vtop - 1e-6 * self.v_pp))
+        b.add(b.dev("C", "VCO_OSC"), nosc, 0, self.c_osc, IC=vtop - 1e-6 * self.v_pp)
         nmid = b.internal("vco_mid")
-        b.add(b.dev("V", "VCO_MID"), nmid, 0, "DC", fnum(vmid))
-        q = b.auxiliary("~vco_q", alias="vco_q")
-        cmp_name = b.dev("!D", "VCO")
-        b.add(cmp_name, q, 0, nosc, nmid, _comp_model(b, self.v_pp, hint="VCO"), "IC=0")
+        b.add(b.dev("V", "VCO_MID"), nmid, 0, "DC", 0.5 * (vbot + vtop))
+        q = b.auxiliary("vco_q", alias="vco_q")
+        cmp_name = b.add(b.dev("!D", "VCO"), q, 0, nosc, nmid, _comp_model(b, self.v_pp, hint="VCO"), IC=0)
         qn = b.internal("vco_qn")
-        b.add(b.dev("!D", "VCO_INV"), qn, 0, q, lm["INV"], "IC=1")
+        b.add(b.dev("!D", "VCO_INV"), qn, 0, q, _logic_model(b, "INV"), IC=1)
         # switched VCVS e_s = V_ctrl while q high (switch driven by NOT q: closed when q low -> x = V/2 -> e_s = 0)
-        e1 = b.internal("vco_e1")
-        b.add(b.dev("E", "VCO_E1"), e1, 0, nc, 0, "1")
-        dmid = b.internal("vco_dm")
-        b.add(b.dev("R", "VCO_RD"), e1, dmid, "128")
-        msw = b.model("VCSW", dict(RON=128.0, ROFF=384.0, TH=0.5 * LOGIC_V, HYSTWD=0.2 * LOGIC_V, LOGIC="POS"),
-                      hint="VCOSW")
-        b.add(b.dev("S", "VCO_SW"), dmid, 0, qn, 0, msw, "IC=CLOSE")
-        e2 = b.internal("vco_e2")
-        b.add(b.dev("E", "VCO_E2"), e2, 0, dmid, 0, "4")
-        es = b.internal("vco_es")
-        b.add(b.dev("E", "VCO_E3"), es, e2, nc, 0, "-2")
+        e1, dmid, e2, es = b.internal("vco_e1"), b.internal("vco_dm"), b.internal("vco_e2"), b.internal("vco_es")
+        b.add(b.dev("E", "VCO_E1"), e1, 0, nc, 0, 1)
+        b.add(b.dev("R", "VCO_RD"), e1, dmid, 128)
+        b.add(b.dev("S", "VCO_SW"), dmid, 0, qn, 0, b.model("VCSW", "VCOSW", RON=128.0, ROFF=384.0, TH=0.5 * LOGIC_V,
+                                                          HYSTWD=0.2 * LOGIC_V, LOGIC="POS"), IC="CLOSE")
+        b.add(b.dev("E", "VCO_E2"), e2, 0, dmid, 0, 4)
+        b.add(b.dev("E", "VCO_E3"), es, e2, nc, 0, -2)
         # discharge 2 G e_s out of the capacitor node (G n+ = osc: from osc through the source to 0)
-        b.add(b.dev("G", "VCO_DIS"), nosc, 0, es, 0, fnum(2.0 * G))
-        a_hi, a_lo = _dead_time(b, q, self.dead, "vco", lm)
-        if self.bridge == "full":
-            g = {self.names[0]: a_hi, self.names[1]: a_lo, self.names[2]: a_lo, self.names[3]: a_hi}
-        else:
-            g = {self.names[0]: a_hi, self.names[1]: a_lo}
-        return dict(gates=g, trigger=cmp_name, t_trig=0.0,
-                    ctrl={self.ctrl: dict(node=nc, dc=v0, source=src, gain=self.f_scale, unit="Hz",
-                                          variable="switching frequency")},
+        b.add(b.dev("G", "VCO_DIS"), nosc, 0, es, 0, float(2.0 * G))
+        hi, lo = _dead_time(b, q, self.dead, "vco")
+        return dict(gates=dict(zip(self.names, (hi, lo, lo, hi) if self.bridge == "full" else (hi, lo))),
+                    trigger=cmp_name, t_trig=0.0, ctrl=ctrl,
                     notes=["VCO: f = %g Hz/V x V_ctrl (C_osc %g F, V_pp %g V); the instantaneous frequency follows "
                            "V_ctrl through the integrating ramp" % (self.f_scale, self.c_osc, self.v_pp)])
 
@@ -1072,9 +767,90 @@ def _refuse_triggers(sim, where):
 # =============================================================================================================
 # export
 # =============================================================================================================
+def _pop_trigger(b, T, own, t_trig, edges):
+    """(device, pwlsim time) of the deck's POP trigger: the comparator `own` names, else a comparator on own's
+    trigger_node or on a clock that rises at t_trig and falls in the middle of the largest gap between the schedule's
+    edges, so that it creates no switching instant next to a gate edge"""
+    if own.get("trigger"):
+        return own["trigger"], own["t_trig"]
+    node, t = own.get("trigger_node"), own.get("t_trig")
+    if node is None:
+        t = float(t_trig) % T
+        ts = sorted({t, *(float(e) % T for e in edges)})
+        gap, mid = max(((nxt - a, 0.5 * (a + nxt)) for a, nxt in zip(ts, ts[1:] + [ts[0] + T])), key=lambda q: q[0])
+        node = b.auxiliary("popclk", alias="pop_clk")
+        b.windows("POPCLK", node, [(t, min(max(((mid - t) % T) / T, 0.02), 0.98) * T)], T, LOGIC_V)
+    return b.add(b.dev("!D", "POPTRIG"), b.auxiliary("poptrig", alias="pop_trig"), 0, node, b.reference(0.5 * LOGIC_V),
+                 _comp_model(b, 0.2 * LOGIC_V, hint="POPTRIG"), IC=0), t
+
+
+def emit_analyses(b, T, *, tran=None, pop=None, ac=None, own_trigger=None, t_trig=0.0, edges=(), npt=None, options=None,
+                  prints=("ALL",)):
+    """the .PRINT, .OPTIONS and analysis cards of a deck and, for a POP, its trigger (_pop_trigger); tran, pop, ac,
+    npt, options as export takes them, None: no such analysis.  Returns (trigger device, its pwlsim time, PSP_NPT)."""
+    opts, trigger, t = {}, None, None
+    if pop is not None:
+        opts["POP_ITRMAX"] = int(pop.get("itrmax", 100))
+        if not 1 <= opts["POP_ITRMAX"] <= 200:
+            raise ExportError("POP_ITRMAX must be 1 ... 200 (SIMPLIS)")
+        opts["POP_OUTPUT_CYCLES"] = int(pop.get("cycles", 1))
+    opts["PSP_NPT"] = int(npt if npt is not None else (20001 if pop is not None and tran is None else 4001))
+    if isinstance(options, dict):
+        opts.update(options)
+    b.analysis(".PRINT", *prints)
+    b.analysis(".OPTIONS", *(options if isinstance(options, (list, tuple)) else ()), **opts)
+    if pop is not None:
+        extra = {}
+        if pop.get("convergence") is not None:
+            # the reference manual documents '.OPTIONS POP_CONVERGENCE=', which 8.40 rejects (error 1102); 8.40
+            # accepts 'CONVERGENCE=' on the .POP line (the form the SIMetrix GUI writes) for 1e-14 ... 1e-6
+            # (error 1050 outside, 1049 for 0)
+            extra["CONVERGENCE"] = float(pop["convergence"])
+            lo_c, hi_c = POP_CONVERGENCE_RANGE
+            if not lo_c <= extra["CONVERGENCE"] <= hi_c:
+                raise ExportError("pop['convergence'] = %r outside the range SIMPLIS 8.40 accepts (%g ... %g)"
+                                  % (pop["convergence"], lo_c, hi_c))
+        trigger, t = _pop_trigger(b, T, own_trigger or {}, t_trig, edges)
+        b.analysis(".POP", TRIG_GATE=trigger, TRIG_COND="0_TO_1", MAX_PERIOD=float(pop.get("max_period", 5.0 * T)),
+                   TD_RUN_AFTER_POP_FAILS=float(pop.get("td_after_fail", 0)), **extra)
+    if ac is not None:
+        b.analysis(".AC", ac.get("sweep", "DEC"), int(ac.get("n", 20)), float(ac["f1"]), float(ac["f2"]))
+    if tran is not None:
+        b.analysis(".TRAN", float(tran["t_stop"]), float(tran.get("t_save", 0.0)))
+    return trigger, t, opts["PSP_NPT"]
+
+
+def _emit_probes(b, probes, probe_ic, T, parts):
+    """the filtered probes of export (auxiliary first-order integrators of linear expressions): their Deck.probes"""
+    out = {}
+    for pname, spec in probes.items():
+        expr, tau_f, x_ref = (*(spec if isinstance(spec, (tuple, list)) else (spec,)), None, None)[:3]
+        tau_f = float(tau_f or 10.0 * T)
+        x_ref = _computed(x_ref or 0.0)
+        node, label = b.auxiliary("probe_" + pname, alias="probe_" + pname), "PR_" + pname
+        for name, coef in _parse_expr(expr):
+            if name == "1":
+                raise ExportError("probe %s: constant terms not supported" % pname)
+            kind, *what = _signal(parts, name, "probe %s: " % pname)
+            if kind == "v":
+                b.add(b.dev("G", label), 0, node, b.node(what[0]), b.node(what[1]), float(coef))
+            elif kind == "i":
+                for device in what[0]:
+                    b.add(b.dev("F", label), 0, node, device, float(coef))
+            else:
+                raise ExportError("probe %s: unknown term %r" % (pname, name))
+        b.add(b.dev("C", label), node, 0, tau_f, IC=_computed((probe_ic or {}).get(pname, 0.0)))
+        b.add(b.dev("R", label), node, 0, 1)
+        if x_ref:
+            # reference offset: the state holds x - x_ref only (its 7 printed digits resolve the deviation)
+            b.add(b.dev("I", label), node, 0, "DC", x_ref)
+        out[pname] = dict(expr=expr, tau_f=tau_f, node=node, R=1.0, C=tau_f, ref=x_ref)
+    return out
+
+
 def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None, x0=None, title=None,
-           pop=None, tran=None, ac=None, ac_input=None, step=None, npt=None, options=None, r_min=R_MIN_DEFAULT,
-           r_max=R_MAX_DEFAULT, tau_model="charge", xf_sense=True, t_trig=0.0, hyst_v=None, line=None,
+           pop=None, tran=None, ac=None, ac_input=None, step=None, sine=None, npt=None, options=None,
+           r_min=R_MIN_DEFAULT, r_max=R_MAX_DEFAULT, tau_model="charge", xf_sense=True, t_trig=0.0, hyst_v=None, line=None,
            probes=None, probe_ic=None, prints="all", cap_networks=None, project=True, precision=None):
     """pwlsim circuit + gate schedule (or modulator) -> Deck.
 
@@ -1101,10 +877,11 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
     ac_input   control name of the modulator ('duty', 'phi', 'f') or the name of a V source of the circuit (line
                perturbation: an AC source in series with it, + at its n+ side)
     line       name (or list of names) of V sources prepared as line inputs: each gets the series source 'AC_<name>'
-               (0 V DC unless it is the ac_input) and a Deck.ctrl entry, as ac_input / step do for their source --
+               (0 V DC unless it is the ac_input) and a Deck.ctrl entry, as ac_input / step / sine do for their source --
                e.g. a hand-over deck in which the user turns AC_Vin into an AC source.  None: only the ac_input /
-               step source
+               step / sine source
     step       transient control / line step after POP: dict(input=name, t=time, delta=value)
+    sine       a SIN source in series with an input from t = 0: dict(input=name, amplitude=volts, frequency=Hz)
     npt        PSP_NPT (data points of the printed window; default 20001 for POP, 4001 for TRAN)
     options    extra .OPTIONS entries (dict or list of strings)
     r_min, r_max   floor of on-resistances (SIMPLIS needs r > 0) / ceiling of off-resistances
@@ -1134,7 +911,6 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
                with error 5013); for very large circuits (thousands of states), not with cap_networks.
     precision  the Simulator setting of the projection's transient (project=True): the argument, else that of `sim`,
                else PWLSIM_PRECISION (else InputError)"""
-    import pwlsim as P
     x0_given = x0 is not None
     if sim is not None:
         _refuse_triggers(sim, "export(sim=)")
@@ -1148,23 +924,20 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
         T = modulator.T if T is None else T
     if T is None:
         raise ExportError("period T required")
-    T = float(T)
+    T, gates = float(T), dict(gates or {})
     words = analysis if isinstance(analysis, (list, tuple)) else re.split(r"[+, ]+", analysis)
     words = [w.lower() for w in words if w]
-    do_ac = "ac" in words
+    do_ac, do_tran = "ac" in words, "tran" in words
     do_pop = "pop" in words or do_ac
-    do_tran = "tran" in words
     if not (do_pop or do_tran):
         raise ExportError("analysis must contain 'tran', 'pop' or 'ac'")
     if do_ac and ac_input is None:
         raise ExportError("AC analysis needs ac_input (a modulator control or a V source of the circuit)")
-    b = _Builder(title or ("pwlsim circuit %s -> SIMPLIS (simplis_bridge %s)" % (getattr(ckt, "title", ""),
-                                                                                    __version__)))
-    for element in ckt.elements:
-        if element.kind == "XF":
-            b.physical_nodes.update(n for a, c, _ in element.val for n in (a, c))
-        elif element.kind != "K":
-            b.physical_nodes.update((element.n1, element.n2))
+    if do_tran and "t_stop" not in (tran or {}):
+        raise ExportError("tran needs dict(t_stop=..., t_save=...)")
+    b = DeckBuilder(title or "pwlsim circuit %s -> SIMPLIS (simplis_bridge %s)" % (ckt.title, __version__),
+                    [n for e in ckt.elements for ends in (e.val if e.kind == "XF" else [(e.n1, e.n2)]) for n in ends[:2]],
+                    r_min, r_max)
     notes = []
     # SIMPLIS does not project initial conditions onto capacitor / voltage-source loops or inductor / current-source
     # cut-sets (error 5013 'violation of KVL and/or KCL at t = 0'): start from pwlsim's own projected (charge / flux
@@ -1176,236 +949,87 @@ def export(ckt, T=None, gates=None, analysis="pop", *, sim=None, modulator=None,
             raise ExportError("cap_networks needs project=True (branch voltages from the consistent start)")
         if x0 is not None and not isinstance(x0, dict):
             raise ExportError("project=False takes x0 as None or a dict {state: value}")
-        x_names, r_start = None, None
+        x_names = None
         notes.append("start state written without projection (project=False): element initial values%s" % (
             " and %d given states" % len(x0) if x0 else ""))
-    skip = set()
-    networks = []
-    for rec in (cap_networks or []):
-        for el in rec.get("elements", []):
-            if el[0] in ("C", "XF"):
-                skip.add(el[1])
-        networks.append(rec)
-    gnames = _gate_names(ckt)
-    mod_out = None
-    mod_gates = modulator.gates() if modulator is not None else set()
-    ctrl = {}
+    networks = list(cap_networks or [])
+    skip = {el[1] for rec in networks for el in rec.get("elements", []) if el[0] in ("C", "XF")}
+    # how each input is driven: the control of the modulator, V sources of the circuit
+    control = modulator.ctrl if modulator is not None else None
+    elements = {e.name: e for e in ckt.elements if e.name not in skip}
+    inputs = {}
+    for name in [line] if isinstance(line, str) else line or []:
+        if name not in elements:
+            raise ExportError("line input %r is not an element of the circuit" % (name,))
+        inputs[name] = {}
+    if ac_input is not None:
+        inputs.setdefault(ac_input, {})["ac"] = do_ac
+    if step is not None:
+        inputs.setdefault(step.get("input"), {})["step"] = (step["t"], step["delta"])
+    if sine is not None:
+        inputs.setdefault(sine["input"], {})["sine"] = (sine["amplitude"], sine["frequency"])
+    control_drive = {} if modulator is None else inputs.pop(control, {})
+    for name in inputs:
+        if name not in elements:
+            raise ExportError("input %r is neither the control of the modulator (%s) nor a V source of the circuit"
+                              % (name, control))
+        if elements[name].kind != "V":
+            raise ExportError("line input %s is a %s element, not a V source" % (name, elements[name].kind))
     # control networks first (their gate nodes are needed by the switches)
-    gate_nodes = {}
-    if modulator is not None:
-        mstep = None
-        if step is not None and step.get("input") in (getattr(modulator, "ctrl", None),):
-            mstep = (step["t"], step["delta"])
-        mod_out = modulator.emit(b, ac=(do_ac and ac_input == modulator.ctrl), step=mstep)
-        gate_nodes.update(mod_out["gates"])
-        ctrl.update(mod_out["ctrl"])
-        notes += mod_out.get("notes", [])
+    mod_out = modulator.emit(b, **control_drive) if modulator is not None else dict(gates={}, ctrl={}, notes=[])
+    gate_nodes = dict(mod_out["gates"])
+    gnames = _gate_names(ckt)
     rest = [g for g in gnames if g not in gate_nodes]
-    sched_edges = []
-    if rest:
-        if isinstance(modulator, VCO):
-            for g in rest:
-                if not np.isscalar((gates or {}).get(g, 0)):
-                    raise ExportError("gate %s: a fixed-time schedule cannot be combined with a VCO" % g)
-        ivals = schedule_intervals({g: v for g, v in (gates or {}).items() if g in rest}, T, rest)
-        gate_nodes.update(_emit_fixed_gates(b, T, ivals, rest))
-        for iv in ivals.values():
-            if not isinstance(iv, str):
-                for (a_, w_) in iv:
-                    sched_edges += [a_, a_ + w_]
-    unknown = set((gates or {}).keys()) - set(gnames)
+    if isinstance(modulator, VCO):
+        for g in rest:
+            if not np.isscalar(gates.get(g, 0)):
+                raise ExportError("gate %s: a fixed-time schedule cannot be combined with a VCO" % g)
+    ivals = schedule_intervals({g: v for g, v in gates.items() if g in rest}, T, rest)
+    gate_nodes.update(emit_gates(b, T, ivals))
+    edges = [t for iv in ivals.values() if not isinstance(iv, str) for a, w in iv for t in (a, a + w)]
+    unknown = set(gates) - set(gnames)
     if unknown:
         notes.append("schedule entries for unused gates ignored: %s" % sorted(unknown))
-    dev, info, sense, aux = _emit_circuit(b, ckt, x0, x_names, r_min, r_max, tau_model, xf_sense, hyst_v, notes,
-                                          lambda g: gate_nodes[g], skip=skip)
+    parts = emit_circuit(b, ckt, gate_nodes, x0, x_names, tau_model, xf_sense, hyst_v, skip, inputs)
+    parts.notes[:0] = mod_out["notes"] + notes
+    parts.ctrl.update(mod_out["ctrl"])
     for j, rec in enumerate(networks):
-        for k, ((na_, nb_), cval) in enumerate(sorted(rec["caps"].items())):
-            if cval == 0.0:
-                continue
-            va = r_start.value("v(%s)" % na_, "start") if str(na_) != "0" else 0.0
-            vb = r_start.value("v(%s)" % nb_, "start") if str(nb_) != "0" else 0.0
-            nm_c = b.dev("C", "N%d_%d" % (j, k))
-            b.add(nm_c, b.node(na_), b.node(nb_), fnum(cval), "IC=" + fnum(va - vb))
-            info["~capnet%d_%d" % (j, k)] = dict(kind="C", n1=na_, n2=nb_, C=float(cval), restored=True)
-            dev["~capnet%d_%d" % (j, k)] = nm_c
-        neg = [v for v in rec["caps"].values() if v < 0]
-        notes.append("transformer capacitance network (prefix %s) written as its exact branch network (%d branches, "
-                     "%d negative, min %.4g F) instead of the realisation %s" % (
-                         rec.get("prefix", "?"), len(rec["caps"]), len(neg), min(rec["caps"].values()),
-                         sorted(e[1] for e in rec.get("elements", []) if e[0] in ("C", "XF"))))
-    # line perturbation / line step: AC (or PWL) source in series with a V source of the circuit (the ac_input, the
-    # step input and the sources named by `line`)
-    line_names = []
-    mod_ctrl = getattr(modulator, "ctrl", None)
-    if ac_input is not None and ac_input != mod_ctrl and ac_input in info:
-        line_names.append(ac_input)
-    if step is not None and step.get("input") != mod_ctrl and step.get("input") in info:
-        line_names.append(step["input"])
-    for nm_ in ([line] if isinstance(line, str) else list(line or [])):
-        if nm_ not in info:
-            raise ExportError("line input %r is not an element of the circuit" % (nm_,))
-        line_names.append(nm_)
-    seen_l = set()
-    for nm_in in line_names:
-        if nm_in in seen_l:
-            continue
-        seen_l.add(nm_in)
-        if info[nm_in]["kind"] != "V":
-            raise ExportError("line input %s is a %s element, not a V source" % (nm_in, info[nm_in]["kind"]))
-        e = ckt[nm_in]
-        # rewrite: V<name> n1 mid (DC or PWL) + V_AC mid... (series, + side of the AC source at n1)
-        old = None
-        for i_l, ln in enumerate(b.lines):
-            if ln.split()[0] == dev[nm_in]:
-                old = i_l
-                break
-        mid = b.internal("line_" + nm_in)
-        if step is not None and step.get("input") == nm_in:
-            v0, dv, ts = float(e.val), float(step["delta"]), float(step["t"])
-            b.lines[old] = _wrap([dev[nm_in], mid, b.node(e.n2), "PWL", "NSEG=3", "X0=0", "Y0=" + fnum(v0),
-                                  "X1=" + fnum(ts), "Y1=" + fnum(v0), "X2=" + fnum(ts), "Y2=" + fnum(v0 + dv),
-                                  "X3=" + fnum(max(10 * ts, 1.0)), "Y3=" + fnum(v0 + dv)])
-        else:
-            b.lines[old] = _wrap([dev[nm_in], mid, b.node(e.n2), "DC", fnum(e.val)])
-        srcn = b.dev("V", "AC_" + nm_in)
-        if do_ac and ac_input == nm_in:
-            b.add(srcn, b.node(e.n1), mid, "AC", "1", "0")
-        else:
-            b.add(srcn, b.node(e.n1), mid, "DC", "0")
-        b.src_nodes[srcn] = (b.node(e.n1), mid)
-        ctrl[nm_in] = dict(node=b.node(e.n1), dc=float(e.val), source=srcn, gain=1.0, unit="V",
-                           variable="line voltage %s" % nm_in, line=True)
-    if do_ac and ac_input not in ctrl:
-        raise ExportError("ac_input %r is neither the control of the modulator (%s) nor a V source of the circuit"
-                          % (ac_input, mod_ctrl))
-    # filtered probes (auxiliary first-order integrators of linear expressions)
-    probe_info = {}
-    for pname, spec in (probes or {}).items():
-        spec = tuple(spec) if isinstance(spec, (tuple, list)) else (spec,)
-        expr = spec[0]
-        tau_f = float(spec[1]) if len(spec) > 1 and spec[1] else 10.0 * T
-        x_ref = float(spec[2]) if len(spec) > 2 and spec[2] is not None else 0.0
-        npn = b.auxiliary("~probe_" + pname, alias="probe_" + _sanitize(pname))
-        for name, coef in _parse_expr(expr):
-            if name == "1":
-                raise ExportError("probe %s: constant terms not supported" % pname)
-            m_ = re.match(r"^v\((.+)\)$", name, re.I)
-            if m_:
-                b.add(b.dev("G", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, b.node(m_.group(1).strip()), 0,
-                      fnum(coef))
-                continue
-            m_ = re.match(r"^(.+)\.([vi])$", name)
-            if not m_ or (m_.group(1) not in info and not re.match(r"^(.+)\.w(\d+)$", m_.group(1))):
-                raise ExportError("probe %s: unknown term %r" % (pname, name))
-            el, what = m_.group(1), m_.group(2)
-            mw = re.match(r"^(.+)\.w(\d+)$", el)
-            if mw and mw.group(1) in info and info[mw.group(1)]["kind"] == "XF":
-                a_, c_, _ = info[mw.group(1)]["windings"][int(mw.group(2))]
-                if what == "v":
-                    b.add(b.dev("G", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, b.node(a_), b.node(c_), fnum(coef))
-                else:
-                    b.add(b.dev("F", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, sense[el], fnum(coef))
-                continue
-            e_ = info[el]
-            if what == "v":
-                b.add(b.dev("G", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, b.node(e_["n1"]), b.node(e_["n2"]),
-                      fnum(coef))
-            elif e_["kind"] == "R" and e_.get("open"):
-                continue
-            elif e_["kind"] == "D" and e_.get("model") == "charge":
-                for dv in (aux[el]["sense"], aux[el]["off_switch"]):
-                    b.add(b.dev("F", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, dv, fnum(coef))
-            else:
-                b.add(b.dev("F", "PR_%s_%d" % (pname, len(b.lines))), 0, npn, dev[el], fnum(coef))
-        b.add(b.dev("C", "PR_" + pname), npn, 0, fnum(tau_f), "IC=" + fnum((probe_ic or {}).get(pname, 0.0)))
-        b.add(b.dev("R", "PR_" + pname), npn, 0, "1")
-        if x_ref:
-            # reference offset: the state holds x - x_ref only (its 7 printed digits resolve the deviation)
-            b.add(b.dev("I", "PR_" + pname), npn, 0, "DC", fnum(x_ref))
-        probe_info[pname] = dict(expr=expr, tau_f=tau_f, node=npn, R=1.0, C=tau_f, ref=x_ref)
-    # POP trigger
-    trigger, tt = None, None
-    if do_pop:
-        # the modulator's own edge unless fixed-time gates run beside it (a VCO has no other period to lock to)
-        own = (mod_out or {}) if isinstance(modulator, VCO) or not rest else {}
-        if own.get("trigger") or own.get("trigger_node") is not None:
-            trigger = own.get("trigger") or _emit_trigger_on(b, own["trigger_node"])
-            tt = own["t_trig"]
-        else:
-            trigger = _emit_clock_trigger(b, T, t_trig, sched_edges)
-            tt = float(t_trig) % T
-    # analyses / options
-    pop = dict(pop or {})
-    opts = {}
-    conv = None
-    if do_pop:
-        opts["POP_ITRMAX"] = int(pop.get("itrmax", 100))
-        if not 1 <= opts["POP_ITRMAX"] <= 200:
-            raise ExportError("POP_ITRMAX must be 1 ... 200 (SIMPLIS)")
-        opts["POP_OUTPUT_CYCLES"] = int(pop.get("cycles", 1))
-        if pop.get("convergence") is not None:
-            # the reference manual documents '.OPTIONS POP_CONVERGENCE=', which 8.40 rejects (error 1102); 8.40
-            # accepts 'CONVERGENCE=' on the .POP line (the form the SIMetrix GUI writes) for 1e-14 ... 1e-6
-            # (error 1050 outside, 1049 for 0)
-            conv = float(pop["convergence"])
-            lo_c, hi_c = POP_CONVERGENCE_RANGE
-            if not (math.isfinite(conv) and lo_c <= conv <= hi_c):
-                raise ExportError("pop['convergence'] = %r outside the range SIMPLIS 8.40 accepts (%g ... %g)"
-                                  % (pop["convergence"], lo_c, hi_c))
-    opts["PSP_NPT"] = int(npt if npt is not None else (20001 if (do_pop and not do_tran) else 4001))
-    if isinstance(options, dict):
-        opts.update(options)
+        for k, ((na, nb), cval) in enumerate(sorted(rec["caps"].items())):
+            if cval != 0.0:
+                va, vb = (r_start.value("v(%s)" % n, "start") if str(n) != "0" else 0.0 for n in (na, nb))
+                name = "~capnet%d_%d" % (j, k)
+                parts.dev[name] = b.add(b.dev("C", "N%d_%d" % (j, k)), b.node(na), b.node(nb), float(cval),
+                                        IC=_computed(va - vb))
+                parts.el[name] = dict(kind="C", n1=na, n2=nb, C=float(cval), restored=True)
+        parts.notes.append("transformer capacitance network (prefix %s) written as its exact branch network (%d branches, "
+                           "%d negative, min %.4g F) instead of the realisation %s" % (
+                               rec.get("prefix", "?"), len(rec["caps"]), sum(v < 0 for v in rec["caps"].values()),
+                               min(rec["caps"].values()),
+                               sorted(e[1] for e in rec.get("elements", []) if e[0] in ("C", "XF"))))
+    probe_info = _emit_probes(b, probes or {}, probe_ic, T, parts)
     if prints == "all" or prints is None:
-        ctrl_lines = [".PRINT ALL"]
+        printed = ["ALL"]
     else:
-        prints = list(prints)
-        if do_ac and ac_input in ctrl:
+        printed = _print_vars(prints, b, parts, probe_info)
+        if do_ac:
             # ACData.transfer divides by the voltage of the excited AC source: print its two nodes
-            for n_ in b.src_nodes.get(ctrl[ac_input]["source"], ()):
-                if n_:
-                    prints.append("V(%d)" % n_)
-        pv = _print_vars(prints, b, info, dev, sense, aux, probe_info)
-        if len(pv) > 2000:
+            printed = list(dict.fromkeys(printed + ["V(%d)" % n for n in parts.ctrl[ac_input]["nodes"] if n]))
+        if len(printed) > 2000:
             # the reference manual states 200; SIMPLIS 8.40 accepts 2000 and reports a syntax error above:
             # '2000 print variables'
-            raise ExportError("%d print variables (SIMPLIS 8.40: at most 2000 per run)" % len(pv))
-        ctrl_lines = [_wrap([".PRINT"] + pv)]
-    ol = [".OPTIONS"] + ["%s=%s" % (k, fnum(v) if isinstance(v, float) else v) for k, v in opts.items()]
-    if isinstance(options, (list, tuple)):
-        ol += list(options)
-    ctrl_lines.append(_wrap(ol))
-    if do_pop:
-        mp = pop.get("max_period", 5.0 * T)
-        pl = [".POP", "TRIG_GATE=" + trigger, "TRIG_COND=0_TO_1", "MAX_PERIOD=" + fnum(mp),
-              "TD_RUN_AFTER_POP_FAILS=" + fnum(pop.get("td_after_fail", 0))]
-        if conv is not None:
-            pl.append("CONVERGENCE=" + fnum(conv))
-        ctrl_lines.append(_wrap(pl))
-    if do_ac:
-        a = dict(ac or {})
-        ctrl_lines.append(".AC %s %d %s %s" % (a.get("sweep", "DEC"), int(a.get("n", 20)), fnum(a["f1"]),
-                                               fnum(a["f2"])))
-    tr = None
-    if do_tran:
-        tr = dict(tran or {})
-        if "t_stop" not in tr:
-            raise ExportError("tran needs dict(t_stop=..., t_save=...)")
-        ctrl_lines.append(".TRAN %s %s" % (fnum(tr["t_stop"]), fnum(tr.get("t_save", 0.0))))
-    b.controls = ctrl_lines
-    analyses = (["pop"] if do_pop else []) + (["ac"] if do_ac else []) + (["tran"] if do_tran else [])
-    for e in ckt.elements:
-        if e.kind == "D" and e.p.get("tau") is not None and tau_model == "charge":
-            notes.append("%s: charge-control recovery emulated (tau %.4g s): turn-on at v_ak = V_F + %.3g V, "
-                         "turn-off at q = -%.3g x tau; R_off switched in the off state only"
-                         % (e.name, e.p["tau"], 0.5 * aux[e.name]["h_v"], 0.5 * aux[e.name]["h_q"]))
-    return Deck(b, T=T, t_trig=tt, analyses=analyses, dev=dev, el=info, xf_sense=sense, tau_aux=aux, ctrl=ctrl,
-                probes=probe_info, replaced=sorted(skip),
-                ac_input=ac_input, trigger=trigger, notes=notes, gate_nodes=gate_nodes,
-                params=dict(r_min=r_min, r_max=r_max, tau_model=tau_model, npt=opts["PSP_NPT"], pop=pop,
-                            tran=tr, ac=ac, modulator=type(modulator).__name__ if modulator else None,
+            raise ExportError("%d print variables (SIMPLIS 8.40: at most 2000 per run)" % len(printed))
+    # the trigger is the modulator's own edge unless fixed-time gates run beside it (a VCO has no other period to lock to)
+    pop = dict(pop or {}) if do_pop else None
+    trigger, tt, npt = emit_analyses(b, T, tran=tran if do_tran else None, pop=pop, ac=dict(ac or {}) if do_ac else None,
+                                     own_trigger=mod_out if isinstance(modulator, VCO) or not rest else None,
+                                     t_trig=t_trig, edges=edges, npt=npt, options=options, prints=printed)
+    convergence = (pop or {}).get("convergence")
+    return Deck(b, T=T, t_trig=tt, analyses=[w for w, on in (("pop", do_pop), ("ac", do_ac), ("tran", do_tran)) if on],
+                **vars(parts), probes=probe_info, replaced=sorted(skip), ac_input=ac_input, trigger=trigger,
+                params=dict(r_min=r_min, r_max=r_max, tau_model=tau_model, npt=npt, pop=pop or {},
+                            tran=tran if do_tran else None, ac=ac, modulator=type(modulator).__name__ if modulator else None,
                             step=step, x0_given=x0_given, project=bool(project), line=line,
-                            pop_convergence=conv),
-                ckt_title=getattr(ckt, "title", ""))
+                            pop_convergence=None if convergence is None else float(convergence)))
 
 
 # =============================================================================================================
@@ -1576,42 +1200,19 @@ class _Mapped(object):
     def term(self, name):
         """one pwlsim output name: 'v(node)', 'X.v', 'X.i', 'X.wK.v', 'X.wK.i', 'X.q'"""
         d = self.deck
-        m = re.match(r"^v\((.+)\)$", name, re.I)
-        if m:
-            return self._node(m.group(1).strip())
-        m = re.match(r"^(.+)\.w(\d+)\.([vi])$", name)
-        if m and m.group(1) in d.el and d.el[m.group(1)]["kind"] == "XF":
-            a, c, _ = d.el[m.group(1)]["windings"][int(m.group(2))]
-            if m.group(3) == "v":
-                return self._node(a) - self._node(c)
-            key = "%s.w%s" % (m.group(1), m.group(2))
-            if key not in d.xf_sense:
-                raise SimplisError("winding current %s needs export(xf_sense=True)" % name)
-            return self._dev_current(d.xf_sense[key])
-        m = re.match(r"^(.+)\.([viq])$", name)
-        if not m or m.group(1) not in d.el:
-            raise SimplisError("unknown pwlsim output %r" % name)
-        el, what = m.group(1), m.group(2)
-        e = d.el[el]
-        if what == "v":
-            return self._node(e["n1"]) - self._node(e["n2"])
-        if what == "i":
-            if e["kind"] == "R" and e.get("open"):
-                return 0.0 * self._node(e["n1"])
-            if e["kind"] == "D" and e.get("model") == "charge":
-                aux = d.tau_aux[el]
-                return self._dev_current(aux["sense"]) + self._dev_current(aux["off_switch"])
-            return self._dev_current(d.dev[el])
-        if what == "q":
-            if e["kind"] == "CQ":
-                v = self._node(e["n1"]) - self._node(e["n2"])
-                qv = e["qv"]
-                return self._q_of_v(qv, v)
-            if e["kind"] == "D" and e.get("model") == "charge":
-                aux = d.tau_aux[el]
-                return aux["tau"] * self._raw_node_num(aux["nq"])
-            if e["kind"] == "C":
-                return e["C"] * (self._node(e["n1"]) - self._node(e["n2"]))
+        kind, *what = _signal(d, name)
+        if kind == "v":
+            return self._node(what[0]) - self._node(what[1])
+        if kind == "i":
+            return sum((self._dev_current(dv) for dv in what[0]), np.zeros(self.data.shape[0]))
+        e = d.el[what[0]]
+        if e["kind"] == "CQ":
+            return self._q_of_v(e["qv"], self._node(e["n1"]) - self._node(e["n2"]))
+        if e.get("model") == "charge":
+            aux = d.tau_aux[what[0]]
+            return aux["tau"] * self._raw_node_num(aux["nq"])
+        if e["kind"] == "C":
+            return e["C"] * (self._node(e["n1"]) - self._node(e["n2"]))
         raise SimplisError("output %r not available" % name)
 
     def _raw_node_num(self, num):
@@ -1748,29 +1349,18 @@ class ACData(_Mapped):
 
     def transfer(self, expr, inp=None):
         """expr per unit of the injected AC source: H = X / (V+ - V-) of the AC source; inp = control name"""
-        d = self.deck
-        name = inp or d.ac_input
-        c = d.ctrl[name]
-        src = c["source"]
-        # the AC source voltage = V(node) - V(n0); computed from the node columns
-        v_ac = self._ac_source_voltage(src)
-        return self(expr) / v_ac
+        return self(expr) / self._ac_source_voltage(inp)
 
     def probe_transfer(self, name, inp=None):
         """transfer of a probe's expression x per unit of the AC source: H_x = H_Vp (1 + j w tau_f) / R_p"""
         pr = self.deck.probes[name]
-        hv = self._raw_node_num(pr["node"]) / self._ac_source_voltage(self.deck.ctrl[inp or self.deck.ac_input][
-            "source"])
+        hv = self._raw_node_num(pr["node"]) / self._ac_source_voltage(inp)
         return hv * (1.0 + 2j * np.pi * self.f * pr["C"] * pr["R"]) / pr["R"]
 
-    def _ac_source_voltage(self, src):
-        d = self.deck
-        for ln in d.text.splitlines():
-            f = ln.split()
-            if f and f[0] == src:
-                n1, n2 = int(f[1]), int(f[2])
-                return self._raw_node_num(n1) - (self._raw_node_num(n2) if n2 else 0.0)
-        raise SimplisError("AC source %s not found in the deck" % src)
+    def _ac_source_voltage(self, inp):
+        """voltage of the source that drives the input `inp` (default: the ac_input), from its node columns"""
+        plus, minus = self.deck.ctrl[inp or self.deck.ac_input]["nodes"]
+        return self._raw_node_num(plus) - (self._raw_node_num(minus) if minus else 0.0)
 
 
 class SimplisRun(object):
@@ -2185,10 +1775,10 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
     cprb = {}
     for e in ckt.elements:
         if e.kind in ("V", "I") or e.name in ("Vo", "RL"):
-            cprb["avg_" + _sanitize(e.name)] = (e.name + ".i", 10.0 * T, res.avg(e.name + ".i"))
+            cprb["avg_" + sanitize(e.name)] = (e.name + ".i", 10.0 * T, res.avg(e.name + ".i"))
     pk_out = None
     if out_expr is not None:
-        pk_out = "avg_" + _sanitize(out_name) if out_name in ckt else "avg_output"
+        pk_out = "avg_" + sanitize(out_name) if out_name in ckt else "avg_output"
         if pk_out not in cprb:
             cprb[pk_out] = (out_expr, 10.0 * T, res.avg(out_expr))
     export_kw["probes"] = dict(cprb, **export_kw.get("probes", {}))
@@ -2330,7 +1920,7 @@ def cross_check(ckt, T, gates, res=None, sim=None, out_dir=None, start="pwl", np
     # exact source averages (probes): P_in of every source
     srcs = []
     for e in ckt.elements:
-        pk = "avg_" + _sanitize(e.name)
+        pk = "avg_" + sanitize(e.name)
         if e.kind in ("V", "I") and pk in deck.probes:
             a_s = w.probe_avg(pk)
             a_p = res.avg(e.name + ".i")
@@ -2490,7 +2080,7 @@ def small_signal(ckt, modulator, outputs, f1, f2, n=10, gates=None, inputs=None,
     for k, inp in enumerate(inputs):
         od = None
         if out_dir is not None:
-            od = out_dir if len(inputs) == 1 else os.path.join(out_dir, "ac_%s" % _sanitize(inp))
+            od = out_dir if len(inputs) == 1 else os.path.join(out_dir, "ac_%s" % sanitize(inp))
         kw = dict(export_kw)
         if prb:
             kw["probes"] = dict(prb, **kw.get("probes", {}))
@@ -2793,15 +2383,12 @@ def export_design(ckt, T, gates, path, analysis="pop+tran", modulator=None, x0=N
     for nt in d.notes:
         head.append("* note: %s" % nt)
     head.append("* ---------------------------------------------------------------------------------------------")
-    lines = d.text.splitlines()
-    text = "\n".join([lines[0]] + head + lines[1:]) + "\n"
-    d.text = text
-    d.sha256 = hashlib.sha256(text.encode("ascii", "replace")).hexdigest()
+    d.cards.header = head
     d.write(path)
     side = dict(deck=os.path.basename(path), sha256=d.sha256, bridge=__version__, info=info or {},
                 analyses=d.analyses, T=T, t_trig=d.t_trig, trigger=d.trigger, dev=d.dev,
                 nodes={k: v for k, v in d.node_num.items() if not k.startswith("~")}, alias=d.alias,
-                notes=d.notes, ctrl={k: {kk: vv for kk, vv in v.items()} for k, v in d.ctrl.items()},
+                notes=d.notes, ctrl=d.ctrl,
                 probes=d.probes)
     with open(path + ".json", "w", encoding="utf-8") as fh:
         json.dump(jsonable(side), fh, indent=1)
@@ -3008,24 +2595,11 @@ def simplis_sine_response(ckt, mod, expr, N, amp, gates=None, res=None, x0=None,
     else:
         prints = [expr]
     npt = int(npt_per_period * N * int(n_meas)) + 1
+    a_volt = float(amp) / mod.gain                      # control units -> control voltage
     d = export(ckt, T0, _merge_gates(fixed, g_mod), "tran", modulator=mod, x0=x0, tran=dict(t_stop=t1, t_save=t0),
-               npt=npt, probes=probes, prints=prints, **kw)
-    src = d.ctrl[mod.ctrl]["source"]
-    a_volt = float(amp) / float(d.ctrl[mod.ctrl].get("gain", 1.0))    # control units -> control voltage
-    lines, n_sub = [], 0
-    for ln in d.text.splitlines():
-        f = ln.split()
-        if f and f[0] == src:
-            ln = "%s %s %s SIN VOFFSET=0 APEAK=%s FREQ=%s TDELAY=0 OFF_UNTIL_DELAY=NO DAMP_COEF=0" % (
-                f[0], f[1], f[2], fnum(a_volt), fnum(f_m))
-            n_sub += 1
-        lines.append(ln)
-    if n_sub != 1:
-        raise ExportError("control source %s of %s not found once in the deck" % (src, mod.ctrl))
-    d.text = "\n".join(lines) + "\n"
-    d.sha256 = hashlib.sha256(d.text.encode("ascii", "replace")).hexdigest()
+               sine=dict(input=mod.ctrl, amplitude=a_volt, frequency=f_m), npt=npt, probes=probes, prints=prints, **kw)
     d.notes.append("control '%s': SIN source (amplitude %s %s = %s V, %s Hz) in series (simplis_sine_response)" % (
-        mod.ctrl, fnum(float(amp)), d.ctrl[mod.ctrl].get("unit", ""), fnum(a_volt), fnum(f_m)))
+        mod.ctrl, fnum(float(amp)), d.ctrl[mod.ctrl]["unit"], fnum(a_volt), fnum(f_m)))
     r = run(d, out_dir, timeout=timeout)
     wv = r.waves
     t = np.asarray(wv.t, float)
