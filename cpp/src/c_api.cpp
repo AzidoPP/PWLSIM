@@ -859,8 +859,11 @@ std::string run_meta_json(const pwlsim::RunOutput& run) {
     os << ",\"source_jumps\":";
     write_json_list(os, run.source_jumps, pair);
     write_late(os, run.late);
+    os << ",\"conserved_rounding\":";
+    write_json_num(os, run.stiffness_span);
     std::vector<pwlsim::WarningItem> warnings;
     pwlsim::build_late_warning("run", run, warnings);
+    pwlsim::build_accumulated_warning("run", run, warnings);
     write_warnings(os, warnings);
     os << "}";
     return os.str();

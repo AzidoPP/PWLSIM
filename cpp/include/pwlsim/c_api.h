@@ -401,7 +401,8 @@ typedef struct PwlRunStart {
 // What a run returns.  The arrays are the caller's (null: not wanted): n states, the key, one entry per gate, Jz N x
 // (n + num_pending0).  meta_json holds until the next run of the engine: the section hit, pending actions with their
 // time gradients, suppressed triggers, delayed actions, the jumps of the start and of source steps, "end_state", the
-// start of a run that goes on (integrate.hpp RunState), "late_event" (integrate.hpp LateEvent, or null) and "warnings".
+// start of a run that goes on (integrate.hpp RunState), "late_event" (integrate.hpp LateEvent, or null),
+// "conserved_rounding" (RunOutput::stiffness_span) and "warnings".
 typedef struct PwlRunOutput {
     double*     x;
     double*     x_start;

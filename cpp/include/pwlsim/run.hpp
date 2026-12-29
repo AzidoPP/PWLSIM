@@ -150,6 +150,7 @@ struct Run {
     double error_rate = 0.0;                 // largest rounding rate of the configurations propagated (stiffness_span):
                                              // binary64 tables lose up to eps |lambda|max per unit time along a conserved
                                              // quantity, tables from the exact stamps their error per base step over h
+    double accumulated = 0.0;                // RunOutput::accumulated
     std::vector<ConfigKey> pattern;          // the configurations in the order visited
     // the moves of the states in the finest step of the last crossing where one is beyond the bar (empty: none), with its time
     // and guard, until the configuration after it is known; and per state the largest that was kept (LateEvent, size: absolute)

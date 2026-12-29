@@ -676,6 +676,7 @@ class Engine:
             stiffness=float(out.stiffness),
             source_jumps=[tuple(map(number, pair)) for pair in meta['source_jumps']],
             late_event=_late_event(meta['late_event']),
+            conserved_rounding=number(meta['conserved_rounding']),
         )
 
     def run_raw(self, sim, x0, t0, t1, jac=False, section=None, nsec=1, **start):
@@ -699,7 +700,8 @@ class Engine:
         _warn_start_jump(run['start_jump_energy'])
         info = dict(cpu_s=time.perf_counter() - started, events=run['n_ev'], start_jumps=run['start_jumps'],
                     start_jump_energy=run['start_jump_energy'], stiffness=run['stiffness'],
-                    source_jumps=run['source_jumps'], late_event=run['late_event'])
+                    source_jumps=run['source_jumps'], late_event=run['late_event'],
+                    conserved_rounding=run['conserved_rounding'])
         res = Result(sim, handle.value, 'transient', info)
         res.final_key, res.final_gv = run['key'], run['gv_next']
         res.final_pending = [(t - run['t'], sim.net.gate_names[gate], value) for t, gate, value, _ in run['pending']]

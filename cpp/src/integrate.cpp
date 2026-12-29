@@ -1830,6 +1830,7 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
         propagate_interval(run, a, d, d_base, t_part, same_piece, end);
         run.advance(end);
         refuse_overflow(run, t_in);
+        if (d->exact.generator) run.accumulated += (d->error - MACHINE_EPSILON) * (run.t - t_in) / d->h;
         // switching pattern: configurations with a dwell (not the passage of a cascade at one instant)
         if (run.t > t_in && (run.pattern.empty() || !(run.pattern.back() == run.key))) run.pattern.push_back(run.key);
         if (!run.suppress.empty() && !end.armed.empty()) {
@@ -2162,6 +2163,7 @@ RunOutput end_run(Run& run, const RunRequest& request) {
     out.stiffness = run.stiffness;
     // the largest rounding rate of the arithmetic used over the span of the run (binary64 tables: eps |lambda|max)
     out.stiffness_span = run.error_rate * std::abs(run.t - run.t0);
+    out.accumulated = run.accumulated;
     out.pattern = std::move(run.pattern);
     out.source_jumps = std::move(run.source_jumps);
     out.register_rounding = std::move(run.register_rounding);
@@ -2217,6 +2219,15 @@ void build_late_warning(const char* what, const RunOutput& run, std::vector<Warn
                                       "transient of the circuit moves the state " + e.state + ", which keeps an error of up to " +
                                       pyfmt::e(e.size, 1) + " of its largest value (info['late_event']); precision='full' "
                                       "locates the crossing inside the transient"});
+}
+
+void build_accumulated_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out) {
+    if (!(run.accumulated > STIFFNESS_WARNING_THRESHOLD) || run.stiffness > STIFFNESS_WARNING_THRESHOLD) return;
+    out.push_back({"UserWarning", std::string(what) + ": the propagation errors of the steps, up to " +
+                                      pyfmt::e(run.stiffness, 1) + " each (info['stiffness']), can add up to " +
+                                      pyfmt::e(run.accumulated, 1) + " of a quantity that the circuit conserves or changes "
+                                      "slowly: a resistance this small is below what the most precise arithmetic resolves "
+                                      "over the run; use a larger one, or an ideal connection"});
 }
 
 RunOutput run_core(const RunContext& context, const RunRequest& request) {

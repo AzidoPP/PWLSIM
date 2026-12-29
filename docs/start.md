@@ -128,6 +128,11 @@ same circuit: an edit of the circuit reaches both, settings and caches are its o
 `res.info['stiffness']` is the relative error per base step (at least machine epsilon); a warning above `1e-6` (`'fast'`: above the event
 tolerance). Criteria: `reference.md`. `'full'` is the second route by which a result of `'required'` is checked.
 
+The errors of the steps add up on a quantity that the circuit conserves or changes slowly (the charge of capacitors without a load).
+`res.info['conserved_rounding']` bounds the order of that sum over the run: 1e-6 after 1e4 periods of 200 steps with 1 mOhm between capacitors of 1 uF in
+`'required'`, rounding with `'full'`; a state that settles within the run is not affected. Where the precise arithmetic itself adds up beyond 1e-6 (resistances below
+about 1e-18 Ohm) the run warns.
+
 A crossing in binary64 is located to the finest step of the event search, `h 2^-50`. Where a transient of the circuit still moves a state in that
 step (time constants below about `1e-10` of the standard step) and the switching at the crossing holds the state there, the switching acts late: `res.info['late_event']`
 is `dict(size, t, state, event)`, `size` the bound of the error of the state in its largest value, with a warning above `1e-6` ("the switching at the crossing of

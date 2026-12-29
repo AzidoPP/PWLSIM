@@ -257,6 +257,7 @@ struct RunOutput {
     std::vector<StartJumpEnergy> start_jump_energy;
     double stiffness = 0.0;
     double stiffness_span = 0.0;      // largest rounding rate of the configurations * (t - t0): accumulated rounding
+    double accumulated = 0.0;         // the errors of the base steps taken on tables from the exact stamps or the precise flow
     std::vector<ConfigKey> pattern;   // the configurations of the run in the order visited
     std::vector<std::pair<double, double>> source_jumps;   // (t, J) constraint projections at source steps
     std::vector<double> register_rounding;   // per state: rounding bound of the register writes of the run
@@ -265,6 +266,8 @@ struct RunOutput {
 
 // the warning of a late switching, where the run has one
 void build_late_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
+// the warning of an accumulated error above STIFFNESS_WARNING_THRESHOLD whose single steps are below it
+void build_accumulated_warning(const char* what, const RunOutput& run, std::vector<WarningItem>& out);
 
 // What is constant during a run, with the operations on configurations that need nothing else.
 // The scales, the counters and the public call are the engine's: they outlive the run.

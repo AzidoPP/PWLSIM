@@ -12,6 +12,8 @@
   tests/repro (the precise flow);
 - a resistor between two capacitors from 1e-12 down to 1e-40 ohm: the closed form of the discharge, or a warning ('required',
   'full': exact down to 1e-23 ohm); where 'fast' overflows, the refusal names the arithmetic;
+- three capacitors without a load over thousands of periods: the error of their charge stays within the bound the run states
+  (info['conserved_rounding']), and one that adds up beyond the event tolerance's arithmetic is warned of;
 - steady states warn by the rule of the transients, with the reported error in the text;
 - a Simulator whose precision, base step or n_osc changes between runs gives the events and values of a fresh one
   (no propagator or field decision outlives the settings it was taken for)."""
@@ -176,6 +178,23 @@ def test_vanishing_resistor():
     print('[PASS] a resistor of 1e-12 .. 1e-40 ohm between capacitors: the closed form, a warning or a refusal')
 
 
+def test_long_run_of_a_conserved_charge():
+    """the charge of three capacitors joined by r is conserved: the error of a step adds up over 1e3 .. 6e5 steps.  At 1e-3 ohm
+    in binary64 it is stated; tables from the exact stamps lose digits below 1e-18 ohm only, and warn"""
+    for r, quiet in ((1e-3, True), (1e-5, True), (1e-12, True), (1e-22, False), (1e-23, False)):
+        for periods in (10, 3000):
+            elements, _, T = small_resistor(r)
+            sim = P.Simulator(mp_reference.to_pwlsim(P, elements[:-1]), T, {'g': 1})
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                run = sim.transient(periods * T, record=False)
+            error = np.max(np.abs(run['x'] * 2.1 / 10.0 - 1.0))
+            assert error <= 10.0 * run['conserved_rounding'] + 1e-12, (r, periods, error, run['conserved_rounding'])
+            words = [str(w.message) for w in caught]
+            assert not words if quiet else len(words) == 1 and 'can add up' in words[0], (r, periods, words)
+    print('[PASS] a conserved charge over 6e5 steps: its error is stated, and warned of where the arithmetic is at its end')
+
+
 def test_settings_change_on_one_simulator():
     """No decision outlives a change of setting: a Simulator that ran under other settings and then switches
     precision, base step and n_osc gives the events and values of a fresh Simulator with the new settings (the
@@ -233,7 +252,8 @@ def test_switching_sequences():
 def main():
     failed = False
     for test in (test_setting_values, test_fast_reports_binary64, test_required_against_full,
-                 test_steady_state_warnings, test_vanishing_resistor, test_settings_change_on_one_simulator, test_switching_sequences):
+                 test_steady_state_warnings, test_vanishing_resistor,
+                 test_long_run_of_a_conserved_charge, test_settings_change_on_one_simulator, test_switching_sequences):
         try:
             test()
         except Exception as e:  # noqa: BLE001
