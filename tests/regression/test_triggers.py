@@ -30,6 +30,7 @@ import time
 import subprocess
 import numpy as np
 from tests.support import util as U
+from tests.support.bars import TOOL_RESOLUTION
 import pwlsim as P
 
 
@@ -128,7 +129,7 @@ def test_t2_zvs():
                     float(np.max(np.abs(res.x0 - rt.x0) / np.maximum(np.abs(rt.x0), 1e-3))), 0.0, atol=1e-10)
         else:
             for k_, a_, b_ in zip(keys, m, ref):
-                U.check('T2 %s vs origin 0: %s' % (tag, k_), a_, b_, rtol=1e-10)
+                U.check('T2 %s vs origin 0: %s' % (tag, k_), a_, b_, rtol=TOOL_RESOLUTION)
         if tag == 'turn-on pending at T':
             pend = res.info['pending']
             U.check_true('T2 %s: Q1 turn-on pending at t = 0, solved at a shifted origin' % tag,
