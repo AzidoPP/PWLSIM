@@ -24,6 +24,8 @@ tolerance 1e-12 relative to the waveform scale unless stated.
   - set() of a law with the same structure does not rebuild; another frequency does;
   - Tabulated (order 1 and 3) with its stated error; AM; pulse / square / sawtooth / triangle / steps / piecewise
     polynomial values against their formulas;
+  - a run from the start of an orbit whose source by its law has not begun there: refused with the source's name, by every
+    call that takes the state; from the end of the orbit, or whole periods later, it stays on the orbit;
   - refusals (symmetry, read-only generator states).
 
 usage: python -B -m tests.core.test_time_sources"""
@@ -676,6 +678,62 @@ def wave_order():
     print('[PASS] Result.wave keeps an output jump at a sample instant a monotone pair')
 
 
+def orbit_start_before_a_delay():
+    """an orbit repeats its sources from t = 0 on, a run follows their laws: with a delay the two differ until it is over,
+    unless the part of the law that the delay leaves out is at rest too"""
+    from pwlx.control import transient_steps
+    from pwlx.simplis_bridge import PWM, ExportError, pwl_sine_response
+    T = 1e-5
+    laws = {'sawtooth': (P.Sawtooth(0.0, 1.0, T, delay=.5 * T), 'start'),
+            'sine': (P.Sine(1.0, 1 / T, phase=20.0, delay=T / 3, before='phase'), 'start'),
+            'long delay': (P.Sawtooth(0.0, 1.0, T, delay=2.5 * T), 'start end'),
+            'pulse left out': (P.Pulse(0.0, 1.0, delay=1.5 * T, width=.25 * T, period=T), 'start'),
+            'settled step': (P.Steps([.2 * T], [2.0], initial=1.0), 'start'),
+            'pulse': (P.Pulse(0.0, 1.0, delay=.5 * T, width=.25 * T, period=T), ''),
+            'no delay': (P.Sawtooth(0.0, 1.0, T), ''),
+            'phase': (P.Sine(1.0, 1 / T, delay=-T / 3), '')}
+
+    def refused(call, *words):
+        try:
+            call()
+        except P.InputError as e:
+            assert all(w in str(e) for w in words), str(e)
+            return True
+        return False
+    for name, (law, waits) in laws.items():
+        _, sim = _rc(law, C=1e-8, T=T)
+        orbit = sim.steady_state(nsamp=2, origin=.5 * T if name == 'settled step' else 'auto')
+        for state, which in ((orbit.start_state, 'start'), (orbit.end_state, 'end'), (orbit.start_state.replace(t=3 * T), '')):
+            calls = (lambda: sim.transient(state.t + T, start=state, nsamp=2).x1, lambda: sim.period_map(start=state)[0],
+                     lambda: sim.replay(t1=state.t + T, start=state)['x'])
+            for call in calls:
+                if which in waits.split():
+                    assert refused(call, 'the source V1', 'end_state', 't = %.12g s on' % law.gens[0].begins), (name, which)
+                else:
+                    _check('%s from the %s' % (name, which or 'start, later'), call()[:1], orbit.x1[:1], 1.0, 1e-9)
+        assert refused(lambda: transient_steps(sim, [(T, {})], start=orbit)) == ('start' in waits), name
+        if name != 'settled step':
+            sim.steady_state(start=orbit.start_state, nsamp=2)       # a solve repeats the law
+    # a run cut before the delay goes on: its state is not one of an orbit
+    _, sim = _rc(laws['sawtooth'][0], C=1e-8, T=T)
+    cut = sim.transient(T, start=sim.transient(.2 * T, nsamp=2).end_state, nsamp=2)
+    _check('cut before the delay', cut.x1, sim.transient(T, nsamp=2).x1, 1.0, 1e-9)
+    # a study of single periods from t = 0
+    for law, ok in ((P.Sawtooth(0.0, 1.0, T), True), (laws['sawtooth'][0], False), (P.Sawtooth(0.0, 1.0, 2 * T), False)):
+        c, _ = _rc(law, C=1e-8, T=T)
+        c.V('Vg', 'g', '0', 1.0)
+        c.SW('S1', 'g', 'n', 1.0, P.INF, 'g1')
+        c.SW('S2', 'n', '0', 1.0, P.INF, 'g2')
+        c.R('Rn', 'n', '0', 1e3)
+        mod = PWM(T, .5)
+        try:
+            pwl_sine_response(P.Simulator(c, T, mod.schedule()[1]), mod, 'v(n)', 10, 1e-3, n_skip=1, n_meas=1)
+            assert ok, law
+        except ExportError as e:
+            assert not ok and 'V1' in str(e), (law, e)
+    print('[PASS] the start of an orbit with a delayed source is refused as the start of a run, its end is not')
+
+
 def refusals():
     ck, sim = _rc(P.Sine(1.0, 1e3), 1e3, 1e-6, 1e-3)
     try:
@@ -727,6 +785,7 @@ def main():
     tabulated()
     am_source()
     law_values()
+    orbit_start_before_a_delay()
     refusals()
     wave_order()
     user_generators()

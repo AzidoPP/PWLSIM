@@ -310,6 +310,12 @@ class Simulator:
             x[len(start.x):] = start.x_sources
         return start, x
 
+    def _run_start(self, owner, start, **given):
+        """_stated of a run, which takes the laws of the sources as they are; a periodic solve repeats them"""
+        start, x = self._stated(owner, start, **given)
+        start.check_sources(owner, [(e.name, e.p['law'].gens[gi]) for e, gi, _, _ in self.net.gen_list], self.timing.tolerance)
+        return start, x
+
     def _x_from(self, x0):
         """a state vector from a vector, {state or element name: value} over the initial conditions, or None (these)"""
         net = self.net
@@ -410,7 +416,7 @@ class Simulator:
                 raise InputError('unknown trigger %r' % section)
             section = names.index(section)
         if start is not None:
-            start, x0 = self._stated('replay', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
+            start, x0 = self._run_start('replay', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0, suppress0=suppress0)
             return self._run(x0, start.t, t1, jac=jac, section=section, nsec=nsec, **start.arguments)
         return self._run(x0, t0, t1, jac=jac, section=section, nsec=nsec, key0=key0, gv0=gv0, pending0=pending0,
                          suppress0=suppress0)
@@ -473,8 +479,8 @@ class Simulator:
         'pending' with absolute times, 'suppress' as event ids)."""
         t_end = _V.real('transient', 't_end', t_end)
         if start is not None:
-            start, x0 = self._stated('transient', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0,
-                                     suppress0=suppress0)
+            start, x0 = self._run_start('transient', start, x0=x0, t0=t0, key0=key0, gv0=gv0, pending0=pending0,
+                                        suppress0=suppress0)
             t0 = start.t
         t0 = 0.0 if t0 is None else _V.real('transient', 't0', t0)
         if not t_end > t0:
@@ -540,7 +546,7 @@ class Simulator:
         start, whose edges at t = 0 no trigger is judged across).  start: a RunState in place of both; the period begins at
         its time."""
         if start is not None:
-            start, x0 = self._stated('period_map', start, x0=x0, key0=key0)
+            start, x0 = self._run_start('period_map', start, x0=x0, key0=key0)
             t0, given = start.t, start.arguments
         else:
             self._check()
@@ -773,7 +779,7 @@ class Simulator:
         self._check()
         clocks = [(self.net.gate_names[c[0]], c[1]) for c in self.timing.clocks]
         follow = follow and options.nper is None and not options.orbit_any and not options.symmetry
-        planned, own_laws = {}, []
+        planned, own_laws, begins = {}, [], []
         try:
             if self.net.gen_list or clocks:
                 from .waveforms import orbit_plan
@@ -782,6 +788,9 @@ class Simulator:
                     return orbit_plan(self.net.gen_list, self.timing.period, nper, options.aperiodic, snap, options.origin_s,
                                       clocks=clocks)
                 nper, hold, snaps, planned = plan(options.nper, options.snap)
+                fixed = [name for name, why, _ in planned['held_sources'] if why != 'settled']
+                begins = [(e.name, g.begins) for e, gi, _, _ in self.net.gen_list if e.name not in fixed
+                          for g in (e.p['law'].gens[gi],) if g.begins > 0.0]
                 for element, law in snaps:
                     own_laws.append((element, element.p['law']))
                     self.ckt._set_law(element, law)
@@ -809,6 +818,8 @@ class Simulator:
             if own_laws:
                 self._check()
         orbit_info(orbit).update(planned)
+        if options.record:
+            orbit.start_state, orbit.end_state = (s.of_orbit(begins) for s in (orbit.start_state, orbit.end_state))
         return orbit
 
     def _solve_or_march(self, options, homotopy, evolve):

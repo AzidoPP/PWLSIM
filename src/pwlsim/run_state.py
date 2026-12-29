@@ -30,15 +30,17 @@ class RunState:
     armed        the guards that cross where they reach zero (None: a state that no run reached)
     crossing     the guards that reached zero at t, one instant with the changes due: they cross in the run that starts here
     x_low        of a run in more than binary64: what x and x_sources, one after the other, leave of its state (None: binary64)
+    begins       of a periodic orbit: ((source, time from which its law is the one of the orbit), ...) of the sources with a
+                 delay or a one-shot law that has settled
 
     The object does not change; replace(x=..., ...) gives a state with other values.  It pickles and holds no simulator.
     Simulators of a circuit with other states, gates, elements or triggers refuse it by their names."""
-    __slots__ = ('t', 'x', 'x_sources', 'key', 'gates', 'pending', 'fired', 'armed', 'crossing', 'x_low',
+    __slots__ = ('t', 'x', 'x_sources', 'key', 'gates', 'pending', 'fired', 'armed', 'crossing', 'x_low', 'begins',
                  'state_names', 'gate_names', 'elements', 'trigger_names')
     NAMES = ('state_names', 'gate_names', 'elements', 'trigger_names')
 
     def __init__(self, names, t, x, x_sources, key, gates, pending=(), fired=(), armed=None, crossing=(),
-                 x_low=None):
+                 x_low=None, begins=()):
         def put(field, value):
             object.__setattr__(self, field, value)
         for field, given in zip(self.NAMES, names):
@@ -53,6 +55,7 @@ class RunState:
         put('armed', None if armed is None else tuple(sorted(armed)))
         put('crossing', tuple(sorted(crossing)))
         put('x_low', None if x_low is None else _fixed(x_low, float))
+        put('begins', tuple((str(name), float(at)) for name, at in begins))
 
     def __setattr__(self, name, value):
         raise AttributeError('a RunState does not change: replace(%s=...) gives another one' % name)
@@ -70,7 +73,7 @@ class RunState:
 
     def __reduce__(self):
         return RunState, (self.names, self.t, self.x, self.x_sources, self.key, self.gates, self.pending, self.fired, self.armed,
-                          self.crossing, self.x_low)
+                          self.crossing, self.x_low, self.begins)
 
     @property
     def names(self):
@@ -91,7 +94,7 @@ class RunState:
                         self.x if x is None else self._changed('x', self.state_names, self.x, x), self.x_sources,
                         self.key if key is None else key,
                         self.gates if gates is None else self._changed('gates', self.gate_names, self.gates, gates),
-                        self.pending if pending is None else pending, self.fired)
+                        self.pending if pending is None else pending, self.fired, begins=self.begins)
 
     @staticmethod
     def _changed(field, names, old, given):
@@ -113,6 +116,21 @@ class RunState:
                     '%s only in %s: %s' % (what, where, ', '.join(map(str, listed)))
                     for where, listed in (('this circuit', here), ('that one', there)) if listed)
                     or '%s in another order' % what))
+
+    def of_orbit(self, begins):
+        """this state as one of a periodic orbit whose sources have their laws from the times `begins` on"""
+        return RunState(*self.__reduce__()[1][:-1], begins)
+
+    def check_sources(self, owner, laws, tolerance):
+        """refuse a start of a run at which a source has not yet the law it has in the orbit the state is of.  laws: [(source,
+        generator)] of the circuit"""
+        for name, law in laws:
+            if (name, law.begins) in self.begins and not law.established(self.t, tolerance):
+                raise InputError(
+                    '%s: start is the state of a periodic orbit at t = %.12g s, where the source %s has by its law not begun: '
+                    'the orbit has the law it follows from t = %.12g s on, and the run would leave the orbit.  Start from '
+                    'the end_state of the orbit, or where that lies before this time too from start.replace(t=...) a whole '
+                    'number of orbit periods later' % (owner, self.t, name, law.begins))
 
     def guard(self, event):
         """a guard in words"""

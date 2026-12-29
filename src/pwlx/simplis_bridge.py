@@ -2377,7 +2377,8 @@ def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n
     comparator / VCO equations), started from the periodic state res0: H = 2 c / U, c = Fourier coefficient of expr
     at f_m over n_meas modulation cycles after n_skip cycles (exact pwlsim integrals; N switching periods per
     modulation cycle, so the window holds whole periods and whole cycles), U = -j amp.  An independent check of
-    SIMPLIS-FX at the excitation frequency (to O(amp^2)).  A Simulator with state triggers is refused (ExportError).
+    SIMPLIS-FX at the excitation frequency (to O(amp^2)).  A Simulator with state triggers is refused (ExportError), and a
+    time-varying source that does not repeat in every switching period from t = 0 on.
     Returns dict(f_m, H, n_periods, cpu_s)."""
     _refuse_triggers(sim, "pwl_sine_response")
     steady_kw = dict(steady_kw or {})
@@ -2399,6 +2400,14 @@ def pwl_sine_response(sim, mod, expr, N, amp, gates=None, res0=None, n_skip=2, n
     else:
         ints, tk = mod.edges(lambda t: u0 + 0.0 * np.asarray(t, float), n_per)
         v_line = float(sim.ckt[line].val)
+    # every switching period is a run from t = 0
+    even = np.ptp(np.diff(tk)) <= 1e-12 * T0
+    for e, gi, _, _ in sim.net.gen_list:
+        law = e.p["law"].gens[gi]
+        if not (even and law.periodic and abs(T0 / law.P - round(T0 / law.P)) <= 1e-12 and law.established(0.0)):
+            raise ExportError("pwl_sine_response: the source %s does not repeat in every switching period from t = 0 on, at "
+                              "which the runs of the periods start (a delay, another period, or a modulated switching period)"
+                              % e.name)
     x, key = res0.x0, res0.key_start
     acc = 0.0 + 0.0j
     try:

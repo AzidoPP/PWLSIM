@@ -248,6 +248,22 @@ class GenSpec(object):
     def value(self, t, tol=0.0):
         return float(self.c @ self.anchor(t, tol))
 
+    @property
+    def begins(self):
+        """the time from which the law is the one a periodic orbit has: a periodic one repeats, a one-shot one has settled"""
+        return self.td if self.periodic else float(self.knots[-1]) if len(self.knots) else -math.inf
+
+    def established(self, t, tol=0.0):
+        """whether the law has from t on the values of that orbit: no part of it before `begins` differs from them"""
+        if t + tol >= self.begins:
+            return True
+        if self.periodic:                            # the last repetition before the delay, at whose end the law begins
+            ends, there, here = self.td - self.P + np.append(self.knots[1:], self.P), self.vecs, self.before
+        else:
+            ends, there, here = self.knots, np.vstack([self.before, self.vecs[:-1]]), self.vecs[-1]
+        scale = max(np.abs(self.vecs).max(), np.abs(self.before).max())
+        return not np.any(np.abs(there[ends > t + tol] - here) > JUMP_RTOL * scale)
+
     # ------------------------------------------------------------------ edits
     def scaled(self, a):
         g = object.__new__(GenSpec)
