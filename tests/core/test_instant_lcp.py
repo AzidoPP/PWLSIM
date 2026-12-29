@@ -386,7 +386,9 @@ def window_cycle():
     s_ev = [t for t, _ in _events(r, 'S1')]
     d_ev = _events(r, 'D1')
     assert len(d_ev) == 1 and d_ev[0][0] not in s_ev, (s_ev, d_ev)     # not switched at the gate edge
-    e1 = _check('turn-off at the current zero', [d_ev[0][0]], [t2], scale=tol, rtol=1.0)
+    # located by what the diode's capacitor resolves, not by the 5e5 J of the unrelated inductor
+    e1 = _check('turn-off at the current zero', [d_ev[0][0]], [t2], scale=tol, rtol=1e-3)
+    assert r.info['late_event'] is None, r.info['late_event']
     q = float(0.3 * tau - I0 * t2)                    # charge through D1 up to the zero (1 Ohm)
     e2 = _check('diode charge', [r.integral('D1.i')], [q], rtol=1e-6)
     print('[PASS] crossing half a time tolerance after a gate edge with bands of different windows: cycle resolved '

@@ -687,12 +687,28 @@ static void open_guards(Interval& s) {
     s.suppressed = any ? suppressed.data() : nullptr;
 }
 
+// the sizes by which an error of each state is measured: its largest value, at least SHOOTING_SCALE_FLOOR of its circuit scale
+static std::vector<double> error_scales(const RunContext& context) {
+    std::vector<double> out;
+    context.scales.kind_scale_vector(context.net, out);
+    for (size_t q = 0; q < out.size(); ++q) out[q] = std::max(context.scales.maximum[q], SHOOTING_SCALE_FLOOR * out[q]);
+    return out;
+}
+
+// the most that the energy scale of a state counts of its own in the end of a bisection: with bisect_rtol 1e-10 a tenth of
+// STIFFNESS_WARNING_THRESHOLD of its largest value stays open
+constexpr double ENERGY_SCALE_SHARE = 1e3;
+
 // the event of the interval: the crossing between the current point (not crossed) and z_hi (crossed), one step of `level`
 // apart or the time cap (> 0), found by bisection
 static void locate_crossing(Interval& s, int32_t level, const double* z_hi, const double* dz_hi,
                             const std::vector<int32_t>& path_hi, double cap = 0.0) {
     timers::Scoped tm_bi(timers::PI_BISECT);
     s.scales.state_scale_vector(s.net, s.ws.state_scale);
+    // the energy of another state, however large, leaves a state its own digits
+    const std::vector<double> own = error_scales(s.run.context);
+    for (size_t q = 0; q < own.size(); ++q)
+        if (own[q] > 0.0) s.ws.state_scale[q] = std::min(s.ws.state_scale[q], ENERGY_SCALE_SHARE * own[q]);
     bisect_event(s.net, s.a, s.d, s.z.data(), s.path, level, z_hi, path_hi, s.armed.data(), s.Lb, s.suppressed, s.floor,
                  s.knees, s.z_a.data(), s.dz.data(), dz_hi, cap, s.opts.bisect_rtol, s.ws.state_scale, s.event);
     s.path.swap(s.event.path_hi);
@@ -1638,14 +1654,6 @@ bool left_to_next(const Run& run) {
            std::any_of(schedule.pending.begin(), schedule.pending.end(),
                        [&](const PendingAction& p) { return p.t >= schedule.own_end && p.t <= last; }) ||
            !run.context.timing.edges_at(run.t1).empty();
-}
-
-// the sizes by which an error of each state is measured (LateEvent)
-std::vector<double> error_scales(const RunContext& context) {
-    std::vector<double> out;
-    context.scales.kind_scale_vector(context.net, out);
-    for (size_t q = 0; q < out.size(); ++q) out[q] = std::max(context.scales.maximum[q], SHOOTING_SCALE_FLOOR * out[q]);
-    return out;
 }
 
 // the crossing ev of configuration a in binary64: whether its finest step leaves a move of a state open (LateEvent)
