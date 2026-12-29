@@ -15,7 +15,7 @@ from .errors import (
     SingularConfigError, StructureError, SymmetryError, UnstableOrbitError,
 )
 
-_ABI = 16                                # the core interface this binding is written for (pwl_abi_version)
+_ABI = 17                                # the core interface this binding is written for (pwl_abi_version)
 
 c_dptr = ctypes.POINTER(ctypes.c_double)
 c_i32p = ctypes.POINTER(ctypes.c_int32)

@@ -139,7 +139,7 @@ const char* pwl_timers_json(void) {
 }
 
 int32_t pwl_abi_version(void) {
-    return 16;   // the interface of c_api.h; a binding checks it before any other call
+    return 17;   // the interface of c_api.h; a binding checks it before any other call
 }
 
 const char* pwl_build_info(void) {
