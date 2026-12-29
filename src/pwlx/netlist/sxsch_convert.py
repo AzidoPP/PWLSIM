@@ -9,6 +9,7 @@ running a solver.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 
 from .simplis_import import simplis_number
@@ -31,6 +32,11 @@ def _props(instance: SXInstance, document: SXDocument):
     pin_count = len(symbol.pins) if symbol else max(2, len(nets))
     nodes = tuple(nets.get(f"pin{i}", "0") for i in range(1, pin_count + 1))
     return symbol, model, ref, nodes
+
+
+def _deck_nodes(nodes):
+    """the two nodes of a card as the deck language reads them: a net name with other characters ('#VOUT') quoted"""
+    return " ".join(n if re.fullmatch(r"\w+", n) else json.dumps(n) for n in nodes[:2])
 
 
 def _pwl_value(value: str):
@@ -63,10 +69,9 @@ def _pwlr_model(ref: str, points):
 def _source(instance: SXInstance, model: str, ref: str, nodes):
     """(SIMPLIS card, deck card) of a DC, sine or pulse source symbol.  An AC source is left out: alone between two
     parts that have no card it makes the deck of an otherwise convertible schematic float."""
-    p, n = nodes[:2]
     value = (instance.property("VALUE") or "").strip()
     source_model = (instance.property("SOURCE_MODEL") or "").upper()
-    simplis, deck = f"{ref} {p} {n}", f"v{ref.lstrip('V')} {p} {n}"
+    simplis, deck = f"{ref} {nodes[0]} {nodes[1]}", f"v{ref.lstrip('V')} {_deck_nodes(nodes)}"
 
     def sine(off, amp, freq):
         off, amp, freq = map(_fmt, (off, amp, freq))
@@ -136,7 +141,7 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
                 ic_match = re.search(r"\bIC(?:ANAL)?\s*=\s*([^\s]+)", ic, re.I)
                 tail = f" IC={ic_match.group(1)}" if ic_match else ""
                 simplis_cards.append(f"{ref} {nodes[0]} {nodes[1]} {value}{tail}")
-                netlist_cards.append(f"{model}{ref.lstrip(model)} {nodes[0]} {nodes[1]} {value}{tail}")
+                netlist_cards.append(f"{model}{ref.lstrip(model)} {_deck_nodes(nodes)} {value}{tail}")
                 supported.append(ref)
                 continue
             if model in {"V", "X"}:
@@ -150,7 +155,7 @@ def convert_sxsch(document: SXDocument | str) -> ConvertedSchematic:
                 mname = f"{ref}_TP_SSPWLR"
                 params = " ".join(f"X{i}={_fmt(v)} Y{i}={_fmt(iq)}" for i, (v, iq) in enumerate(points))
                 simplis_cards.extend([f"!{ref} {nodes[0]} {nodes[1]} {mname} IC=1", f".MODEL {mname} VPWLR NSEG={len(points)-1} {params}"])
-                netlist_cards.append(f"d{ref} {nodes[0]} {nodes[1]} D_{ref}")
+                netlist_cards.append(f"d{ref} {_deck_nodes(nodes)} D_{ref}")
                 netlist_cards.append(f".model D_{ref} D(vf={_fmt(vf)} ron={_fmt(ron)} roff={_fmt(roff)})")
                 supported.append(ref)
                 continue

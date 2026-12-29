@@ -12,6 +12,10 @@ def test_deck_and_schematic_share_the_number_reader():
             "Attributes type=symbol name=\"resz\" x=0 y=0 orient=N0\nProperty name=\"REF\" value=\"R1\"\n"
             "Property name=\"VALUE\" value=\"@\"\nNetnames pin1=\"1\" pin2=\"0\"\n.EndInstance\n"
             ".EndSchematic\n.EndComponent\n")
+    # a net name that the deck language takes only in quotes
+    hidden = convert_sxsch(N.parse_sxsch(text.replace("@", "10").replace('pin1=\"1\"', 'pin1=\"#VOUT\"')))
+    assert hidden.simplis.splitlines()[1] == "R1 #VOUT 0 10"
+    assert N.elaborate(N.parse(hidden.netlist)).elements[0].nodes == ("#VOUT", "0")
     for value, ok in (("2meg", True), ("inf", True), ("1kHz", False)):
         converted = convert_sxsch(N.parse_sxsch(text.replace("@", value)))
         assert (converted.supported, converted.unsupported) == ((("R1",), ()) if ok else ((), ("R1",)))
