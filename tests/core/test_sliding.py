@@ -26,6 +26,7 @@ from tests.support.numeric import finite_max
 import copy
 import os
 import pickle
+import warnings
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -1430,6 +1431,56 @@ def test_section_in_a_segment():
     print('[PASS] sections inside, at the end of and after a held motion: period and multiplier in closed form')
 
 
+def test_section_on_a_sliding_comparator():
+    """a capacitor charged through 1 ohm while a comparator finds it below 0.5 V.  Without hysteresis, or with one below what the
+    guard resolves, the voltage is held: no orbit, whichever of the comparator's triggers is the section.  With a band the
+    relay cycle in closed form, or the error of its period reported.  Beside a relaxation oscillator: refused on the held
+    comparator, its period on the oscillator's"""
+    def relay(band, beside=False):
+        c = P.Circuit()
+        c.V('v', 'p', '0', 1.0)
+        c.SW('s', 'p', 'a', 1.0, P.INF, 'q')
+        c.C('c', 'a', '0', 1e-6)
+        c.R('r', 'a', '0', 10.0)
+        c.Comparator('q', {'1': 0.5, 'v(a)': -1.0}, None, hysteresis=band)
+        if beside:
+            c.R('rw', 'p', 'x', 1e3)
+            c.C('cx', 'x', '0', 1e-6)
+            c.SW('sx', 'x', '0', 1.0, P.INF, 'z')
+            c.Comparator('z', 'v(x)', 0.5, hysteresis=0.4)
+        return P.Simulator(c, 1e-3, {})
+
+    for band, beside in ((0.0, False), (1e-12, False), (1e-9, False), (0.0, True)):
+        for section in ('q.on', 'q.off'):
+            for orbit in ('stable', 'any'):
+                try:
+                    r = relay(band, beside).steady_state_autonomous(section, nsamp=2, orbit=orbit)
+                except P.InputError as e:
+                    assert "'%s'" % section in str(e) and 'slides' in str(e) and 'on a trigger that' in str(e), e
+                else:
+                    raise AssertionError((band, section, r.info['period']))
+    for band in (1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-1):
+        for tol in (1e-9, 1e-13):
+            for section in ('q.on', 'q.off'):
+                rise, fall, end = 1e-5 / 11, 1e-5, 10 / 11
+                high, low = 0.5 + band / 2, 0.5 - band / 2
+                period = rise * np.log1p(band / (end - high)) + fall * np.log1p(band / low)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('always')
+                    r = relay(band).steady_state_autonomous(section, nsamp=2, tol=tol)
+                stated = r.info['period_error']
+                error = abs(r.info['period'] / period - 1.0)
+                assert error <= 2.0 * (stated or bars.TOOL_RESOLUTION), (band, tol, section, error, stated)
+                assert [w for w in caught if 'a smaller tol' in str(w.message)] if stated else not caught, (band, tol, stated)
+                assert not stated or band < 1e-4 and tol > 1e-13, (band, tol, stated)
+    # the capacitor beside: 1 kohm and 1 uF towards 1 V (1 / 1001 V while the switch discharges it) between 0.3 and 0.7 V
+    want = 1e-3 * np.log(0.7 / 0.3) + 1e-3 / 1001 * np.log((0.7 - 1 / 1001) / (0.3 - 1 / 1001))
+    for section in ('z.on', 'z.off'):
+        r = relay(0.0, True).steady_state_autonomous(section, nsamp=2)
+        assert abs(r.info['period'] / want - 1) <= bars.TOOL_RESOLUTION and r.info['period_error'] is None, r.info['period']
+    print('[PASS] a section on a comparator that slides is refused; relay cycles in closed form or with their error')
+
+
 def test_diode_that_ends_a_held_motion():
     """one or two held currents into C || R, a diode between the node and a sine source: the diode turns on and off while
     the currents are held.  End value, average and mean square of the node are those of the same node fed by a current
@@ -1594,7 +1645,8 @@ def main():
                  test_sensitivity_where_a_share_ends,
                  test_sensitivity_of_clamps_with_a_second_comparator, test_loop_and_cut_set_kept_by_the_switching,
                  test_register_write_beside_a_held_current, test_ringing_beside_a_held_current,
-                 test_surface_left_once_per_period, test_section_in_a_segment, test_diode_that_ends_a_held_motion,
+                 test_surface_left_once_per_period, test_section_in_a_segment,
+                 test_section_on_a_sliding_comparator, test_diode_that_ends_a_held_motion,
                  test_start_beside_the_threshold, test_two_converters_beside_a_strapped_state,
                  test_staggered_sensitivity, test_two_surfaces,
                  test_sliding_spectrum_and_competing_peaks,

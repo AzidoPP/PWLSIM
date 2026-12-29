@@ -126,6 +126,7 @@ struct PeriodicInfo {
     OriginStateSnapshot origin_state;
 
     double period = 0.0; // autonomous period Tp
+    std::optional<double> period_error;     // of an autonomous orbit: relative, where above STIFFNESS_WARNING_THRESHOLD
     double period_residual = 0.0;
     double stiffness = 0.0;
     std::optional<LateEvent> late;

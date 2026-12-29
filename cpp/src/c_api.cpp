@@ -2249,6 +2249,9 @@ std::string serialize_periodic_info_json(
     if (autonomous) {
         os << ",\"period\":";
         write_json_num(os, info.period);
+        os << ",\"period_error\":";
+        if (info.period_error) write_json_num(os, *info.period_error);
+        else os << "null";
         os << ",\"picard_periods\":" << info.picard_periods;
         os << ",\"key\":[";
         for (size_t i = 0; i < info.key.vals.size(); ++i) {

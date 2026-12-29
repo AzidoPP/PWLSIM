@@ -2,6 +2,7 @@
 
 #include "pwlsim/blas_lapack.hpp"
 #include "pwlsim/pyfmt.hpp"
+#include "pwlsim/sliding_watch.hpp"
 #include "pwlsim/timers.hpp"
 
 #include <algorithm>
@@ -2290,6 +2291,32 @@ struct DrivenSolve : OrbitSolve<DrivenMap> {
 // ============================================================================
 // Autonomous orbits
 // ============================================================================
+// What a run around a short orbit shows: whether it holds the threshold of a trigger in a sliding segment, and the largest move
+// of a state from the start, in its scale, at the ends of the intervals
+struct ShortOrbit final : RecorderSink {
+    const std::string& trigger;
+    const std::vector<double>& start;
+    const std::vector<double>& scale;
+    bool slides = false;
+    double moved = 0.0;
+    ShortOrbit(const std::string& trigger_, const std::vector<double>& start_, const std::vector<double>& scale_)
+        : trigger(trigger_), start(start_), scale(scale_) {}
+    void on_begin(double, double, const double*, const ConfigKey&, const int32_t*) override {}
+    bool needs_step_grid(int32_t, double, double) const override { return false; }
+    void on_piece(const std::shared_ptr<const Alg>&, const std::shared_ptr<const Dyn>&, const std::shared_ptr<const Dyn>&, bool,
+                  double, double, const double*, const double* z, const double*, int32_t, const std::vector<int32_t>&, PairState&&,
+                  const PairState&) override {
+        for (size_t i = 0; i < start.size(); ++i) moved = std::max(moved, std::abs(z[i] - start[i]) / scale[i]);
+    }
+    void on_event(double, bool, const std::shared_ptr<const Alg>&, const ConfigKey&, const ConfigKey&, const double*,
+                  const int32_t*, const int32_t*, const std::vector<std::pair<int32_t, int32_t>>&) override {}
+    void on_end(double, const double*, const ConfigKey&) override {}
+    void on_sliding(const SlidingMode&, const std::vector<std::shared_ptr<const Alg>>&, double, double, const double*,
+                    const double*, const SlidingFlow&, const std::vector<std::pair<std::string, std::string>>& pairs) override {
+        for (const auto& [a, b] : pairs) slides = slides || a == trigger || b == trigger;
+    }
+};
+
 struct SectionSolve : OrbitSolve<SectionMap> {
     Evaluation first{};                          // the start of the iteration ...
     std::optional<Evaluation> transient{};       // ... and the last iterate that the transient from it reached
@@ -2450,6 +2477,7 @@ struct SectionSolve : OrbitSolve<SectionMap> {
         }
         if (!std::isfinite(e)) e = NONE;
         const double period = info.period = o.run.t;
+        judge_short_orbit(period);
         report(o.held, "Poincare map");
         info.gv0 = o.start.discrete.gates;
         info.key = *o.image.key;
@@ -2473,6 +2501,44 @@ struct SectionSolve : OrbitSolve<SectionMap> {
         }
         out.info = std::move(info);
         return out;
+    }
+
+    // an orbit whose motion is close to what the firings are resolved to (bisect_rtol of the scales of the states).  A map ends
+    // at the next firing of the section, before a comparator that slides is recognised, and closes on one alternation of it: a
+    // run that goes on from there slides, and the section is refused.  Else the error of the period is reported
+    void judge_short_orbit(double period) {
+        const OrbitState begin = o.from(o.start.x);
+        std::vector<double> z(o.run.z);
+        std::copy_n(begin.x.begin(), n, z.begin());
+        const std::vector<double> rate = flow_rate(*run.cache->lookup(o.run.key_start), z.data());
+        // the rate at the start against a move that would be reported, with room for a start on the fast part of the orbit
+        const double least = 100.0 * run.opts.bisect_rtol / STIFFNESS_WARNING_THRESHOLD;
+        for (int32_t i = 0; i < n; ++i)
+            if (std::abs(rate[i]) * period > least * o.sc[i]) return;
+        const std::vector<double> x = states(begin);
+        ShortOrbit watch(map.name, x, o.sc);
+        try {
+            const BesideTheSolve beside(run.scales);
+            map.run_from(begin, 0.0, std::max(8.0 * period, 16.0 * run.timing.tolerance), {.rec = &watch});
+        } catch (const PwlException& err) {
+            pass_over(err);
+        }
+        if (watch.slides)
+            throw PwlException(PWL_ERR_INPUT,
+                               "autonomous steady state: the section trigger '" + map.name + "' is that of a comparator that "
+                               "slides: it holds its input on the threshold by switching without end, and the map from one "
+                               "firing to the next closes on one of these switchings (" + pyfmt::g(period, 3) + " s), not on a "
+                               "period of the circuit.  Put the section on a trigger that fires once per period, e.g. an "
+                               "add_trigger on a state that oscillates; if no state does, the circuit rests there and a "
+                               "transient shows it");
+        const double error = watch.moved > 0.0 ? run.opts.bisect_rtol / watch.moved : 0.0;
+        if (!(error > STIFFNESS_WARNING_THRESHOLD)) return;
+        info.period_error = error;
+        info.warnings.push_back({"UserWarning", "autonomous steady state: the orbit moves no state by more than " +
+                                                    pyfmt::e(watch.moved, 1) + " of its largest value, and its period " +
+                                                    pyfmt::g(period, 6) + " s is resolved to about " + pyfmt::e(error, 1) +
+                                                    " of itself (info['period_error']); a smaller tol locates the firings "
+                                                    "more finely"});
     }
 
     // an unstable orbit is refused, carried by the error

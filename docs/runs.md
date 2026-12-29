@@ -102,7 +102,10 @@ attractor=False` raises `UnstableOrbitError` (`err.subharmonic == 2`). `nper=k` 
 
 A circuit without time-based gating has a free period. `sim.steady_state_autonomous(section, ...)` solves the orbit on the Poincare section
 that is the firing of the trigger `section`: the period starts right after it fired (action applied; with a delay, pending) and ends when it
-fires again; `info['period']` equals `res.span`. `t_max` [s] limits one section-to-section run. No clocks and no periodic source allowed. An
+fires again; `info['period']` equals `res.span`. `t_max` [s] limits one section-to-section run. No clocks and no periodic source allowed.
+A `section` of a comparator that slides (it holds its input on the threshold by switching without end) raises `InputError` naming it: choose a trigger that
+fires once per period. The firings are located to `bisect_rtol` of the scales of the states; where the orbit moves the states so little that this is more than 1e-6
+of the period, `info['period_error']` is the relative error of the period, with a warning (`None` otherwise); a smaller `tol` reduces it. An
 unstable orbit raises `UnstableOrbitError` unless `orbit='any'`. `continuation(..., section=name)` continues it. If a warm solve with
 `n_init > 0` collapses the oscillation it is repeated once from `x0` without initial periods (`info['n_init_retry']`). Astable RC
 oscillator, Schmitt thresholds as triggers on `v(a)` (constant initial gates `{"gc": 1, "gd": 0}`; the triggers take over):
