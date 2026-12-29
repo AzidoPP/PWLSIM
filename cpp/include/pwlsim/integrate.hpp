@@ -297,7 +297,7 @@ struct RunContext {
     // constraints hold to rounding
     bool strict_jump_ok(const Alg& a, const double* z, const Bracket& bracket) const;
     // check, do not repair: the residual of the constraints of configuration a, just propagated, on the state that arrives
-    // at a configuration change.  The tables of a configuration are those of its minimal coordinates (config.cpp,
+    // at a configuration change.  The tables of a configuration are those of its minimal coordinates (kernels.hpp
     // project_top), so it is the rounding of the last step; it is recorded relative to its rounding scale |C'||x| + |c'||u|
     // (stats.drift_max, a report)
     void check_arrival(const Alg& a, const double* z) const;

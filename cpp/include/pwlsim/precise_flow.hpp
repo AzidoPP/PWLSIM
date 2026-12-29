@@ -14,6 +14,9 @@ namespace pwlsim {
 struct Alg;
 struct Dyn;
 
+// the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
+using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
+
 bool certified_solve(const CompiledNet& net, const ConfigKey& key, const Matrix& G, const Matrix& rhs,
                      Matrix& output, double& rcond);
 // The matrix G of a configuration with the low words of its stamp sums (net.G0_tail; zero in the rows of the switches,

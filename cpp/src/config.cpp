@@ -4,17 +4,12 @@
 #include "pwlsim/segments.hpp"
 #include "pwlsim/timers.hpp"
 #include "pwlsim/blas_lapack.hpp"
-#include "pwlsim/kernels.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
-#include <functional>
 #include <limits>
-#include <optional>
 
 namespace pwlsim {
 
@@ -146,22 +141,6 @@ void build_guard_rows(const CompiledNet& net, Alg& a, const std::vector<TriggerD
     }
 }
 
-void fill_chunk_powers_top(const BlasLapack& bl, int32_t n_top, int32_t N,
-                           const Matrix& E0_xx, const double* E0_top,
-                           std::vector<double>& data, int32_t start, int32_t end) {
-    const size_t blk_sz = static_cast<size_t>(n_top) * static_cast<size_t>(N);
-    for (int32_t k = start; k < end; ++k) {
-        const double* prev = data.data() + static_cast<size_t>(k - 1) * blk_sz;
-        double* cur = data.data() + static_cast<size_t>(k) * blk_sz;
-        for (size_t i = 0; i < blk_sz; ++i) {
-            cur[i] = prev[i] + E0_top[i];
-        }
-        if (n_top > 0 && N > 0) {
-            bl.gemm(false, false, n_top, N, n_top, 1.0, E0_xx.ptr(), n_top, prev, N, 1.0, cur, N);
-        }
-    }
-}
-
 } // namespace
 
 // ============================================================================
@@ -198,175 +177,11 @@ const BalancedFlow& Alg::get_balanced_flow() const {
     return bf;
 }
 
-// ============================================================================
-// Dyn Methods
-// ============================================================================
 std::vector<double> flow_rate(const Alg& a, const double* z) {
     std::vector<double> f(static_cast<size_t>(a.M_top.cols), 0.0);
     if (a.M_top.rows > 0)
         BlasLapack::instance().gemv(false, a.M_top.rows, a.M_top.cols, 1.0, a.M_top.ptr(), z, 0.0, f.data());
     return f;
-}
-
-ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h) {
-    ManifoldMap mp;
-    const NormCons& cons = a.cons;
-    if (!cons.any()) return mp;
-    Matrix Wi, Wih, Wh;
-    net.metric(a.key, Wi, Wih, Wh);
-    PairManifold exact = exact_manifold(a.onto.K, quiet_correction(a.A, cons.x, Wih, Wh, h));
-    mp.K = std::move(exact.K.hi);
-    mp.P = std::move(exact.P.hi);
-    mp.valid = true;
-    return mp;
-}
-
-void Dyn::ensure_fine() const {
-    if (fine_ready.load(std::memory_order_acquire)) return;
-    std::lock_guard<std::mutex> lk(fine_mtx);
-    if (fine_ready.load(std::memory_order_relaxed)) return;
-    timers::Scoped tm_f(timers::DYN_FINE);
-    if (L > Lm) {
-        // the dyadic chain of the full grid from its Taylor level L, doubled down to level Lm + 1 (the levels finer
-        // than the eager ones), in the minimal coordinates
-        auto full = expm_e_top(M_src, n, h, L, Lm + 1, proj.get());
-        size_t nb = 0;
-        for (int32_t l = Lm + 1; l <= L; ++l) {
-            E_top[static_cast<size_t>(l)] = std::move(full[static_cast<size_t>(l)]);
-            nb += E_top[static_cast<size_t>(l)].nbytes();
-        }
-        fine_bytes = nb;
-        charge(static_cast<int64_t>(nb));
-    }
-    fine_ready.store(true, std::memory_order_release);
-}
-
-std::shared_ptr<const PowerBlock> Dyn::get_powers(int32_t kc) const {
-    std::lock_guard<std::mutex> lk(p_mtx);
-    if (kc > power_width) {
-        power_width = std::max(kc, 2 * power_width);
-    }
-    int32_t target = std::min(kc, power_width);
-    if (p_blk && p_blk->used >= target) {
-        return p_blk;
-    }
-    timers::Scoped tm_p(timers::DYN_POWERS);
-    int32_t old_used = p_blk ? p_blk->used : 0;
-    int32_t cap =std::min(power_width, std::max(target, (p_blk ? 2 * p_blk->used : 1)));
-    auto next = std::make_shared<PowerBlock>();
-    next->width = power_width;
-    next->used = target;
-    next->n_top = n;
-    next->N = N;
-    const size_t blk_sz = static_cast<size_t>(n) * static_cast<size_t>(N);
-    next->data.resize(static_cast<size_t>(cap) * blk_sz);
-    if (old_used > 0 && blk_sz > 0) {
-        std::memcpy(next->data.data(), p_blk->data.data(), static_cast<size_t>(old_used) * blk_sz * sizeof(double));
-    } else if (blk_sz > 0) {
-        std::memcpy(next->data.data(), E_top[0].ptr(), blk_sz * sizeof(double));
-        old_used = 1;
-    }
-    if (target > old_used) {
-        fill_chunk_powers_top(BlasLapack::instance(), n, N, E0_xx, E_top[0].ptr(),
-                              next->data, old_used, target);
-    }
-    const int64_t grew = static_cast<int64_t>(next->data.size()) - (p_blk ? static_cast<int64_t>(p_blk->data.size()) : 0);
-    p_blk = next;
-    if (grew != 0) charge(grew * static_cast<int64_t>(sizeof(double)));
-    return p_blk;
-}
-
-const Matrix& Dyn::doubled(int32_t i) const {
-    std::lock_guard<std::mutex> lk(doubled_mtx);
-    if (doubled_levels.empty()) doubled_levels.push_back(E_top[0]);
-    const auto& bl = BlasLapack::instance();
-    while (static_cast<int32_t>(doubled_levels.size()) <= i) {
-        // e^{2X} - I = 2 (e^X - I) + (e^X - I)^2 on the top rows: E_2 = 2 E + E_xx E
-        const Matrix& f = doubled_levels.back();
-        Matrix e(n, N);
-        for (size_t q = 0; q < e.size(); ++q) e.data[q] = 2.0 * f.data[q];
-        if (n > 0 && N > 0) bl.gemm(false, false, n, N, n, 1.0, f.ptr(), N, f.ptr(), N, 1.0, e.ptr(), N);
-        project_top(e, *proj, n);
-        charge(static_cast<int64_t>(e.nbytes()));
-        doubled_levels.push_back(std::move(e));
-    }
-    return doubled_levels[static_cast<size_t>(i)];
-}
-
-std::shared_ptr<const Dyn> Dyn::stride(int32_t j, double table_error) const {
-    std::lock_guard<std::mutex> lk(stride_mtx);
-    if (static_cast<int32_t>(strides.size()) > j && strides[static_cast<size_t>(j)])
-        return strides[static_cast<size_t>(j)];
-    timers::Scoped tm_s(timers::DYN_STRIDE);
-    auto s = std::make_shared<Dyn>();
-    s->n = n;
-    s->N = N;
-    s->h = std::ldexp(h, j);
-    s->L = L + j;
-    s->Lm = Lm + j;
-    s->normM = normM;
-    s->rho = rho;
-    s->error = MACHINE_EPSILON + table_error;
-    s->M_src = M_src;
-    s->proj = proj;
-    // levels j .. L + j are this propagator's levels 0 .. L (the same steps, read through parent); the coarser ones
-    // its doubled tables
-    s->parent = this;
-    s->shift = j;
-    s->E_top.resize(static_cast<size_t>(j));
-    for (int32_t l = j - 1; l >= 0; --l) s->E_top[static_cast<size_t>(l)] = doubled(j - l);
-    s->fine_ready.store(true, std::memory_order_relaxed);
-    s->E0_xx.resize(n, n);
-    for (int32_t i = 0; i < n; ++i)
-        std::memcpy(s->E0_xx.row(i), s->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
-    {
-        std::lock_guard<std::mutex> lp(p_mtx);
-        s->power_width = power_width;
-    }
-    size_t nb = s->E0_xx.nbytes() + s->M_src.nbytes() + s->proj->K.nbytes() + s->proj->P.nbytes();
-    for (const auto& em : s->E_top) nb += em.nbytes();
-    s->static_nbytes = nb;
-    {
-        std::lock_guard<std::mutex> ls(sink_mtx);
-        s->sink = sink;
-    }
-    charge(static_cast<int64_t>(nb));
-    if (static_cast<int32_t>(strides.size()) <= j) strides.resize(static_cast<size_t>(j) + 1);
-    strides[static_cast<size_t>(j)] = s;
-    return s;
-}
-
-int32_t Dyn::get_power_width() const {
-    std::lock_guard<std::mutex> lk(p_mtx);
-    return power_width;
-}
-
-int32_t Dyn::bisection_levels(double tol_t) const noexcept {
-    double ratio = (tol_t > 0.0) ? std::max(h / tol_t, 1.0) : 1.0;
-    int32_t req = static_cast<int32_t>(std::ceil(std::log2(ratio)));
-    return std::min(L, std::max(1, req));
-}
-
-size_t Dyn::resident_bytes() const {
-    size_t nb = static_nbytes;
-    {
-        std::lock_guard<std::mutex> lk(p_mtx);
-        if (p_blk) nb += p_blk->data.size() * sizeof(double);
-    }
-    {
-        std::lock_guard<std::mutex> lk(fine_mtx);
-        nb += fine_bytes;
-    }
-    {
-        std::lock_guard<std::mutex> lk(stride_mtx);
-        for (const auto& s : strides)
-            if (s) nb += s->resident_bytes();
-    }
-    {
-        std::lock_guard<std::mutex> lk(doubled_mtx);
-        for (const auto& m : doubled_levels) nb += m.nbytes();
-    }
-    return nb;
 }
 
 // ============================================================================
@@ -530,7 +345,7 @@ void ConfigurationCache::evict_dyn_locked(int32_t keep) {
             dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it);
             continue;
         }
-        const std::shared_ptr<Dyn>& dv = it->second.first;
+        const std::shared_ptr<Dyn>& dv = it->second;
         {
             std::lock_guard<std::mutex> lk(dv->sink_mtx);
             dv->sink.reset();
@@ -546,8 +361,8 @@ void ConfigurationCache::evict_dyn_locked(int32_t keep) {
 
 void ConfigurationCache::detach_dyns_locked() {
     for (auto& ent : dyn_lru_) {
-        std::lock_guard<std::mutex> lk(ent.second.first->sink_mtx);
-        ent.second.first->sink.reset();
+        std::lock_guard<std::mutex> lk(ent.second->sink_mtx);
+        ent.second->sink.reset();
     }
     dyn_grown_->store(0, std::memory_order_relaxed);
 }
@@ -615,11 +430,8 @@ static void complete(const CompiledNet& net, Alg& a, const std::vector<TriggerDe
                a.d_sens.size() * sizeof(double) + a.d_self.size() * sizeof(double) + a.seg_u.nbytes();
 }
 
-// the configuration with the generator and output rows of its exact stamps, rounded once, in place of those of the binary64
-// solve (Dyn::stepped); the rates of its eigenvalues are those already found
-static std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shared_ptr<const Alg>& solved,
-                                                const Matrix& generator, const Matrix& output,
-                                                const std::vector<TriggerDef>& triggers) {
+std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shared_ptr<const Alg>& solved, const Matrix& generator,
+                                         const Matrix& output, const std::vector<TriggerDef>& triggers) {
     auto a = std::make_shared<Alg>();
     a->solved = solved;
     a->key = solved->key;
@@ -809,494 +621,10 @@ Matrix ConfigurationCache::free_directions(const Alg& alg) {
     return free;
 }
 
-// whether the rounding of the rates of configuration a over the step h exceeds the event tolerance
-static bool stiff(const Alg& a, double h) { return MACHINE_EPSILON * a.norm * h > EVENT_RELATIVE_TOLERANCE; }
-
-// The arithmetic of steps h of configuration a under a precision setting: binary64 where eps |M|_1 h, or above it the
-// structural error of the binary64 tables (table(): that of h, `doublings` levels above its Taylor series), is within the event
-// tolerance; in a stiff configuration the precise flow where a diode current read from the state (guard_rate) misses the
-// tolerance: there a turn-on or turn-off can fall inside a fast transient that binary64 does not resolve, while without a stiff
-// mode the crossing is located as in any circuit; else tables from the exact stamps.  Settings: fast, binary64 only; full, the
-// precise flow for every stiff configuration and tables from the exact stamps for every other one.  The error of steps on
-// tables from the exact stamps is their pair rounding, that of the precise flow has the one of the stepped state besides
-static StepArithmetic choose_arithmetic(const CompiledNet& net, const Alg& a, double h, int32_t doublings, int32_t precision,
-                                        const std::function<const Matrix&()>& table) {
-    const double rate = a.norm * h;
-    const StepArithmetic exact{StepArithmetic::ExactTables, PAIR_UNIT * rate}, flow{StepArithmetic::PreciseFlow, PAIR_UNIT * (rate + 1.0)};
-    if (precision == PRECISION_FULL) return stiff(a, h) ? flow : exact;
-    if (!stiff(a, h)) return {StepArithmetic::Binary64, MACHINE_EPSILON * rate};
-    const double readout = MACHINE_EPSILON * guard_rate(net, a.Cev, a.ev_kind, a.ev_el) * h;
-    if (precision == PRECISION_FAST) return {StepArithmetic::Binary64, std::max(MACHINE_EPSILON * rate, readout)};
-    if (readout > EVENT_RELATIVE_TOLERANCE) return flow;
-    const Matrix& base = table();
-    timers::Scoped tm(timers::DYN_STRUCTURE);
-    const double structural = structural_error(net, a.M, h, base, doublings, a.slow_bounds);
-    return structural <= EVENT_RELATIVE_TOLERANCE ? StepArithmetic{StepArithmetic::Binary64, structural} : exact;
-}
-
-double ConfigurationCache::base_step(const Alg& alg) const {
-    alg.ensure_eigvals();
-    double h = opts_.h_base;
-    constexpr double pi = 3.14159265358979323846;
-    for (const auto& lm : alg.eig_A) {
-        const double w = std::abs(lm.imag());
-        if (w <= 0.0) continue;
-        const double hc = pi / (opts_.n_osc * w);
-        if (-lm.real() * hc < 30.0 && hc < h) h = hc;
-    }
-    return h;
-}
-
-namespace {
-
-using cd = std::complex<double>;
-
-// A cluster of decay_clusters: its fastest member's step, its members (indices into the diagonal of T), the Schur form
-// with the members leading (column-major ts, qs) and the estimate of sep(T11, T22) (0: not separated)
-struct DecayCluster {
-    double hc = 0.0;
-    std::vector<int32_t> members;
-    std::vector<cd> ts, qs;
-    double sep = 0.0;
-};
-
-// The clusters of the oscillatory modes that set the base step of state matrix A, on
-// the complex Schur form A_b = Q T Q^H of the balanced matrix A_b = D^-1 A D (its real Schur form with the blocks of the
-// complex pairs triangularized, BlasLapack::schur_complex_of_real): every eigenvalue with Im > 0,
-// step pi / (n_osc Im lambda) below h_base and -Re lambda times that step below 30 starts, fastest first, a cluster
-// unless an earlier one holds it.  A cluster is the set of eigenvalues (Im > 0) whose invariant subspace is separated
-// from the rest of the spectrum at the arithmetic's resolution: ztrsen's estimate sep of sep(T11, T22) above unit
-// ||T||_F (unit = MODE_ROUNDING_UNIT n eps); while it is not, the eigenvalue (Im > 0, in no cluster) nearest to the
-// cluster joins it; while the separated subspace's angle error eps ||T||_F / sep (LAPACK Users' Guide 4.8) exceeds unit,
-// the nearest eigenvalue joins it if the joined subspace has a larger sep.  Ab: the balanced matrix.
-bool decay_clusters(const Matrix& A, double h_base, double n_osc, std::vector<cd>& T, std::vector<double>& scale,
-                    double& tnorm, double& unit, std::vector<DecayCluster>& clusters, Matrix& Ab) {
-    const auto& bl = BlasLapack::instance();
-    const int32_t n = A.rows;
-    const size_t nn = static_cast<size_t>(n) * n;
-    if (!bl.balance_scale(A, Ab, scale)) {
-        Ab = A;
-        scale.assign(static_cast<size_t>(n), 1.0);
-    }
-    T.assign(nn, cd(0.0, 0.0));
-    std::vector<cd> Q(nn);
-    std::vector<double> colAb(nn);
-    for (int32_t i = 0; i < n; ++i)
-        for (int32_t j = 0; j < n; ++j) colAb[static_cast<size_t>(j) * n + i] = Ab(i, j);
-    if (!bl.schur_complex_of_real(n, colAb.data(), T.data(), Q.data())) return false;
-    double ss = 0.0;
-    for (const cd& c : T) ss += std::norm(c);
-    tnorm = std::sqrt(ss);
-    unit = MODE_ROUNDING_UNIT * n * MACHINE_EPSILON;
-    constexpr double pi = 3.14159265358979323846;
-    auto w = [&](int32_t i) { return T[static_cast<size_t>(i) * n + i]; };
-    std::vector<int32_t> upper;
-    std::vector<std::pair<double, int32_t>> resolved;
-    for (int32_t i = 0; i < n; ++i) {
-        if (!(w(i).imag() > 0.0)) continue;
-        upper.push_back(i);
-        const double hc = pi / (n_osc * w(i).imag());
-        if (-w(i).real() * hc < 30.0 && hc < h_base) resolved.push_back({hc, i});
-    }
-    std::sort(resolved.begin(), resolved.end());
-    std::vector<bool> assigned(static_cast<size_t>(n), false);
-    for (const auto& [hc, i] : resolved) {
-        if (assigned[static_cast<size_t>(i)]) continue;
-        DecayCluster c;
-        c.hc = hc;
-        c.members.push_back(i);
-        std::vector<bool> in(static_cast<size_t>(n), false);
-        in[static_cast<size_t>(i)] = true;
-        while (true) {
-            c.ts = T;
-            c.qs = Q;
-            double sep = 0.0;
-            const bool ok = bl.reorder_schur_complex(n, in, c.ts.data(), c.qs.data(), sep);
-            c.sep = sep;
-            if (ok && sep > unit * tnorm) break;
-            int32_t best = -1;
-            double best_d = 0.0;
-            for (int32_t j : upper) {
-                if (assigned[static_cast<size_t>(j)] || in[static_cast<size_t>(j)]) continue;
-                double d = INF;
-                for (int32_t q : c.members) d = std::min(d, std::abs(w(j) - w(q)));
-                if (best < 0 || d < best_d) {
-                    best = j;
-                    best_d = d;
-                }
-            }
-            if (best < 0) {
-                c.sep = 0.0;
-                break;
-            }
-            c.members.push_back(best);
-            in[static_cast<size_t>(best)] = true;
-        }
-        // a separated cluster whose subspace's angle error eps ||T||_F / sep exceeds the rounding unit takes the
-        // nearest eigenvalue while that separates the joined subspace better (a larger sep)
-        while (c.sep > 0.0 && MACHINE_EPSILON * tnorm / c.sep > unit) {
-            int32_t best = -1;
-            double best_d = 0.0;
-            for (int32_t j : upper) {
-                if (assigned[static_cast<size_t>(j)] || in[static_cast<size_t>(j)]) continue;
-                double d = INF;
-                for (int32_t q : c.members) d = std::min(d, std::abs(w(j) - w(q)));
-                if (best < 0 || d < best_d) {
-                    best = j;
-                    best_d = d;
-                }
-            }
-            if (best < 0) break;
-            std::vector<bool> in2 = in;
-            in2[static_cast<size_t>(best)] = true;
-            std::vector<cd> ts2 = T, qs2 = Q;
-            double sep2 = 0.0;
-            if (!bl.reorder_schur_complex(n, in2, ts2.data(), qs2.data(), sep2) || !(sep2 > c.sep)) break;
-            c.members.push_back(best);
-            in = std::move(in2);
-            c.ts = std::move(ts2);
-            c.qs = std::move(qs2);
-            c.sep = sep2;
-        }
-        for (int32_t q : c.members) assigned[static_cast<size_t>(q)] = true;
-        clusters.push_back(std::move(c));
-    }
-    return true;
-}
-
-// (Wb A_b - T11 Wb, A_b Q1 - Q1 T11) of a cluster's computed left map Wb (row-major m x n) and Schur basis Q1 (the
-// first m columns of the column-major qs), T11 column-major m x m: each entry a compensated dot product (pair_dot, low
-// words zero) on the real and imaginary parts, rounded once.  left row-major
-// m x n, right row-major n x m.
-void subspace_residuals(const Matrix& Ab, const std::vector<cd>& Wb, const std::vector<cd>& qs,
-                        const std::vector<cd>& T11, int32_t m, std::vector<cd>& left, std::vector<cd>& right) {
-    const int32_t n = Ab.rows, K = n + 2 * m;
-    std::vector<double> a(static_cast<size_t>(K)), x(static_cast<size_t>(K)), zero(static_cast<size_t>(K), 0.0);
-    auto dot = [&]() {
-        double hi = 0.0, lo = 0.0;
-        pair_dot(a.data(), zero.data(), x.data(), zero.data(), K, hi, lo);
-        return hi + lo;
-    };
-    auto W = [&](int32_t i, int32_t c) { return Wb[static_cast<size_t>(i) * n + c]; };
-    auto T = [&](int32_t i, int32_t j) { return T11[static_cast<size_t>(j) * m + i]; };
-    auto Q = [&](int32_t r, int32_t j) { return qs[static_cast<size_t>(j) * n + r]; };
-    left.assign(static_cast<size_t>(m) * n, cd(0.0, 0.0));
-    for (int32_t i = 0; i < m; ++i)
-        for (int32_t col = 0; col < n; ++col) {
-            double re = 0.0, im = 0.0;
-            for (int32_t part = 0; part < 2; ++part) {
-                for (int32_t r = 0; r < n; ++r) {
-                    a[static_cast<size_t>(r)] = part == 0 ? W(i, r).real() : W(i, r).imag();
-                    x[static_cast<size_t>(r)] = Ab(r, col);
-                }
-                for (int32_t p = 0; p < m; ++p) {
-                    a[static_cast<size_t>(n + p)] = -T(i, p).real();
-                    x[static_cast<size_t>(n + p)] = part == 0 ? W(p, col).real() : W(p, col).imag();
-                    a[static_cast<size_t>(n + m + p)] = part == 0 ? T(i, p).imag() : -T(i, p).imag();
-                    x[static_cast<size_t>(n + m + p)] = part == 0 ? W(p, col).imag() : W(p, col).real();
-                }
-                (part == 0 ? re : im) = dot();
-            }
-            left[static_cast<size_t>(i) * n + col] = cd(re, im);
-        }
-    right.assign(static_cast<size_t>(n) * m, cd(0.0, 0.0));
-    for (int32_t r = 0; r < n; ++r)
-        for (int32_t j = 0; j < m; ++j) {
-            double re = 0.0, im = 0.0;
-            for (int32_t part = 0; part < 2; ++part) {
-                for (int32_t k = 0; k < n; ++k) {
-                    a[static_cast<size_t>(k)] = Ab(r, k);
-                    x[static_cast<size_t>(k)] = part == 0 ? Q(k, j).real() : Q(k, j).imag();
-                }
-                for (int32_t p = 0; p < m; ++p) {
-                    a[static_cast<size_t>(n + p)] = -Q(r, p).real();
-                    x[static_cast<size_t>(n + p)] = part == 0 ? T(p, j).real() : T(p, j).imag();
-                    a[static_cast<size_t>(n + m + p)] = part == 0 ? Q(r, p).imag() : -Q(r, p).imag();
-                    x[static_cast<size_t>(n + m + p)] = part == 0 ? T(p, j).imag() : T(p, j).real();
-                }
-                (part == 0 ? re : im) = dot();
-            }
-            right[static_cast<size_t>(r) * m + j] = cd(re, im);
-        }
-}
-
-}  // namespace
-
 const StepTiers& ConfigurationCache::step_tiers(const Alg& alg, const Dyn& d0) const {
     std::lock_guard<std::mutex> lk(alg.tier_mtx);
-    if (alg.has_tiers) return alg.tiers;
-    timers::Scoped tm_t(timers::DYN_TIERS);
-    StepTiers t;
-    const int32_t n = net_->n;
-    const int32_t N = net_->N;
-    const int32_t nev = alg.Cev.rows;
-    // binary64 stepping only, and a coarser grid only where choose_arithmetic still gives binary64 tables at its step
-    const bool plain = !d0.extended && !d0.precise_M;
-    if (plain && n > 0 && nev > 0) {
-        std::vector<cd> T0;
-        std::vector<double> scale;
-        double tnorm = 0.0, unit = 0.0;
-        std::vector<DecayCluster> clusters;
-        Matrix Ab;
-        if (!decay_clusters(alg.A, opts_.h_base, opts_.n_osc, T0, scale, tnorm, unit, clusters, Ab)) clusters.clear();
-        int32_t K = 0;
-        while (K < static_cast<int32_t>(clusters.size())) {
-            const DecayCluster& c = clusters[static_cast<size_t>(K)];
-            double sigma = INF;
-            for (int32_t q : c.members) sigma = std::min(sigma, -T0[static_cast<size_t>(q) * n + q].real());
-            if (!(c.sep > 0.0) || !(sigma > 0.0)) break;
-            ++K;
-        }
-        // the arithmetic of the grids of 2^j base steps
-        std::vector<std::optional<StepArithmetic>> grids(64);
-        auto grid = [&](int32_t j) {
-            auto& found = grids[static_cast<size_t>(j)];
-            if (!found) found = choose_arithmetic(*net_, alg, std::ldexp(d0.h, j), d0.L + j, opts_.precision,
-                                                  [&]() -> const Matrix& { return d0.doubled(j); });
-            return *found;
-        };
-        auto binary64_at = [&](int32_t j) { return grid(j).kind == StepArithmetic::Binary64; };
-        t.K = K;
-        t.rate.resize(static_cast<size_t>(K));
-        t.size.resize(static_cast<size_t>(K));
-        t.nu.resize(static_cast<size_t>(K));
-        t.accuracy.resize(static_cast<size_t>(K));
-        t.stride.resize(static_cast<size_t>(K));
-        t.stride_error.resize(static_cast<size_t>(K));
-        t.first.assign(static_cast<size_t>(K) + 1, 0);
-        for (int32_t k = 0; k < K; ++k)
-            t.first[static_cast<size_t>(k) + 1] =
-                t.first[static_cast<size_t>(k)] + static_cast<int32_t>(clusters[static_cast<size_t>(k)].members.size());
-        t.lre.assign_zeros(t.first[static_cast<size_t>(K)], N);
-        t.lim.assign_zeros(t.first[static_cast<size_t>(K)], N);
-        t.labs.assign_zeros(K, N);
-        t.gain.assign_zeros(K, nev);
-        t.wx.assign(static_cast<size_t>(K), 0.0);
-        t.wu.assign(static_cast<size_t>(K), 0.0);
-        t.uerr.assign_zeros(K, N - n);
-        t.rounding = unit;
-        t.dinv.resize(static_cast<size_t>(n));
-        for (int32_t r = 0; r < n && K > 0; ++r) t.dinv[static_cast<size_t>(r)] = 1.0 / scale[static_cast<size_t>(r)];
-        double bnorm = 0.0;   // ||D^-1 B||_F
-        for (int32_t r = 0; r < n && K > 0; ++r)
-            for (int32_t col = n; col < N; ++col) {
-                const double v = alg.M_top(r, col) / scale[static_cast<size_t>(r)];
-                bnorm += v * v;
-            }
-        bnorm = std::sqrt(bnorm);
-        const auto& bl = BlasLapack::instance();
-        for (int32_t k = 0; k < K; ++k) {
-            const DecayCluster& c = clusters[static_cast<size_t>(k)];
-            double step = opts_.h_base;
-            if (k + 1 < static_cast<int32_t>(clusters.size()))
-                step = std::min(step, clusters[static_cast<size_t>(k) + 1].hc);
-            int32_t j = 0;
-            while (j < 62 && std::ldexp(d0.h, j + 1) <= step) ++j;
-            // the largest admissible j: searched from the step at which the base table error, scaled by the step
-            // ratio, reaches the event tolerance (upwards while admissible, else downwards)
-            const double err0 = d0.error - MACHINE_EPSILON;
-            int32_t je = j;
-            if (err0 > 0.0)
-                while (je > 1 && std::ldexp(err0, je) > EVENT_RELATIVE_TOLERANCE) --je;
-            if (je > 0 && binary64_at(je)) {
-                while (je < j && binary64_at(je + 1)) ++je;
-                j = je;
-            } else {
-                j = je;
-                while (j > 0 && !binary64_at(j)) --j;
-            }
-            t.stride[static_cast<size_t>(k)] = j;
-            t.stride_error[static_cast<size_t>(k)] = j > 0 ? grid(j).error : 0.0;
-            // T = [[T11, T12], [0, T22]] with the cluster leading; R from T11 R - R T22 = T12; Wb = [I R] Q^H
-            const int32_t m = static_cast<int32_t>(c.members.size());
-            const int32_t r2 = n - m;
-            auto ts = [&](int32_t i, int32_t q) { return c.ts[static_cast<size_t>(q) * n + i]; };
-            auto qs = [&](int32_t i, int32_t q) { return c.qs[static_cast<size_t>(q) * n + i]; };
-            std::vector<cd> T11(static_cast<size_t>(m) * m), T22(static_cast<size_t>(r2) * r2),
-                R(static_cast<size_t>(m) * r2);   // column-major
-            for (int32_t q = 0; q < m; ++q)
-                for (int32_t i = 0; i < m; ++i) T11[static_cast<size_t>(q) * m + i] = ts(i, q);
-            for (int32_t q = 0; q < r2; ++q)
-                for (int32_t i = 0; i < r2; ++i) T22[static_cast<size_t>(q) * r2 + i] = ts(m + i, m + q);
-            for (int32_t q = 0; q < r2; ++q)
-                for (int32_t i = 0; i < m; ++i) R[static_cast<size_t>(q) * m + i] = ts(i, m + q);
-            double rscale = 1.0;
-            bl.sylvester_complex(m, r2, T11.data(), T22.data(), R.data(), rscale);
-            for (cd& x : R) x /= rscale;
-            std::vector<cd> Wb(static_cast<size_t>(m) * n);   // row-major m x n
-            for (int32_t i = 0; i < m; ++i)
-                for (int32_t col = 0; col < n; ++col) {
-                    cd acc = std::conj(qs(col, i));
-                    for (int32_t p = 0; p < r2; ++p)
-                        acc += R[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
-                    Wb[static_cast<size_t>(i) * n + col] = acc;
-                }
-            const double acc = unit + MACHINE_EPSILON * tnorm / c.sep;
-            t.accuracy[static_cast<size_t>(k)] = acc;
-            // one refinement of the left map from its residual res_l = Wb A_b - T11 Wb and the right residual
-            // A_b Q1 - Q1 T11, compensated (subspace_residuals); with Tr = T11 + res_l Q1 (the first-order matrix of
-            // the exact left subspace in this normalization, Wr Q1 = I), Y from T11 Y - Y T22 = (res_l Q1) R - res_l Q2
-            // and Wr = Wb - Y Q2^H
-            std::vector<cd> res_l, res_r;
-            subspace_residuals(Ab, Wb, c.qs, T11, m, res_l, res_r);
-            std::vector<cd> shift(static_cast<size_t>(m) * m, cd(0.0, 0.0));   // res_l Q1, column-major
-            for (int32_t q = 0; q < m; ++q)
-                for (int32_t i = 0; i < m; ++i) {
-                    cd s1(0.0, 0.0);
-                    for (int32_t r = 0; r < n; ++r) s1 += res_l[static_cast<size_t>(i) * n + r] * qs(r, q);
-                    shift[static_cast<size_t>(q) * m + i] = s1;
-                }
-            std::vector<cd> Y(static_cast<size_t>(m) * r2);   // column-major m x r2
-            for (int32_t p = 0; p < r2; ++p)
-                for (int32_t i = 0; i < m; ++i) {
-                    cd s1(0.0, 0.0);
-                    for (int32_t q = 0; q < m; ++q)
-                        s1 += shift[static_cast<size_t>(q) * m + i] * R[static_cast<size_t>(p) * m + q];
-                    for (int32_t r = 0; r < n; ++r) s1 -= res_l[static_cast<size_t>(i) * n + r] * qs(r, m + p);
-                    Y[static_cast<size_t>(p) * m + i] = s1;
-                }
-            double yscale = 1.0;
-            bl.sylvester_complex(m, r2, T11.data(), T22.data(), Y.data(), yscale);
-            double y2 = 0.0;
-            for (cd& x : Y) {
-                x /= yscale;
-                y2 += std::norm(x);
-            }
-            std::vector<cd> Tr(static_cast<size_t>(m) * m);   // column-major
-            for (size_t q = 0; q < Tr.size(); ++q) Tr[q] = T11[q] + shift[q];
-            std::vector<cd> l(static_cast<size_t>(m) * N, cd(0.0, 0.0));   // row-major m x N
-            std::vector<cd> X(static_cast<size_t>(m) * n);                    // Y Q2^H, row-major m x n
-            for (int32_t i = 0; i < m; ++i)
-                for (int32_t col = 0; col < n; ++col) {
-                    cd x(0.0, 0.0);
-                    for (int32_t p = 0; p < r2; ++p) x += Y[static_cast<size_t>(p) * m + i] * std::conj(qs(col, m + p));
-                    X[static_cast<size_t>(i) * n + col] = x;
-                    l[static_cast<size_t>(i) * N + col] =
-                        (Wb[static_cast<size_t>(i) * n + col] - x) / scale[static_cast<size_t>(col)];
-                }
-            // the input part Tr^-1 (Wb - X) D^-1 B with the product compensated on the pair (Wb, -X) (the rounding of
-            // the stored Wr would be amplified by the cancellation in W B), and ||Tr^-1||_F (complex LU of Tr)
-            std::vector<cd> lu = Tr;
-            std::vector<int64_t> piv;
-            const int32_t nin = N - n;
-            std::vector<cd> rhs(static_cast<size_t>(m) * (nin + m), cd(0.0, 0.0));   // column-major [W B, I]
-            std::vector<double> WBabs(static_cast<size_t>(m) * nin), terms(static_cast<size_t>(m) * nin);
-            {
-                std::vector<double> a(static_cast<size_t>(2 * n)), x(static_cast<size_t>(2 * n)),
-                    zero(static_cast<size_t>(2 * n), 0.0);
-                for (int32_t col = 0; col < nin; ++col) {
-                    for (int32_t r = 0; r < n; ++r)
-                        x[static_cast<size_t>(r)] = x[static_cast<size_t>(n + r)] =
-                            alg.M_top(r, n + col) / scale[static_cast<size_t>(r)];
-                    for (int32_t i = 0; i < m; ++i) {
-                        double parts[2] = {0.0, 0.0}, t1 = 0.0;
-                        for (int32_t part = 0; part < 2; ++part) {
-                            for (int32_t r = 0; r < n; ++r) {
-                                const cd w = Wb[static_cast<size_t>(i) * n + r], xx = X[static_cast<size_t>(i) * n + r];
-                                a[static_cast<size_t>(r)] = part == 0 ? w.real() : w.imag();
-                                a[static_cast<size_t>(n + r)] = part == 0 ? -xx.real() : -xx.imag();
-                            }
-                            double hi = 0.0, lo = 0.0;
-                            pair_dot(a.data(), zero.data(), x.data(), zero.data(), 2 * n, hi, lo);
-                            parts[part] = hi + lo;
-                        }
-                        for (int32_t r = 0; r < n; ++r)
-                            t1 += (std::abs(Wb[static_cast<size_t>(i) * n + r]) +
-                                   std::abs(X[static_cast<size_t>(i) * n + r])) * std::abs(x[static_cast<size_t>(r)]);
-                        const cd p(parts[0], parts[1]);
-                        rhs[static_cast<size_t>(col) * m + i] = p;
-                        WBabs[static_cast<size_t>(col) * m + i] = std::abs(p);
-                        terms[static_cast<size_t>(col) * m + i] = t1;
-                    }
-                }
-            }
-            for (int32_t i = 0; i < m; ++i) rhs[static_cast<size_t>(nin + i) * m + i] = cd(1.0, 0.0);
-            double tinv = INF;
-            if (bl.zgetrf_col(m, m, lu.data(), m, piv) == 0 &&
-                bl.zgetrs_col('N', m, nin + m, lu.data(), m, piv, rhs.data(), m) == 0) {
-                for (int32_t col = 0; col < nin; ++col)
-                    for (int32_t i = 0; i < m; ++i)
-                        l[static_cast<size_t>(i) * N + n + col] = rhs[static_cast<size_t>(col) * m + i];
-                double t2 = 0.0;
-                for (int32_t q = 0; q < m; ++q)
-                    for (int32_t i = 0; i < m; ++i) t2 += std::norm(rhs[static_cast<size_t>(nin + q) * m + i]);
-                tinv = std::sqrt(t2);
-            }
-            const int32_t row0 = t.first[static_cast<size_t>(k)];
-            for (int32_t i = 0; i < m; ++i)
-                for (int32_t col = 0; col < N; ++col) {
-                    t.lre(row0 + i, col) = l[static_cast<size_t>(i) * N + col].real();
-                    t.lim(row0 + i, col) = l[static_cast<size_t>(i) * N + col].imag();
-                }
-            for (int32_t col = 0; col < N; ++col) {
-                double s2 = 0.0;
-                for (int32_t i = 0; i < m; ++i) s2 += std::norm(l[static_cast<size_t>(i) * N + col]);
-                t.labs(k, col) = std::sqrt(s2);
-            }
-            double sigma = INF, nu2 = 0.0;
-            for (int32_t i = 0; i < m; ++i) {
-                sigma = std::min(sigma, -ts(i, i).real());
-                for (int32_t q = i + 1; q < m; ++q) nu2 += std::norm(ts(i, q));
-            }
-            t.rate[static_cast<size_t>(k)] = sigma;
-            t.size[static_cast<size_t>(k)] = m;
-            t.nu[static_cast<size_t>(k)] = std::sqrt(nu2);
-            // the error of the refined map: the correction's own accuracy, the quadratic term of the invariant-subspace
-            // equation (its coupling the right residual) and the term the correction leaves because it is solved with
-            // T11, not Tr (Wr A_b - Tr Wr = S Y Q2^H - Y E21 Q1^H, S = res_l Q1), over D^-1 x; through Tr^-1 over
-            // D^-1 B u
-            double rl2 = 0.0, rr2 = 0.0, s2 = 0.0;
-            for (const cd& v : res_l) rl2 += std::norm(v);
-            for (const cd& v : res_r) rr2 += std::norm(v);
-            for (const cd& v : shift) s2 += std::norm(v);
-            const double y = std::sqrt(y2), rho_l = std::sqrt(rl2), rho_r = std::sqrt(rr2);
-            const double dW = acc * y + 2.0 * y * y * rho_r / c.sep + y * std::sqrt(s2) / c.sep;
-            const double dT = acc * rho_l + 2.0 * y * rho_r;
-            t.wx[static_cast<size_t>(k)] = dW;
-            t.wu[static_cast<size_t>(k)] = tinv * bnorm * dW;
-            // the input columns Tr^-1 (W B), componentwise: the compensated product's error (unit^2 times the absolute
-            // sums, its rounding unit |W B|) and the error of Tr (its rounding and dT) through |Tr^-1|
-            for (int32_t col = 0; col < nin; ++col) {
-                std::vector<double> v(static_cast<size_t>(m), 0.0);
-                for (int32_t i = 0; i < m; ++i) {
-                    const double p =
-                        unit * terms[static_cast<size_t>(col) * m + i] + WBabs[static_cast<size_t>(col) * m + i];
-                    double q2 = 0.0;
-                    for (int32_t q = 0; q < m; ++q)
-                        q2 += (unit * std::abs(Tr[static_cast<size_t>(q) * m + i]) + dT) *
-                              std::abs(l[static_cast<size_t>(q) * N + n + col]);
-                    v[static_cast<size_t>(i)] = unit * p + q2;
-                }
-                double e2 = 0.0;
-                for (int32_t i = 0; i < m; ++i) {
-                    double s1 = 0.0;
-                    for (int32_t q = 0; q < m; ++q)
-                        s1 += std::abs(rhs[static_cast<size_t>(nin + q) * m + i]) * v[static_cast<size_t>(q)];
-                    e2 += s1 * s1;
-                }
-                t.uerr(k, col) = std::isfinite(tinv) ? std::sqrt(e2) : INF;
-            }
-            for (int32_t i = 0; i < nev; ++i) {
-                const double* cr = alg.Cev.row(i);
-                double g2 = 0.0;
-                for (int32_t q = 0; q < m; ++q) {
-                    cd g(0.0, 0.0);
-                    for (int32_t r = 0; r < n; ++r) g += cr[r] * scale[static_cast<size_t>(r)] * qs(r, q);
-                    g2 += std::norm(g);
-                }
-                double c2 = 0.0;
-                for (int32_t r = 0; r < n; ++r) {
-                    const double v = cr[r] * scale[static_cast<size_t>(r)];
-                    c2 += v * v;
-                }
-                // the guard rows on the cluster's subspace, its angle error included (the same accuracy)
-                t.gain(k, i) = 2.0 * (std::sqrt(g2) + acc * std::sqrt(c2));
-            }
-        }
-    }
-    alg.tiers = std::move(t);
-    alg.has_tiers = true;
-    return alg.tiers;
+    if (!alg.tiers) alg.tiers = build_step_tiers(*net_, alg, d0, opts_);
+    return *alg.tiers;
 }
 
 std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Alg& alg) {
@@ -1306,7 +634,7 @@ std::shared_ptr<const PairOperator> ConfigurationCache::field_generator(const Al
         if (it != fields_.end()) return it->second;
     }
     std::shared_ptr<const PairOperator> generator;
-    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg))) generator = precise_rows(alg).first;
+    if (opts_.precision != PRECISION_FAST && stiff(alg, base_step(alg, opts_))) generator = precise_rows(alg).first;
     std::unique_lock<std::shared_mutex> lk(mtx_);
     fields_[alg.id] = generator;
     return generator;
@@ -1357,29 +685,6 @@ PreciseRows ConfigurationCache::precise_rows_locked(const Alg& alg) {
     return rows;
 }
 
-const PairOperator& Dyn::precise_table(int32_t level) const {
-    std::lock_guard<std::mutex> lk(precise_mtx);
-    auto& table = projected_E[static_cast<size_t>(level)];
-    if (!table) {
-        table = std::make_shared<PairOperator>(pair_projected_table(precise_E[static_cast<size_t>(level)], *precise_proj));
-        charge(static_cast<int64_t>(table->nbytes()));
-    }
-    return *table;
-}
-
-std::shared_ptr<const PairOperator> Dyn::pair_power(int32_t b) const {
-    const PairOperator& base = precise_table(0);
-    std::lock_guard<std::mutex> lk(precise_mtx);
-    if (pair_powers.empty()) pair_powers.push_back(std::make_shared<PairOperator>(base));
-    while (static_cast<int32_t>(pair_powers.size()) <= b) {
-        auto next = std::make_shared<PairOperator>(pair_doubled(pair_powers.back()->rows));
-        charge(static_cast<int64_t>(next->nbytes()));
-        pair_powers.push_back(std::move(next));
-    }
-    return pair_powers[static_cast<size_t>(b)];
-}
-
-
 std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<const Alg>& alg) {
     if (alg->solved) return dynamics(alg->solved);
     timers::Scoped tm_(timers::DYN_LOOKUP);
@@ -1389,7 +694,7 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
         auto it = dyn_map_.find(alg->id);
         if (it != dyn_map_.end()) {
             // Note: we avoid mutating list under shared_lock; fast read path without contention
-            return it->second->second.first;
+            return it->second->second;
         }
     }
 
@@ -1397,124 +702,21 @@ std::shared_ptr<const Dyn> ConfigurationCache::dynamics(const std::shared_ptr<co
     auto it = dyn_map_.find(alg->id);
     if (it != dyn_map_.end()) {
         dyn_lru_.splice(dyn_lru_.end(), dyn_lru_, it->second);
-        return it->second->second.first;
+        return it->second->second;
     }
 
     auto t0 = std::chrono::steady_clock::now();
     timers::Scoped tm_b(timers::DYN_BUILD);
-    {
-        timers::Scoped tm_e(timers::DYN_EIG);
-        alg->ensure_eigvals();
-    }
-
-    const double h = base_step(*alg);
-
-    const int32_t n = net_->n;
-    const int32_t N = net_->N;
-    const int32_t s = squarings(alg->norm * h);
-    int32_t L = std::max(opts_.levels, s + 2);
-    int32_t Lm = static_cast<int64_t>(n) * N < JET_MIN_NN ? L : std::min(L, s + 2);
-
-    std::vector<Matrix> E_top;
-    std::shared_ptr<const PairOperator> precise_M;
-    std::shared_ptr<const PairMatrix> precise_Y;
-    std::shared_ptr<const PairManifold> precise_proj;
-    std::vector<PairMatrix> precise_E;
-    int32_t precise_top = -1;
-    const auto map = std::make_shared<const ManifoldMap>(manifold_map(*net_, *alg, opts_.h_base));
-    // the levels lowest .. Lm of the minimal coordinates, Pi Phi Pi - I
-    auto levels_of = [&](const Matrix& generator, int32_t lowest) {
-        timers::Scoped tm_l(timers::DYN_LEVELS);
-        return expm_e_top(generator, n, h, Lm, lowest, map.get());
-    };
-    const StepArithmetic arithmetic = choose_arithmetic(*net_, *alg, h, L, opts_.precision, [&]() -> const Matrix& {
-        E_top = levels_of(alg->M, 0);
-        return E_top[0];
-    });
-    const bool extended = arithmetic.kind == StepArithmetic::PreciseFlow;
-    if (extended) {
-        // the precise flow locates a crossing on the grid of level s + 53: the state at its points is a sum of
-        // table steps and one Taylor series below the Taylor level (2^-53 of its tile)
-        L = std::max(L, s + std::numeric_limits<double>::digits);
-        Lm = std::max(Lm, std::min(L, s + 2));
-    }
-    if (arithmetic.kind != StepArithmetic::Binary64) {
-        timers::Scoped tm_p(timers::DYN_PHYSICAL);
-        auto rows = precise_rows_locked(*alg);
-        precise_proj = std::make_shared<const PairManifold>(exact_manifold(alg->onto.K, map->P));
-        precise_M = std::move(rows.first);
-        precise_Y = std::move(rows.second);
-        // the pair tables: levels 0 .. s + 2 (the Taylor level, |M|_1 h 2^-(s+2) <= TAYLOR_NORM_LIMIT / 4) in pair
-        // arithmetic, rounded once per level for binary64 stepping; at a finer level l the rounding of the same
-        // generator contributes eps |M| h 2^-l <= eps TAYLOR_NORM_LIMIT / 4 per use, so binary64 levels of it serve there
-        // (those of alg->M do not: its entries carry the condition of the configuration's solve)
-        precise_top = std::min(L, s + 2);
-        precise_E = physical_levels(precise_M->rows, n, h, precise_top);
-        E_top.clear();
-        if (Lm > precise_top) E_top = levels_of(precise_M->rows.hi, precise_top + 1);
-        E_top.resize(static_cast<size_t>(L + 1));
-        // binary64 stepping: the pair levels rounded once and projected; the pair stepping projects them on first use
-        // (Dyn::precise_table)
-        for (int32_t l = 0; l <= precise_top && l <= Lm; ++l) {
-            E_top[static_cast<size_t>(l)] = precise_E[static_cast<size_t>(l)].hi;
-            project_top(E_top[static_cast<size_t>(l)], *map, n);
-        }
-        if (extended) timers::count(timers::DYN_EXTENDED);
-    } else if (E_top.empty()) {
-        E_top = levels_of(alg->M, 0);
-    }
-    E_top.resize(static_cast<size_t>(L + 1));
-
-    auto d = std::make_shared<Dyn>();
-    d->n = n;
-    d->N = N;
-    d->h = h;
-    d->L = L;
-    d->Lm = Lm;
-    d->M_src = precise_M ? precise_M->rows.hi : alg->M;
-    if (precise_M) d->stepped = on_exact_rows(*net_, alg, precise_M->rows.hi, precise_Y->hi, triggers_);
-    d->precise_M = std::move(precise_M);
-    d->precise_Y = std::move(precise_Y);
-    d->precise_E = std::move(precise_E);
-    d->precise_proj = std::move(precise_proj);
-    d->projected_E.resize(d->precise_E.size());
-    d->extended = extended;
-    d->precise_top = precise_top;
-    if (Lm >= L) d->fine_ready.store(true, std::memory_order_relaxed);
-    d->normM = alg->norm;
-    d->rho = alg->eig_rho;
-    d->error = MACHINE_EPSILON + arithmetic.error;
-    d->E_top = std::move(E_top);
-    d->proj = map;
-
-    d->E0_xx.resize(n, n);
-    for (int32_t i = 0; i < n; ++i) {
-        std::memcpy(d->E0_xx.row(i), d->E_top[0].row(i), static_cast<size_t>(n) * sizeof(double));
-    }
-
-    size_t e_bytes = 0;
-    for (const auto& em : d->E_top) e_bytes += em.nbytes();
-    d->static_nbytes = e_bytes + d->E0_xx.nbytes() + d->M_src.nbytes() + d->proj->K.nbytes() + d->proj->P.nbytes();
-    // the pair rows are the configuration's (charged with it, precise_rows_locked), the pair levels the propagator's
-    for (const auto& e : d->precise_E) d->static_nbytes += 2 * e.hi.nbytes();
-    if (d->precise_proj) d->static_nbytes += d->precise_proj->nbytes();
-    if (d->stepped) d->static_nbytes += d->stepped->nbytes;
-    d->power_width = opts_.chunk;
-
-    // Chunk powers P_k = (Phi^(k+1) - I)_top are built on demand (Dyn::get_powers, the same recurrence block by
-    // block, so the values do not depend on when they are built); most configurations of a diode chain are used for
-    // intervals of a few steps only.
+    auto d = build_propagator(*net_, alg, opts_, triggers_, [&] { return precise_rows_locked(*alg); });
 
     int32_t& bcnt = alg_dyn_builds_[alg->id];
     if (bcnt > 0) counters_.dyn_rebuilt.fetch_add(1, std::memory_order_relaxed);
     ++bcnt;
 
     d->sink = dyn_grown_;
-    size_t res_nb = d->resident_bytes();
-    dyn_lru_.push_back({alg->id, {d, res_nb}});
-    auto dit = std::prev(dyn_lru_.end());
-    dyn_map_[dit->first] = dit;
-    active_bytes_ += res_nb;
+    dyn_lru_.push_back({alg->id, d});
+    dyn_map_[alg->id] = std::prev(dyn_lru_.end());
+    active_bytes_ += d->resident_bytes();
     evict_dyn_locked(alg->id);
 
     auto t1 = std::chrono::steady_clock::now();

@@ -285,7 +285,7 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   refuses a configuration's propagator while none is stated, its numbers are 1 `'required'`, 2 `'fast'`, 3 `'full'`,
   0 not stated):
   - `'required'`: per configuration, binary64 unless its computed criterion requires the precise arithmetic
-    (`config.cpp` `choose_arithmetic`, for the base step and for the coarse grids below).  (1) eps |M|_1 h, the first-order effect of the
+    (`propagator.cpp` `choose_arithmetic`, for the base step and for the coarse grids below).  (1) eps |M|_1 h, the first-order effect of the
     generator's rounding per base step h, within the event tolerance `_RTOL_G`: binary64.  (2) Above it, the structural
     error of the binary64 tables: sqrt(L + 2) eps h |P| |M| |P| in energy coordinates (sqrt of the stored-energy
     weights, per unit of an energy-weighted initial state, per unit of its own effect for the other columns), P the
@@ -326,8 +326,8 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
     is armed again by the rows of the interval.
 - Interval grid: the base step h resolves every oscillatory mode that survives a step (`n_osc` steps per half period).
   A run that does not record (Newton evaluations, probes, period maps) leaves that grid once those modes have decayed
-  (`integrate.cpp` `choose_stride`).  The modes are taken in clusters
-  (`config.cpp` `decay_clusters`, `step_tiers`, once per configuration):
+  (`tiers.cpp` `choose_stride`).  The modes are taken in clusters
+  (`tiers.cpp` `decay_clusters`, `build_step_tiers`, once per configuration):
   on the complex Schur form Q T Q^H of the balanced state matrix A_b = D^-1 A D (its real Schur form, dgees, with the
   2 x 2 block of every complex pair made upper triangular by the unitary rotation whose first row is the block's
   eigenvector of the eigenvalue with Im > 0), a cluster is a set of
@@ -357,10 +357,10 @@ pwlsim: `Circuit.SW` ron, roff; `Circuit.D` vf, ron, roff (`tau=None` = the mode
   A cluster that is not separated from the remaining eigenvalues, or does not decay, ends
   the tiers.  An interval no longer than the tiers' cost in its base steps, MODE_TIER_COST n^3 / (2 (n + 3 n_ev) N)
   (the Schur form with vectors, its reordering and the coarse step's criterion against a base step,
-  `integrate.cpp` `tier_cost_steps`), keeps the base grid and builds no
+  `tiers.cpp` `tier_cost_steps`), keeps the base grid and builds no
   tiers.  From the interval start z, once the K tiers' parts are each below `MODE_CONTENT_MARGIN` / K (1e-3 / K) times
   every guard's event tolerance at z (`events.hpp` `GuardReading`, the tolerance of the interval's event search,
-  near-ideal knees included) for all later times (`integrate.cpp` `decay_time`: the bound decreases from (m - 1) / sigma on),
+  near-ideal knees included) for all later times (`tiers.cpp` `decay_time`: the bound decreases from (m - 1) / sigma on),
   the interval steps on 2^j base steps, j the largest with 2^j h at or below the next cluster's step and `h_base` where
   the configuration's arithmetic criterion above still gives binary64 tables (searched from the step where the base
   table error scaled by the step ratio reaches `_RTOL_G`; the structural error of a step whose slow selection a

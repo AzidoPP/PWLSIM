@@ -502,15 +502,6 @@ constexpr double CHUNK_RAMP_MACS = 16384.0;
 // ============================================================================
 // One interval
 // ============================================================================
-// The cost of a configuration's decay tiers in base steps of its interval: their
-// Schur form with Schur vectors, reordering and coarse-step criterion, MODE_TIER_COST n^3 / 2 multiply-adds, against
-// a base step's (n + 3 n_ev) N (the state rows, the guard rows, their scales and derivative rows).  An interval no
-// longer than that does not consider a coarser grid: even a coarse grid from its start saves fewer steps.
-static double tier_cost_steps(int32_t n, int32_t N, int32_t nev) {
-    return 0.5 * MODE_TIER_COST * std::pow(static_cast<double>(n), 3) /
-           (static_cast<double>(n + 3 * nev) * static_cast<double>(N));
-}
-
 // the end of an interval of a whole number of steps, span long, from t: rounded up so that no remainder of nearly a step is
 // left to the dyadic levels
 static double grid_end(double t, double span) {
@@ -522,121 +513,6 @@ static double grid_end(double t, double span) {
 // the knees of the near-ideal diodes of configuration a, null while the run has seen no current of one
 static const double* guard_knees(const StateScales& scales, const Alg& a, std::vector<double>& knees) {
     return scales.track_diode && build_event_knees(&scales.diode_maximum, a, knees) ? knees.data() : nullptr;
-}
-
-// log sum_{q<m} x^q / q! (x >= 0)
-static double log_partial_exp(int32_t m, double x) {
-    if (!(x > 0.0) || m <= 1) return 0.0;
-    double top = -INF;
-    std::vector<double> terms(static_cast<size_t>(m));
-    for (int32_t q = 0; q < m; ++q) {
-        terms[static_cast<size_t>(q)] = q * std::log(x) - std::lgamma(q + 1.0);
-        top = std::max(top, terms[static_cast<size_t>(q)]);
-    }
-    double s = 0.0;
-    for (double v : terms) s += std::exp(v - top);
-    return top + std::log(s);
-}
-
-// The first time s >= 0 from which q e^{-sigma t} sum_{k<m} (nu t)^k / k! <= 1 for all t >= s.  Every term
-// e^{-sigma t} t^k decreases for t >= k / sigma, so the bound decreases from
-// t_m = (m - 1) / sigma: above 1 there, s is its crossing (bisection, the upper end); else s = 0 if the sum of the
-// terms' maxima over [0, t_m] (term k at k / sigma) keeps it within 1, t_m otherwise.
-static double decay_time(double q, double sigma, double nu, int32_t m) {
-    if (!(q > 0.0)) return 0.0;
-    if (std::isinf(q)) return INF;
-    const double lq = std::log(q);
-    if (m <= 1 || !(nu > 0.0)) return lq > 0.0 ? lq / sigma : 0.0;
-    auto g = [&](double t) { return lq - sigma * t + log_partial_exp(m, nu * t); };
-    const double tm = (m - 1) / sigma;
-    if (g(tm) <= 0.0) {
-        double top = 0.0;
-        std::vector<double> peaks(static_cast<size_t>(m), 0.0);
-        for (int32_t k = 1; k < m; ++k) {
-            peaks[static_cast<size_t>(k)] = k * std::log(nu * k / sigma) - k - std::lgamma(k + 1.0);
-            top = std::max(top, peaks[static_cast<size_t>(k)]);
-        }
-        double s = 0.0;
-        for (double v : peaks) s += std::exp(v - top);
-        return (lq + top + std::log(s) <= 0.0) ? 0.0 : tm;
-    }
-    double lo = tm, hi = tm + std::max(lq, 1.0) / sigma;
-    while (g(hi) > 0.0) {
-        lo = hi;
-        hi = 2.0 * hi;
-    }
-    for (int32_t it = 0; it < 60; ++it) {
-        const double mid = 0.5 * (lo + hi);
-        if (g(mid) > 0.0) lo = mid;
-        else hi = mid;
-    }
-    return hi;
-}
-
-// The grid of an interval of length D from state z (base propagator d0; tolerance: the guards' event tolerances at z,
-// GuardReading): (s, j, error), the base grid for s and the grid of 2^j base steps (Dyn::stride) after it; j = 0:
-// the base grid throughout.  The K tiers of ConfigurationCache::step_tiers count as decayed from the time each one's
-// part in every guard is below MODE_CONTENT_MARGIN / K times that guard's event tolerance at z (their sum below
-// MODE_CONTENT_MARGIN times it): |part_i(t)| <= gain_i (|l z|_2 + rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
-// uerr |u|)
-// e^{-sigma t} sum_{k<m} (nu t)^k / k! (decay_time).  The grid that needs the fewest steps is taken (a later start
-// costs one dyadic start scan, L levels).
-static std::tuple<double, int32_t, double> choose_stride(const StepTiers& tt, const Alg& a, const Dyn& d0,
-                                                         const double* z,
-                                                         const double* tolerance, double D) {
-    if (tt.K == 0 || !(D > 2.0 * d0.h)) return {0.0, 0, 0.0};
-    const int32_t N = a.Cev.cols;
-    const int32_t nev = a.Cev.rows;
-    std::vector<double> za(static_cast<size_t>(N));
-    for (int32_t c = 0; c < N; ++c) za[static_cast<size_t>(c)] = std::abs(z[c]);
-    const double share = MODE_CONTENT_MARGIN / tt.K;
-    const int32_t n = static_cast<int32_t>(tt.dinv.size());
-    double xnorm = 0.0, unorm = 0.0;   // |D^-1 x|_2, |u|_2
-    for (int32_t c = 0; c < n; ++c) {
-        const double v = z[c] * tt.dinv[static_cast<size_t>(c)];
-        xnorm += v * v;
-    }
-    for (int32_t c = n; c < N; ++c) unorm += z[c] * z[c];
-    xnorm = std::sqrt(xnorm);
-    unorm = std::sqrt(unorm);
-    double best = D / d0.h;
-    std::tuple<double, int32_t, double> out{0.0, 0, 0.0};
-    double S = 0.0;
-    for (int32_t k = 0; k < tt.K; ++k) {
-        double w2 = 0.0;
-        for (int32_t r = tt.first[static_cast<size_t>(k)]; r < tt.first[static_cast<size_t>(k) + 1]; ++r) {
-            const double re = dot_n(N, tt.lre.row(r), z), im = dot_n(N, tt.lim.row(r), z);
-            w2 += re * re + im * im;
-        }
-        const double coefficient = std::sqrt(w2) + tt.rounding * dot_n(N, tt.labs.row(k), za.data()) +
-                                   tt.wx[static_cast<size_t>(k)] * xnorm + tt.wu[static_cast<size_t>(k)] * unorm +
-                                   dot_n(N - n, tt.uerr.row(k), za.data() + n);
-        double q = 0.0;
-        const double* g = tt.gain.row(k);
-        for (int32_t i = 0; i < nev; ++i) {
-            const double part = g[i] * coefficient;
-            if (part <= 0.0) continue;
-            const double tau = share * tolerance[i];
-            q = (tau > 0.0) ? std::max(q, part / tau) : INF;
-        }
-        const double s = decay_time(q, tt.rate[static_cast<size_t>(k)], tt.nu[static_cast<size_t>(k)],
-                                    tt.size[static_cast<size_t>(k)]);
-        S = std::max(S, s);
-        if (!(S < D)) break;
-        const int32_t j = tt.stride[static_cast<size_t>(k)];
-        if (j <= 0) continue;
-        // the coarse grid starts on a point of its own lattice from the interval start (a whole number of its steps):
-        // its points and the dyadic points below them are points of the base grid
-        const double H = std::ldexp(d0.h, j);
-        const double Sq = std::ceil(S / H) * H;
-        if (!(Sq < D)) continue;
-        const double cost = Sq / d0.h + (D - Sq) / H + (Sq > 0.0 ? static_cast<double>(d0.L) : 0.0);
-        if (cost < best) {
-            best = cost;
-            out = {Sq, j, tt.stride_error[static_cast<size_t>(k)]};
-        }
-    }
-    return out;
 }
 
 // the arming of the guards where an interval opens at the state of the reading: that of a point, and of those that the carry
@@ -1774,13 +1650,13 @@ bool propagate_to_stop(Run& run, const std::shared_ptr<const Alg>& a, std::share
     double t_grid = t_stop;
     bool same_piece = false;
     const double span = t_stop - run.t;
-    if (!d->extended && !d->precise_M && a->Cev.rows > 0 && span > 2.0 * d->h &&
+    if (!d->precise_M && a->Cev.rows > 0 && span > 2.0 * d->h &&
         span / d->h > tier_cost_steps(net.n, net.N, a->Cev.rows)) {
-        const StepTiers& tt = context.cache->step_tiers(*a, *d);
-        if (tt.K > 0) {
+        const StepTiers& t = context.cache->step_tiers(*a, *d);
+        if (!t.tiers.empty()) {
             run.ws.opening.read(*a, run.z.data(), context.viq(), guard_knees(context.scales, *a, run.ws.knees));
             const auto [s_split, j, table_error] =
-                choose_stride(tt, *a, *d, run.z.data(), run.ws.opening.tolerance.data(), span);
+                choose_stride(t, *a, *d, run.z.data(), run.ws.opening.tolerance.data(), span);
             if (j > 0) {
                 if (s_split > 0.0) timers::count(timers::PI_SPLIT_STEPS, std::llround(s_split / d->h));
                 auto coarse = d->stride(j, table_error);

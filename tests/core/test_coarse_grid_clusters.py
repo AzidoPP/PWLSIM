@@ -1,4 +1,4 @@
-"""The coarse interval grid on clusters of oscillatory modes (cpp/src/config.cpp step_tiers, integrate.cpp choose_stride): a run
+"""The coarse interval grid on clusters of oscillatory modes (cpp/src/tiers.cpp): a run
 leaves the base step once the modes that set it have decayed, checked against a 60-digit eigendecomposition (mpmath).
 
 Circuits: a buck converter whose switch node rings (1 nH, 1 nF, 1 Ohm), alone ("single"), beside its mirror on -24 V

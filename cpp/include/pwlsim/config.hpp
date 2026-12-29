@@ -4,6 +4,8 @@
 #include "pwlsim/mna.hpp"
 #include "pwlsim/pair.hpp"
 #include "pwlsim/precise_flow.hpp"
+#include "pwlsim/propagator.hpp"
+#include "pwlsim/tiers.hpp"
 #include "pwlsim/types.hpp"
 
 #include <atomic>
@@ -12,17 +14,13 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace pwlsim {
-
-class PreciseFlow;
-
-// the generator (N x N, rows n.. zero, kept with its transpose) and the output rows from the exact stamps
-using PreciseRows = std::pair<std::shared_ptr<const PairOperator>, std::shared_ptr<const PairMatrix>>;
 
 // Simulator.precision: the arithmetic of stiff configurations (StepArithmetic); 0, not stated, has no cache
 constexpr int32_t PRECISION_REQUIRED = 1;   // binary64 unless the configuration's criterion requires the precise arithmetic
@@ -43,175 +41,6 @@ struct CacheOptions {
 
     bool operator==(const CacheOptions&) const = default;
 };
-
-// The arithmetic of the steps of a configuration and the relative error per step of the state on them
-struct StepArithmetic {
-    enum Kind {
-        Binary64,       // tables of the binary64 generator
-        ExactTables,    // tables of the generator from the exact stamps in pair arithmetic, rounded once for binary64 stepping
-        PreciseFlow     // the precise flow: the state carried as a pair on those tables
-    } kind = Binary64;
-    double error = 0.0;
-};
-
-struct PowerBlock {
-    int32_t width = 0;
-    int32_t used = 0;
-    int32_t n_top = 0;
-    int32_t N = 0;
-    // Contiguous row-major chunk powers P_top[k] = (Phi^(k+1) - I)[:n_top, :N], k = 0..used-1
-    std::vector<double> data;
-
-    const double* row_block(int32_t k) const noexcept {
-        return data.data() + static_cast<size_t>(k) * static_cast<size_t>(n_top) * static_cast<size_t>(N);
-    }
-};
-
-// The dyadic levels 0..Lm whose exponentials are built with a propagator (Dyn::Lm).  For state matrices of n x N >=
-// JET_MIN_NN entries: the scaling level of the Taylor series (s + 2, ||M h 2^-s||_1 <= TAYLOR_NORM_LIMIT), or L if that
-// is smaller.  The finer levels Lm+1..L of the dyadic grid (Simulator levels, default
-// 50) are near-identity steps; they are evaluated as a Taylor jet of the trajectory (TaylorJet, events.hpp) by the
-// start scan and the bisection, and built as matrices only when a consumer asks for one (Dyn::E, Dyn::ensure_fine:
-// recorder, results, Jacobians, remainders).  Smaller systems keep all levels (Lm = L): for them the jet's scalar
-// work costs about as much as the small products it replaces (measured: flyback / forward / llc 2-8 % slower).
-constexpr int32_t JET_MIN_NN = 128;
-
-// the map onto the constraint manifold of configuration a (invalid without constraints) that its propagators take: its
-// corrections in the directions of kernels.hpp quiet_correction with the time h
-struct Alg;
-ManifoldMap manifold_map(const CompiledNet& net, const Alg& a, double h);
-
-struct Dyn {
-    int32_t n = 0;
-    int32_t N = 0;
-    double h = 0.0;
-    int32_t L = 0;
-    int32_t Lm = 0;     // levels 0..Lm built eagerly; Lm+1..L on demand (ensure_fine)
-    double normM = 0.0;
-    double rho = 0.0;
-
-    // Compact E_top[0..L], each matrix is (n x N), representing exp(M * h * 2^-j) - I.  Entries Lm+1..L are empty
-    // until ensure_fine() (read them through E(l)).
-    mutable std::vector<Matrix> E_top;
-    Matrix M_src;       // N x N state matrix the levels are of, for the on-demand fine ones (that of precise_M rounded, if set)
-    // map onto the configuration's constraint manifold: every table is that of the minimal coordinates
-    // (levels Pi Phi Pi - I; kernels.hpp project_top); invalid without constraints
-    std::shared_ptr<const ManifoldMap> proj;
-    std::shared_ptr<const PairManifold> precise_proj;   // the same map as pairs, of a propagator with precise_M
-    mutable std::mutex fine_mtx;
-    mutable std::atomic<bool> fine_ready{false};
-    mutable size_t fine_bytes = 0;
-
-    const Matrix& E(int32_t l) const {
-        if (parent && l >= shift) return parent->E(l - shift);
-        if (l > Lm && !fine_ready.load(std::memory_order_acquire)) ensure_fine();
-        return E_top[static_cast<size_t>(l)];
-    }
-    // a coarse grid (stride): its levels shift .. L are the levels 0 .. L - shift of parent, which holds it (whoever
-    // steps on a stride holds its parent); E_top holds its own levels 0 .. shift - 1
-    const Dyn* parent = nullptr;
-    int32_t shift = 0;
-    void ensure_fine() const;
-
-    // E0_xx extracted for fast recurrence P_k = E0_top + P_{k-1} + E0_xx * P_{k-1}
-    Matrix E0_xx; // n x n
-
-    size_t static_nbytes = 0;
-
-    // chunk powers, built on demand
-    mutable std::mutex p_mtx;
-    mutable std::shared_ptr<const PowerBlock> p_blk;
-    mutable int32_t power_width = 0;
-
-    std::shared_ptr<const PowerBlock> get_powers(int32_t kc) const;
-    int32_t get_power_width() const;
-    int32_t bisection_levels(double tol_t) const noexcept;
-    size_t resident_bytes() const;
-
-    // Cache accounting: the propagation cache charges a Dyn its resident bytes when it is inserted; tables built later
-    // (chunk powers, fine levels) add their bytes to the cache's growth counter `sink` while the Dyn is in the cache
-    // (ConfigurationCache::evict_dyn_locked collects them).
-    mutable std::mutex sink_mtx;
-    mutable std::shared_ptr<std::atomic<int64_t>> sink;
-    void charge(int64_t delta) const {
-        std::lock_guard<std::mutex> lk(sink_mtx);
-        if (sink) sink->fetch_add(delta, std::memory_order_relaxed);
-    }
-    // the generator and output rows from the exact stamps (pairs) and the pair tables of levels 0..precise_top (the
-    // Taylor level s + 2, state rows, unprojected): set for binary64 stepping on tables from the exact stamps and for
-    // the precise flow (extended: the state carried as a pair)
-    std::shared_ptr<const PairOperator> precise_M;
-    std::shared_ptr<const PairMatrix> precise_Y;
-    std::vector<PairMatrix> precise_E;
-    // the configuration with the generator, output and guard rows of the exact stamps, rounded once: its states follow this
-    // generator, and a rate |M| times a difference of them has a meaning in its rows only (null: the tables are those of
-    // the binary64 solve)
-    std::shared_ptr<const Alg> stepped;
-    bool extended = false;
-    int32_t precise_top = -1;
-    mutable std::mutex precise_mtx;
-    // the pair step table of level l projected, Pi (I + E) Pi - I (applied to any state it gives the stepped state on
-    // the constraint manifold), built on first use
-    mutable std::vector<std::shared_ptr<const PairOperator>> projected_E;
-    const PairOperator& precise_table(int32_t level) const;
-    // the pair step table of 2^b base steps (the projected level 0 doubled b times), built on first use
-    mutable std::vector<std::shared_ptr<const PairOperator>> pair_powers;
-    std::shared_ptr<const PairOperator> pair_power(int32_t b) const;
-    // the precise flow of the configuration (its guard and slope rows from the exact stamps; events.hpp
-    // precise_flow_of), built on first use and kept with the tables it steps on
-    mutable std::shared_ptr<const PreciseFlow> flow;
-    double error = 0.0;   // relative error per base step of the propagated state (info['stiffness'])
-
-    // The coarse grid of 2^j base steps (j >= 1) of a binary64 propagator: levels 0..j-1 doubled from level 0, levels
-    // j..L+j those of this propagator (the same Taylor point), its own powers; built on first use and kept with this
-    // propagator (its bytes charged to it).  Interval propagation steps on it once the oscillatory modes that set the
-    // base step have decayed below the guards' event tolerances (StepTiers, choose_stride).
-    std::shared_ptr<const Dyn> stride(int32_t j, double table_error) const;
-    // the binary64 table of 2^i base steps: level 0 doubled i times, projected (built on first use, kept and charged
-    // with this propagator; the coarse grids' levels and the arithmetic criterion of their steps read them)
-    const Matrix& doubled(int32_t i) const;
-    mutable std::mutex doubled_mtx;
-    mutable std::vector<Matrix> doubled_levels;
-    mutable std::mutex stride_mtx;
-    mutable std::vector<std::shared_ptr<const Dyn>> strides;
-};
-
-// The decay tiers of a configuration's base step (ConfigurationCache::step_tiers): the
-// clusters of the oscillatory modes that limit its base step (decay_clusters: invariant subspaces of the complex Schur
-// form of the balanced state matrix, separated from the rest of the spectrum), fastest first.  Tier k, a cluster of m
-// eigenvalues: its part of the state's deviation from the constant-input equilibrium w = l z (m x N, the left map
-// refined once from its compensated residual), its part in guard i at time t bounded by gain_i |w|_2 e^{-rate t}
-// sum_{q<m} (nu t)^q / q!.  stride[k]: the coarse grid
-// 2^stride[k] base steps once tiers 0..k have decayed (0: no coarser grid).  Empty for a configuration that is not
-// stepped in binary64 or whose fastest cluster does not decay or is not separated.
-struct StepTiers {
-    int32_t K = 0;
-    std::vector<double> rate;        // sigma = -max Re lambda over the cluster > 0
-    std::vector<int32_t> size;       // m
-    std::vector<double> nu;          // ||N||_F of the cluster's triangular block (0 for m = 1)
-    std::vector<double> accuracy;    // normwise accuracy of the cluster's subspace: unit + eps ||T||_F / sep
-    double rounding = 0.0;           // unit: the rounding of the products l z (componentwise)
-    std::vector<double> wx, wu;      // the refined left map's error dW over D^-1 x, and through Tr^-1 over D^-1 B u:
-                                     // the error of l z is at most rounding labs |z| + wx |D^-1 x|_2 + wu |u|_2 +
-                                     // uerr |u|
-    std::vector<double> dinv;        // n: D^-1 of the balancing
-    Matrix uerr;                     // K x (N - n): the input coefficients' error per input column (|u| weights)
-    std::vector<int32_t> first;      // K + 1: the rows of tier k in lre / lim are first[k] .. first[k + 1] - 1
-    Matrix lre, lim;                 // (sum m) x N: real and imaginary part of l
-    Matrix labs;                     // K x N: the column 2-norms of l
-    Matrix gain;                     // K x n_ev: 2 (|Q1^T D c_i|_2 + accuracy |D c_i|_2)
-    std::vector<int32_t> stride;     // K
-    std::vector<double> stride_error;  // K: the table error per step of that grid (Dyn::error less the rounding)
-};
-// the margin of the decayed modes: their parts in every guard sum to below MODE_CONTENT_MARGIN times the guard's event
-// tolerance
-constexpr double MODE_CONTENT_MARGIN = 1e-3;
-// rounding unit of the Schur form, its reordering and the mode coefficients, in units of n eps
-constexpr double MODE_ROUNDING_UNIT = 64.0;
-// real flops per n^3 of building a configuration's decay tiers: the Schur form with Schur vectors (the real Schur form,
-// its complex pairs triangularized), its reordering and the coarse step's arithmetic criterion (measured: 0.5 ms at
-// n = 32, about 50 n^3 multiply-adds)
-constexpr double MODE_TIER_COST = 100.0;
 
 struct Alg {
     ConfigKey key;
@@ -268,12 +97,16 @@ struct Alg {
     mutable SlowBounds slow_bounds;
 
     mutable std::mutex tier_mtx;
-    mutable bool has_tiers = false;
-    mutable StepTiers tiers;
+    mutable std::optional<StepTiers> tiers;
 
     void ensure_eigvals() const;
     const BalancedFlow& get_balanced_flow() const;
 };
+
+// configuration `solved` with the generator and output rows of its exact stamps, rounded once, in place of those of the binary64
+// solve (Dyn::stepped); the rates of its eigenvalues are those already found
+std::shared_ptr<const Alg> on_exact_rows(const CompiledNet& net, const std::shared_ptr<const Alg>& solved, const Matrix& generator,
+                                         const Matrix& output, const std::vector<TriggerDef>& triggers);
 
 // the rate M z of the state z = [x; u] in configuration a, zero for the inputs
 std::vector<double> flow_rate(const Alg& a, const double* z);
@@ -344,8 +177,6 @@ public:
     // the configuration behind its transients that are over within the time resolution, null for one without a mode whose time
     // constant is below the event-time tolerance and with the precision setting fast
     std::shared_ptr<const Passage> passage(const Alg& alg, double tolerance);
-    // the standard step h of a configuration as dynamics() chooses it
-    double base_step(const Alg& alg) const;
     std::shared_ptr<const Dyn> dynamics(const std::shared_ptr<const Alg>& alg);
     // the decay tiers of alg's base step d0 = dynamics(alg) (built once per configuration)
     const StepTiers& step_tiers(const Alg& alg, const Dyn& d0) const;
@@ -389,7 +220,7 @@ private:
     int32_t next_uid_ = 0;
 
     // Dynamic propagation payloads (LRU)
-    std::list<std::pair<int32_t, std::pair<std::shared_ptr<Dyn>, size_t>>> dyn_lru_;      // by configuration id
+    std::list<std::pair<int32_t, std::shared_ptr<Dyn>>> dyn_lru_;      // by configuration id
     std::unordered_map<int32_t, decltype(dyn_lru_)::iterator> dyn_map_;
     size_t active_bytes_ = 0;
     std::shared_ptr<std::atomic<int64_t>> dyn_grown_ = std::make_shared<std::atomic<int64_t>>(0);

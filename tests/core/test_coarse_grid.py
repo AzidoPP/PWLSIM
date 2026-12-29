@@ -1,4 +1,4 @@
-"""The coarse grid of an interval (cpp/src/integrate.cpp choose_stride): once the lightly damped fast mode that
+"""The coarse grid of an interval (cpp/src/tiers.cpp choose_stride): once the lightly damped fast mode that
 sets the base step has decayed below the guards' event tolerances, a run steps on 2^j base steps, a recorded run
 included (a configuration interval on both grids is one piece).
 

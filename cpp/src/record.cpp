@@ -1342,7 +1342,7 @@ double PrecisePiece::value(const Expression& y, bool at_end) const {
 }
 
 // The states of the precise flow on the pair trajectory; those of binary64 stepping (also on tables from the exact stamps)
-// as they are: the criterion of the configuration holds its current readout within the event tolerance (config.cpp dynamics)
+// as they are: the criterion of the configuration holds its current readout within the event tolerance (propagator.hpp choose_arithmetic)
 void PrecisePiece::diode_readings(const double* offsets, const double* states, int32_t count, std::vector<Diodes>& out) const {
     if (!extended) return RecordedPiece::diode_readings(offsets, states, count, out);
     const int32_t nd = net->nd, constant = net->n + net->ic;
